@@ -106,6 +106,44 @@ try {
     assert.equal((await machine.fetch(new Request(relayOrigin+path),machineEnv)).status,404);
   assert.equal((await send({action:'claim'},{Origin:relayOrigin})).status,403);
   assert.equal((await send({action:'claim'},{Authorization:'Bearer incorrect'})).status,403);
+  // Use the built staff Worker and the distinct compiled machine Worker. The clocks and identities are synthetic.
+  const readWA=id=>worker.fetch(new Request('https://review.invalid'+wa,{headers:id?{'oai-authenticated-user-id':id}:{}}),env);
+  const adminRelay=async()=>(await (await readWA('admin')).json()).operation.relay;
+  const pairedHeartbeat={action:'heartbeat',state:'paired',engine:'GOWS'};
+  const savedClock=Date.now;
+  const base=Math.floor(Date.now()/1000);
+  let heartbeatSecond=base;
+  Date.now=()=>heartbeatSecond*1000;
+  env.FIELD_WA_ENABLE_SEND=machineEnv.FIELD_WA_ENABLE_SEND='false';
+  try{
+    assert.equal(await adminRelay(),null);
+    assert.equal((await readWA()).status,401);
+    assert.equal((await (await readWA('org')).json()).operation,null);
+    assert.equal((await send(pairedHeartbeat,{Origin:relayOrigin})).status,403);
+    assert.equal((await send(pairedHeartbeat,{Authorization:'Bearer incorrect'})).status,403);
+    assert.equal((await send({...pairedHeartbeat,at:base,phone:number})).status,400);
+    assert.equal((await send({...pairedHeartbeat,engine:null})).status,400);
+    assert.equal(await adminRelay(),null);
+    assert.deepEqual(await relay(pairedHeartbeat),{recorded:true});
+    assert.deepEqual(await adminRelay(),{state:'paired',engine:'GOWS',lastSeen:base,online:true,freshForSeconds:60});
+    heartbeatSecond+=4;
+    assert.deepEqual(await relay({action:'heartbeat',state:'unavailable',engine:null}),{recorded:false});
+    heartbeatSecond+=1;
+    assert.deepEqual(await relay({action:'heartbeat',state:'unavailable',engine:null}),{recorded:true});
+    assert.deepEqual(await relay({action:'heartbeat',state:'unavailable',engine:null}),{recorded:false});
+    heartbeatSecond+=59;
+    assert.deepEqual(await adminRelay(),{state:'unavailable',engine:null,lastSeen:base+5,online:true,freshForSeconds:1});
+    heartbeatSecond+=1;
+    assert.equal((await adminRelay()).online,false);
+    await relay({action:'heartbeat',state:'unpaired',engine:null});
+    assert.deepEqual(await adminRelay(),{state:'unpaired',engine:null,lastSeen:base+65,online:true,freshForSeconds:60});
+    assert.deepEqual(await relay({action:'claim'}),{job:null});
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM field_wa_outbox').get().n,0);
+    console.log('PASS admin-only relay status, empty initial state, exact machine credential/payload, throttling, stale check-in and recovery with sending disabled');
+  }finally{
+    Date.now=savedClock;
+    env.FIELD_WA_ENABLE_SEND=machineEnv.FIELD_WA_ENABLE_SEND='true';
+  }
   const input=(id,body,replyTo,from=number)=>({type:'message',id,from,body,timestamp:Math.floor(Date.now()/1000),replyTo});
   await relay({action:'events',events:[input('1',pair.verificationText,undefined,'12025550103')]});
   assert.equal((await (await call(wa,'men')).json()).subscription.state,'pending');

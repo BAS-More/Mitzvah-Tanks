@@ -135,6 +135,26 @@ async function fieldWARelayAuthorized(req,secret) {
   let diff=0;for(let i=0;i<left.length;i++)diff|=left.charCodeAt(i)^right.charCodeAt(i);
   return diff===0;
 }
+// The host checks in every 30 seconds. Two missed check-in times expire a previously verified link.
+const fieldWAHeartbeatInterval=30;
+async function fieldWARelayStatus(db,now) {
+  const row=await db.prepare('SELECT state,engine,seen_at AS lastSeen FROM field_wa_heartbeat WHERE singleton=1').first();
+  if(!row)return null;
+  const freshForSeconds=Math.max(0,Math.min(2*fieldWAHeartbeatInterval,row.lastSeen+2*fieldWAHeartbeatInterval-now));
+  return {...row,online:freshForSeconds>0,freshForSeconds};
+}
+async function fieldWAHeartbeat(db,body,now) {
+  if(Object.keys(body).some(k=>!['action','state','engine'].includes(k))||
+    !['paired','unpaired','unavailable'].includes(body.state)||
+    !(body.engine===null||body.engine==='GOWS')||(body.state==='paired'&&body.engine!=='GOWS'))
+    return json({error:'invalid_heartbeat'},400);
+  const row=await db.prepare(`INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at) VALUES(1,?,?,?)
+    ON CONFLICT(singleton) DO UPDATE SET state=excluded.state,engine=excluded.engine,seen_at=excluded.seen_at
+    WHERE seen_at<=excluded.seen_at-? OR (seen_at<=excluded.seen_at-5 AND
+      (state<>excluded.state OR engine IS NOT excluded.engine)) RETURNING singleton`)
+    .bind(body.state,body.engine,now,fieldWAHeartbeatInterval).first();
+  return json({recorded:!!row});
+}
 export async function fieldWARelayRequest(req,env) {
   const url=new URL(req.url);
   if(url.pathname!=='/api/linked-device/relay'||url.protocol!=='https:'||
@@ -144,6 +164,7 @@ export async function fieldWARelayRequest(req,env) {
   const body=await fieldWARelayBody(req);
   if(!body || typeof body!=='object')return json({error:'invalid_payload'},400);
   const config=fieldWAConfig(env),seconds=Math.floor(Date.now()/1000),db=env.DB;
+  if(body.action==='heartbeat')return fieldWAHeartbeat(db,body,seconds);
   if(body.action==='claim')return json({job:await fieldWALease(env,config,seconds)});
   if(body.action==='validate'){
     if(!config.enabled||typeof body.id!=='string')return json({valid:false});

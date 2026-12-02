@@ -1,14 +1,20 @@
 # Mitzvah Tank Fieldbook
 
-## Architecture decision · 2 December 2026
+## Signed-in field architecture · 3 December 2026, Melbourne
+
+On `field/melbourne-signed-in-operations`, each signed-in member opens a role home. The organiser follows **Fleet → View tank → View shift**. The assigned Driver and Bochur can open the same shift in their own accounts. The Worker checks membership, duties, tank and assignment before reading or changing field records in D1. Private originals use a separately authorised R2 path. The Admin’s `/practice` workspace retains its fictional roster and persona selector. [Signed-in pilot and test evidence](validation/FIELD-PILOT.md)
+
+For WhatsApp, the staff Worker queues eligible reminders in D1. The private Linux relay pulls a job over authenticated HTTPS, rechecks recipient consent and assignment, and uses a dedicated WAHA linked-device session. The local integration exercised the Workers and relay against a simulated device service. The last documented hosted release is private Sites version 33. Deployment of the branch, pairing the dedicated phone and confirming delivery and replies on two handsets remain pending. [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) · [WhatsApp acceptance](validation/WHATSAPP-PILOT.md) · [Linux host kit](../ops/waha/README.md)
+
+## Original architecture proposal · 2 December 2026
 
 **Publish one mobile-friendly web application at an HTTPS address.** Drivers, bochrim and organisers open an invitation or scan a QR code in their existing browser. They can add the app to their home screen. A visitor opens the public “Let’s connect” form directly. Android, iPhone and desktop users can all participate without either app store. [Next.js PWA guide](https://nextjs.org/docs/app/guides/progressive-web-apps)
 
-### What the prototype demonstrates
+### What the original practice prototype demonstrates
 
 The prototype uses HTML, CSS and JavaScript, sample records, and a role switcher for one Melbourne community. All four staff views operate on the same workspace. The prototype supports a private hosted workspace with a versioned SQLite-compatible D1 store; an offline copy can use browser storage on one device. Use the sync indicator to identify the current mode. External integrations, licence review, notification delivery and media uploads are simulated unless the interface explicitly opens an external app, such as Google Maps. The role switcher is a testing control. Enter sample information only.
 
-### Recommended public application
+### Proposed public application
 
 | Layer | Decision | Purpose |
 |---|---|---|

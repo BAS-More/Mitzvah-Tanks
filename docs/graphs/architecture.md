@@ -23,7 +23,22 @@ flowchart TD
 | Anonymous visitor | A separate deployable entry serves the opaque invitation form and submission. It shares the relevant community database and exposes no staff routes. [Visitor Worker](../../worker/field-visitor.mjs) |
 | Offline shift cards | The volunteer explicitly saves a minimal encrypted device copy. Reconnect authenticates the member before replay. [Offline client](../../app/field-offline.js) |
 | Provider jobs | The scheduler can advance a verified-original walkaround archive. The private WAHA machine relay checks the recipient, assignment and delivery state. The approved operator provisions and qualifies both. [OneDrive](../field-media-archive.md) · [WAHA](../validation/WHATSAPP-PILOT.md) |
-| Practice and historical packaging | The Admin sample workspace and earlier self-contained review package use a separate fictional roster. The proposed Next.js/NestJS/PostgreSQL stack remains a separate architectural decision. [Historical artifacts](../artifacts/README.md) · [Proposal](../Mitzvah_Tank_Architecture.md) |
+| Practice and historical packaging | The Admin sample workspace and earlier self-contained review package use a separate fictional roster. The proposed Next.js/NestJS/PostgreSQL stack remains a separate architectural decision. [Signed-in review package and recording](../artifacts/signed-in-shift/README.md) · [Historical artifacts](../artifacts/README.md) · [Proposal](../Mitzvah_Tank_Architecture.md) |
+
+### Linked-device host and recovery boundary
+
+The private Linux host stores the WAHA linked session and the relay’s SQLite journal. Its outbound authenticated requests reach a machine-only HTTPS Worker bound to the community D1 database. The relay checks identity, permissions, consent and job eligibility before a send. A separate heartbeat reports the current session state to D1 even when sending is disabled. The Worker timestamps the most recent report and only the Admin setup view exposes it. [Machine Worker](../../worker/field-whatsapp-relay.mjs) · [Host recovery](../../ops/waha/README.md)
+
+```mermaid
+flowchart TD
+    Host["WAHA host and relay journal"] -->|Session heartbeat| Machine["Private machine Worker"]
+    Host -->|Job claim and receipt| Machine
+    Machine --> State["Community D1"]
+    State --> Admin["Admin setup and latest check-in"]
+    State --> Staff["Member reminder and help status"]
+```
+
+The [local integration](../validation/field-waha-e2e.py) uses both application Workers and the production Python relay. The WAHA device API is synthetic. Production recovery requires a matched D1/R2 snapshot, archived encryption key, linked-session volume and matching private journal. Restore into isolation, verify original bytes and role access, and resume one relay after checking the paired identity. [Data recovery](../community-operations.md) · [Pilot and host inputs](../validation/WHATSAPP-PILOT.md)
 
 ## Historical version-33 runtime
 

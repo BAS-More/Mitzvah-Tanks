@@ -4,6 +4,7 @@ Use the [feature register and role workbook](../Mitzvah_Tanks_Features_and_Roles
 
 | Material | What it preserves |
 | --- | --- |
+| [One signed-in Caulfield shift](signed-in-shift/README.md) | A 47-second Chromium recording and an interactive local walkthrough. See Daniel and Mendel accept on the same field record, then open the separate Admin practice workspace. |
 | [33 walkthrough captures](guided-tour/README.md) | An 18-step fictional shift, from the organiser’s fleet dashboard to a message reaching the driver’s screen within the exercise. Each step links to the exact captured screen. |
 | [Before redesign](before-redesign/) | Three earlier screens for comparing the dashboard, expense receipt and visitor form. |
 | [Historical fieldbook](historical-standalones/Mitzvah_Tank_Fieldbook.html) and [guided tour](historical-standalones/Mitzvah_Tank_Guided_Tour.html) | Original self-contained downloads. Download the raw HTML and open it in a browser to use the early practice experience. For current features, build the app from the repository root. |

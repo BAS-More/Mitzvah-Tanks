@@ -1,6 +1,10 @@
 # Mitzvah Tank Fieldbook — feature and acceptance register
 
-**Melbourne prototype • 2 December 2026 • source revision `27a78b511a15`**
+**Signed-in field pilot · 3 December 2026, Melbourne · branch `field/melbourne-signed-in-operations`**
+
+Local browser tests followed one organiser assignment through the Driver and Bochur accounts. The linked-device WhatsApp integration exercised a pickup reminder, an organiser help alert, delivery receipts, quoted acknowledgements and opt-out against a simulated WAHA service. The last documented private hosted release is Sites version 33. Deploying this branch, pairing the designated phone and checking reception with the Fieldbook closed remain open. The field register includes items 53 and 54, the acceptance evidence for each requested item and the outstanding decisions. [Field-pilot register](validation/FIELD-PILOT.md) · [WhatsApp acceptance](validation/WHATSAPP-PILOT.md) · [Open work](handover/TODO.md)
+
+**Original practice checklist · 2 December 2026 · source revision `27a78b511a15`**
 
 Use the name selector to try the organiser, assistants, drivers and bochrim. Start with Daniel and Eli for the key exchange, then Mendel for Mivtzoim and the visitor invitation. Use fictional contacts, receipts and evidence. The checkboxes are for your acceptance after trying each item. The status beside each box describes what the prototype implements.
 

@@ -1,8 +1,12 @@
 # Mitzvah Tank Melbourne — feature and acceptance register
 
-**Melbourne prototype • 2 December 2026 • source revision `27a78b511a15`**
+**Melbourne review · 3 December 2026 · signed-in branch `field/melbourne-signed-in-operations`**
 
-Use the name selector to try the organiser, assistants, drivers and bochrim. Start with Daniel and Eli for the tank handover, then Mendel for Mivtzoim and the visitor invitation. Use fictional contacts, receipts and evidence. The checkboxes are for your acceptance after trying each item. The status beside each box describes what the prototype implements.
+For the signed-in review, start at Organiser home and select Fleet → View tank → View shift. Open the assigned Driver and Bochur accounts to see that same shift. Local tests use sample accounts. The last documented hosted release is private Sites version 33. Branch rollout and real handset acceptance remain open. The repository’s `docs/validation/FIELD-PILOT.md` records the signed-in results.
+
+**Practice baseline · 2 December 2026 · source revision `27a78b511a15`**
+
+Use the name selector to try the organiser, assistants, drivers and bochrim. Start with Daniel and Eli for the tank handover, then Mendel for Mivtzoim and the visitor invitation. Use fictional contacts, receipts and evidence. The checkboxes are for your acceptance after trying each item. The status beside each box describes the practice baseline unless the item explicitly identifies a signed-in pilot result.
 
 **Working** means the specified fictional workflow runs in the prototype. **Partial** identifies the part implemented and the part outstanding. **Simulated** means the screen demonstrates an action using sample data. **Planned** means the production or pilot feature still needs implementation or operational verification.
 
@@ -44,12 +48,12 @@ Use the name selector to try the organiser, assistants, drivers and bochrim. Sta
 - [ ] **25 · Simulated · Two-driver check-in and ETA.** Outgoing and incoming drivers enter a sample place, ETA and status such as On my way, Waiting here, Running late or Need help. Their counterpart and organiser can see the updates and timestamps.
 - [ ] **26 · Planned · GPS while on shift.** Obtain the driver’s permission at pickup, aim for a position every 15 minutes, and end sharing on handover. The demo labels sample positions older than 15 minutes as overdue. It does not read GPS, calculate travel time, run behind a locked phone or draw a live fleet map. Qualify the chosen phone or tank-mounted device.
 - [ ] **27 · Partial · Crew status.** Drivers can post check-ins and bochrim can report by direct message. Implement quick Arrived/On the move/Need help operations updates for assigned bochrim, including alerting the organiser.
-- [ ] **54 · Partial · Crew SOS.** Drivers and bochrim can record an SOS with optional details and location. The organiser sees it in Tasks & issues while the hosted app is open. Verify alert visibility across two devices. External notifications remain to be connected.
+- [ ] **54 · Partial · Crew SOS.** In practice, record an SOS and review it in Tasks & issues. In the signed-in pilot, a sample crew member raised Need help and the opted-in organiser acknowledged the alert through a simulated WhatsApp device. Confirm notification and acknowledgement on separate physical phones.
 - [ ] **28 · Working · Crew communications.** Search the active roster by person, role or tank. Everyone, roles and tank crews add their members to the To line, where you can remove individual names. Combined selections reach each person once. Choose separate messages for one-to-one replies or a group conversation for shared replies.
 - [ ] **29 · Working · Phone-calendar reminder.** Download the handover event with the meeting point, Melbourne time and a 30-minute reminder. Import it into the phone calendar to test delivery.
-- [ ] **30 · Partial · WhatsApp.** Copy a handover draft containing the tank name, time and Maps link. Sending it requires the user’s messaging app. OpenWA passed 20 focused messaging/retry tests against a simulated WhatsApp connection. External delivery, a reply and reconnection still need a consenting two-phone test on a dedicated number.
+- [ ] **30 · Partial · WhatsApp.** The practice handover opens a message draft. Earlier OpenWA checks used a simulated connection. The signed-in field pilot uses WAHA with a private relay. Local tests exercised consent, delivery receipts, quoted replies and restart recovery. Pair the dedicated number and verify the exchange on consenting test phones.
 - [ ] **31 · Planned · Automatic reminders.** Schedule notifications against the current assignment, cancel superseded jobs, notify both parties of a change, wait for acceptance and escalate unanswered or late handovers. A previously downloaded calendar file cannot update itself.
-- [ ] **53 · Planned · Automatic WhatsApp pickup reminders.** Pair the designated Mitzvah Tanks handset with the private WAHA relay and capture each driver's opt-in. Send in the background to the currently assigned driver. Include the tank, pickup location and Melbourne time, the current driving estimate, the leave-by time and a directions link. Recalculate using the driver's permitted location or chosen starting point and cancel reminders if the assignment changes. Verify delivery on consenting test phones with the tank app closed.
+- [ ] **53 · Partial · Automatic WhatsApp pickup reminders.** The signed-in pilot queues a reminder for a verified, opted-in recipient and checks the current assignment before sending. Locally tested content includes tank, pickup point, shift time, member-entered driving estimate, leave-by time and directions. Automatic travel-time estimates remain open. Check delivery on a real phone with the Fieldbook closed.
 
 ## Mivtzoim, stock and media
 

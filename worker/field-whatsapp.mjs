@@ -38,7 +38,7 @@ async function fieldWASettings(req,env,member) {
     JOIN field_reminders r ON r.id=w.reminder_id WHERE w.recipient_id=? ORDER BY w.updated_at DESC LIMIT 20`).bind(actor.id).all()).results;
   const replies=(await db.prepare(`SELECT body,received_at AS at FROM field_wa_incoming WHERE member_id=? AND processed=1
     ORDER BY received_at DESC LIMIT 20`).bind(actor.id).all()).results;
-  const operation=actor.role==='admin'&&actor.positionId==='admin'?{bindings:config.readiness,events:
+  const operation=actor.role==='admin'&&actor.positionId==='admin'?{bindings:config.readiness,relay:await fieldWARelayStatus(db,Math.floor(Date.now()/1000)),events:
     (await db.prepare('SELECT state,COUNT(*) AS count FROM field_wa_outbox GROUP BY state ORDER BY state').all()).results}:null;
   return json({enabled:config.enabled,canReceiveOrganiserAlerts:['organiser','admin'].includes(actor.role),operation,subscription:sub||{state:'off'},deliveries,replies});
 }

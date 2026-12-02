@@ -4,10 +4,23 @@
 
 Fetch `origin/main` and the head of [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1). The field branch is `field/melbourne-signed-in-operations`. Compare the two before editing. Its baseline is `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The [pilot report](../validation/FIELD-PILOT.md) is the current guide to the signed-in implementation. The [full task register](TODO.md) covers all 54 source items and ten workbook addenda.
 
+From a clean checkout, retrieve the PR and fast-forward the local branch. Carry local edits safely before switching. The final command prints the exact build under review.
+
+```sh
+git fetch origin main field/melbourne-signed-in-operations
+git switch field/melbourne-signed-in-operations
+git merge --ff-only origin/field/melbourne-signed-in-operations
+git rev-parse HEAD
+```
+
+The [current handover](HANDOVER.md) lists the operating inputs and restore steps. Seven items meet local criteria, fourteen need device/provider/hosting qualification and four need owner decisions. The last verified deployed release remains private version 33.
+
 1. Start with **Ari → Fleet → View tank → View shift** for **Tank 01 · Caulfield**. Thursday 3 December’s 09:00–14:00 shift runs from Caulfield Park to Carnegie and back. Then open that shift as Daniel (Driver) and Mendel (Bochur) and accept each assignment. Run `npm ci`, `npm run build` and `python3 qa-support/accounts/field_fleet_ui.py` from the repository root. The [test](../../qa-support/accounts/field_fleet_ui.py) creates the sample accounts and runs each browser session in isolation.
-2. Enter **Admin → Practice** only to review the fictional workspace. The original private downloadable Caulfield review package and video demonstrate the earlier version-33 behaviour. Current signed-in roster, custody and outreach records live in the field API. Use [the workflow map](../graphs/workflows.md) and [storage map](../graphs/architecture.md) to trace them.
+2. Enter **Admin → Practice** only to review the fictional workspace. The [signed-in Caulfield review package and video](../artifacts/signed-in-shift/README.md) show both staff acceptances through the implementation published at `df7931b`. The older Caulfield practice package predates this work. Current signed-in roster, custody and outreach records live in the field API. Use [the workflow map](../graphs/workflows.md) and [storage map](../graphs/architecture.md) to trace them.
 3. Preserve Avi’s decisions. Prior condition may be explicitly accepted without another video. A new inspection needs an original. A missing driver comes before a pending handover.
 4. Re-run the integrated tests after changes and record the exact tested commit. The [physical and owner gates](../validation/FIELD-PILOT.md) include a real QR scan, custody/camera, locked-phone GPS, actual OneDrive recovery and opt-in handset delivery. Use the [WAHA host and private relay runbook](../validation/WHATSAPP-PILOT.md) for WhatsApp. Keep the current release audience until an operator approves rollout.
+
+5. For WAHA, run `python3 docs/validation/field-waha-e2e.py` on loopback. It exercises real application and relay code against a synthetic WAHA endpoint. On the approved private host, verify the link using `python3 ops/waha/relay.py --status-only` with sending disabled, then inspect the Admin heartbeat. Pairing a genuine WAHA engine and testing a closed handset remain field work. [WhatsApp pilot](../validation/WHATSAPP-PILOT.md)
 
 ## Historical version-33 continuation
 

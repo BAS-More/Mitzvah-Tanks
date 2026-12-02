@@ -4,9 +4,17 @@
 
 [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) connects the Organiser, Driver and Bochur to the same shift through their member accounts. Start on the organiser’s **Fleet → View tank → View shift**, then accept the driving and riding assignments in two independent signed-in sessions. The [Caulfield walkthrough and 25-item acceptance table](docs/validation/FIELD-PILOT.md) give the exact route, test commands and field checks. The [full to-do register](docs/handover/TODO.md) includes the practice-only checklist and workbook addenda.
 
-The branch runs on the existing Worker, D1 and private object storage. The historical deployed release below is version 33. Its phone comparison, practice workspace and guided tour have a separate fictional roster.
+The branch runs on the existing Worker, D1 and private object storage. Of 25 originally unfinished items, **7 meet their local functional criteria**, **14 need field or provider qualification**, and **4 need owner decisions**. The last verified hosted release is private Sites version 33. The phone comparison, practice workspace and guided tour use a separate fictional roster.
 
-Fieldbook for Mitzvah Tank Melbourne, including a guided walkthrough with practice data.
+For a local reproduction, run the one-shift fixture after building. It opens the signed-in roles in three browser contexts. The interactive review kit opens directly at Ari’s dashboard. The 47-second recording follows the same three accounts. [Download the kit or watch the recording](docs/artifacts/signed-in-shift/README.md) · [Handover and recovery](docs/handover/HANDOVER.md) · [Full regression commands](docs/validation/EVIDENCE.md)
+
+```sh
+npm ci
+npm run build
+python3 qa-support/accounts/field_fleet_ui.py
+```
+
+The [WAHA pilot](docs/validation/WHATSAPP-PILOT.md) includes the relay heartbeat, recovery and a loopback integration check. Actual pairing and delivery require the approved host and real handsets.
 
 ## Project handover
 

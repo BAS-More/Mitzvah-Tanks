@@ -28,9 +28,9 @@ CONFIG={'businessNumber':SENDER,'approvedNumbers':[PHONE],'enableSends':True,'wa
 
 class FakeLocal:
     def __init__(self):
-        self.messages=[];self.lid_only=False
+        self.messages=[];self.second_page=[];self.lid_only=False
         self.sent=[]
-        self.ack=2;self.receipt_id=MID;self.receipt_to=PHONE+'@c.us'
+        self.ack=2;self.receipt_id=MID;self.receipt_from=PHONE+'@c.us';self.receipt_to=None
         self.lose_reply=False
         self.info={'name':'default','status':'WORKING','engine':{'engine':'GOWS'},'config':json.loads(json.dumps(SESSION_CONFIG))}
     def request(self,path,data=None,accept='application/json'):
@@ -39,9 +39,11 @@ class FakeLocal:
         if path.startswith('/api/default/lids/'):return {'lid':'555@lid','pn':PHONE+'@c.us'}
         if path.startswith('/api/default/chats/') and '/messages?' in path:
             assert 'downloadMedia=false' in path and (PHONE in path or '555%40lid' in path) and 'filter.timestamp' in path
-            return [] if self.lid_only and PHONE in path else self.messages
+            offset=int(urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)['offset'][0])
+            if self.lid_only and PHONE in path:return []
+            return self.messages if offset==0 else self.second_page if offset==50 else []
         if '/messages/' in path:
-            return {'id':self.receipt_id,'to':self.receipt_to,'fromMe':True,'ack':self.ack}
+            return {'id':self.receipt_id,'to':self.receipt_to,'from':self.receipt_from,'participant':None,'fromMe':True,'ack':self.ack}
         if path=='/api/sendText':
             self.sent.append(data)
             if self.lose_reply:raise TimeoutError()
@@ -75,6 +77,23 @@ class Tests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
         self.local=FakeLocal();self.remote=FakeWorker();self.relay=Relay(CONFIG,self.db,self.local,self.remote)
     def tearDown(self):self.db.close();self.temp.cleanup()
+    def test_health_only_reports_verified_identity_without_processing_messages(self):
+        events=[]
+        def clock_request(path,data):
+            self.assertEqual(path,MACHINE_PATH);events.append(data);return {'recorded':True}
+        with patch.object(self.remote,'request',side_effect=clock_request),patch('relay.time.monotonic',side_effect=[0,10,30,31,36,41,46]):
+            self.assertEqual(self.relay.connection(),'paired')
+            self.relay.connection();self.relay.connection()
+            self.local.info['status']='SCAN_QR_CODE'
+            self.assertEqual(self.relay.connection(),'unpaired');self.relay.connection()
+            self.local.info['status']='WORKING'
+            with patch.object(self.local,'request',side_effect=[self.local.info,{'id':OTHER+'@c.us'}]):
+                with self.assertRaises(ValueError):self.relay.connection()
+            with patch.object(self.local,'request',side_effect=OSError):
+                with self.assertRaises(OSError):self.relay.connection()
+        self.assertEqual(events,[{'action':'heartbeat','state':s,'engine':e} for s,e in
+                        [('paired','GOWS'),('paired','GOWS'),('unpaired','GOWS'),('unavailable',None)]])
+        self.assertEqual(self.local.sent,[]);self.assertIsNotNone(self.remote.job)
     def test_send_and_reconcile(self):
         job=dict(self.remote.job)
         self.relay.tick(1700000000)
@@ -94,8 +113,23 @@ class Tests(unittest.TestCase):
     def test_provider_id_alias_requires_same_direct_recipient(self):
         self.relay.tick();self.local.receipt_id='true_555@lid_ABCD';self.local.receipt_to=OTHER+'@c.us'
         self.relay.tick();self.assertFalse(self.remote.events)
-        self.local.receipt_to='555@lid';self.relay.tick()
+        self.local.receipt_to=None;self.local.receipt_from='555@lid';self.relay.tick()
         self.assertEqual(self.remote.events,[{'type':'ack','id':MID,'to':PHONE,'ack':2}])
+    def test_duplicate_merged_incoming_aliases(self):
+        def incoming(jid):
+            return {'id':'false_'+jid+'_12345','from':jid,'fromMe':False,'body':'Fixture reply','timestamp':1700000000}
+        self.local.messages=[incoming('555@lid'),incoming(PHONE+'@c.us')]
+        self.relay.tick(1700000005)
+        self.assertEqual(len(self.remote.events),1)
+        self.assertEqual(self.remote.events[0]['id'],'false_555@lid_12345')
+    def test_short_history_page_still_reads_later_stop(self):
+        def incoming(id,body):
+            return {'id':id,'timestamp':1700000000,'from':PHONE+'@c.us','fromMe':False,'body':body}
+        self.local.messages=[incoming('first','Fixture reply')]
+        self.local.second_page=[incoming('stop','STOP')]
+        self.relay.tick(1700000005)
+        self.assertFalse(self.local.sent)
+        self.assertEqual([e['body'] for e in self.remote.events],['STOP','Fixture reply'])
     def test_stop_before_send(self):
         self.local.messages=[{'id':'s','timestamp':1700000000,'from':PHONE+'@c.us','fromMe':False,'body':'STOP'}]
         self.relay.tick(1700000005)

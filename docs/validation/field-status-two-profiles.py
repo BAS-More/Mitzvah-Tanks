@@ -38,6 +38,24 @@ def exercise(origin, request):
             return page
         org=member("ari")
         expect(org.get_by_role("heading",name="In-app reminders")).to_be_visible()
+        expect(org.locator("[data-wa-operation]")).to_have_count(0)
+        admin=member("owner")
+        setup=admin.locator("[data-wa-operation]")
+        setup.locator("summary").click()
+        relay=setup.locator("[data-wa-relay]")
+        expect(relay).to_have_text("No relay check-in received")
+        # Exercise a missed refresh in the open browser while the real settings and role gates are in use.
+        _,settings=request("owner","/api/field/whatsapp")
+        settings["operation"]["relay"]={"state":"paired","engine":"GOWS","lastSeen":1796191200,"online":True,"freshForSeconds":60}
+        admin.route("**/api/field/whatsapp",lambda r:r.fulfill(json=settings))
+        admin.clock.fast_forward(31000)
+        expect(relay).to_have_text("Relay online · Dedicated phone paired and verified")
+        expect(setup.locator("[data-wa-seen]")).to_contain_text("Australia/Melbourne")
+        admin.unroute("**/api/field/whatsapp")
+        admin.route("**/api/field/whatsapp",lambda r:r.fulfill(status=503,json={"error":"fixture_unavailable"}))
+        admin.clock.fast_forward(61000)
+        expect(relay).to_have_text("Relay offline · current phone status unknown")
+        admin.close()
         crew=member("mendel")
         crew.get_by_role("link",name="View shift",exact=True).click()
         panel=crew.locator("#field-status")
@@ -67,4 +85,4 @@ def exercise(origin, request):
 if __name__=="__main__":
     with server(True) as (origin,request):
         exercise(origin,request)
-    print("PASS two independent mobile-sized sessions: travel estimate, leave-by and lead; Need help to mapped organiser via polling; acknowledgement back to reporter; persisted after reload. No external sends.")
+    print("PASS separate Admin, organiser and Bochur mobile sessions. Admin relay status expires in an open tab after a missed check-in. Travel timing, help alerts, acknowledgement and reload persistence passed. External sends: 0.")

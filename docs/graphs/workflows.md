@@ -2,7 +2,7 @@
 
 ## Signed-in workflows on PR #1
 
-One field shift links actual member IDs for the appointed organiser, driver and bochur. The [Caulfield fixture](../../qa-support/accounts/field_fleet_ui.py) uses separate account contexts for Ari, Daniel and Mendel. The organiser follows **Fleet → View tank → View shift**. Both participants open **View shift** from their own homes. Their acceptance changes the record on the organiser’s screen. [Walkthrough and acceptance register](../validation/FIELD-PILOT.md)
+One field shift links actual member IDs for the appointed organiser, driver and bochur. The [Caulfield fixture](../../qa-support/accounts/field_fleet_ui.py) uses separate account contexts for Ari, Daniel and Mendel. The organiser follows **Fleet → View tank → View shift**. Both participants open **View shift** from their own homes. Their acceptance changes the record on the organiser’s screen. [Video and interactive kit](../artifacts/signed-in-shift/README.md) · [Walkthrough and acceptance register](../validation/FIELD-PILOT.md)
 
 ```mermaid
 flowchart TD
@@ -19,6 +19,22 @@ flowchart TD
 - A qualified driver can record an inspection, accept the displayed prior condition and complete a dated release or final return. New inspections retain an original recording. The organiser can resolve a stock discrepancy or review disputed damage. [Custody and evidence](../validation/CUSTODY.md)
 - The organiser sees a member’s **Need help** status and can acknowledge it. A real WAHA alert also needs a linked phone, approved host, verified recipient and opt-in. [Delivery qualification](../validation/WHATSAPP-PILOT.md)
 - Opening **Admin → Practice** or the guided tour switches to its separate fictional people and shift records. The diagrams below preserve that earlier workspace.
+
+### Pickup, help and recovery
+
+```mermaid
+flowchart TD
+    Verified["Participant verifies number and consent"] --> Pickup["Due pickup reminder"]
+    Crew["Assigned crew raises Need help"] --> Help["Eligible organiser alert"]
+    Pickup --> Relay["Private relay checks current eligibility"]
+    Help --> Relay
+    Relay --> Linked["Paired host submits through WAHA"]
+    Linked --> Receipt["Receipt or quoted ACK is reconciled"]
+    Linked --> Uncertain["Interrupted handoff"]
+    Uncertain --> Journal["Recover existing message ID or record unknown"]
+```
+
+On the private host, the relay reports its session state while sending is disabled. **Admin → WhatsApp reminders → Delivery setup and queue** displays the most recent server-timed check-in. Sixty seconds without a fresh check-in marks the host offline. The [loopback integration](../validation/field-waha-e2e.py) drove the actual Workers and relay against a synthetic WAHA endpoint through a disconnect and reconnection. A field operator must still pair the dedicated handset and verify delivery and replies from the intended recipients. [Physical pilot](../validation/WHATSAPP-PILOT.md)
 
 ## Historical version-33 workflows
 

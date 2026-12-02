@@ -12,7 +12,9 @@ Seven of the 25 requested items meet their functional criteria with signed-in sa
 | Requires a real device, identity, provider, scheduler or rollout qualification | 14 | 15, 16, 20, 21, 26, 30, 31, 38, 41, 46, 51, 52, 53, 54 |
 | Requires a product or policy decision | 4 | 06, 19, 23, 50 |
 
-The 3 December 2026 post-fix run passed the full current regression runner and the 19-step guided browser smoke. Four role homes, invitation redemption, six review and install assets, three-person custody, delegated access, two independent mobile browser profiles and a synthetic backup restore passed. The relay host suite passed 14 tests using synthetic services. The main Worker and both auxiliary entry points built and passed syntax checks. All eleven migrations applied on SQLite with passing integrity and foreign-key checks. No real messages were sent.
+The 3 December 2026 post-fix run passed the full current regression runner and the 19-step guided browser smoke. Four role homes, invitation redemption, six review and install assets, three-person custody, delegated access, two independent mobile browser profiles and a synthetic backup restore passed. The relay host suite passed 17 tests using synthetic services. The main Worker and both auxiliary entry points built and passed syntax checks. All twelve migrations applied on SQLite with passing integrity and foreign-key checks. No real messages were sent.
+
+The [WhatsApp integration test](field-waha-e2e.py) runs the real Python relay, staff Worker and machine Worker together on loopback with a simulated WAHA device service. It exercises pickup reminders, quoted replies, delivery receipts, lost responses and opt-out. The Admin saw the link expire and reconnect. A pending SOS went out exactly once after reconnection, and the acknowledgement reached the crew member. A live WhatsApp exchange still requires pairing the designated handset.
 
 ## Reproduce one Melbourne shift
 

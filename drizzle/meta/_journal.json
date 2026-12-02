@@ -78,6 +78,13 @@
       "when": 1796191232931,
       "tag": "0010_field_whatsapp",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796191232932,
+      "tag": "0011_field_wa_heartbeat",
+      "breakpoints": true
     }
   ]
 }
