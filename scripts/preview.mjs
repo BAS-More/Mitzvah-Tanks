@@ -87,8 +87,16 @@ const DB = {
         if (error.code === 'ERR_INVALID_ARG_VALUE' && error.message === 'The SQL query contains no statements.') break;
         throw error;
       }
+      // Node builds differ on SQL with no statements: prepare() throws, or returns an already finalized statement.
+      let source;
+      try {
+        source = stmt.sourceSQL;
+      } catch (error) {
+        if (error.code === 'ERR_INVALID_STATE' && error.message === 'statement has been finalized') break;
+        throw error;
+      }
       stmt.run();
-      sql = sql.slice(stmt.sourceSQL.length);
+      sql = sql.slice(source.length);
       count++;
     }
     return { count, duration: performance.now() - started };
