@@ -13,7 +13,7 @@ git merge --ff-only origin/main
 git rev-parse HEAD
 ```
 
-The [current handover](HANDOVER.md) lists the operating inputs and restore steps. Seven items meet local criteria, fourteen need device/provider/hosting qualification and four need owner decisions. The last verified deployed release remains private version 33.
+The [current handover](HANDOVER.md) lists the operating inputs and restore steps. Seven items meet local criteria, fourteen need device/provider/hosting qualification and four have [owner direction recorded](../owner-decisions.md). The last verified deployed release remains private version 33.
 
 1. Start with **Ari → Fleet → View tank → View shift** for **Tank 01 · Caulfield**. Thursday 3 December’s 09:00–14:00 shift runs from Caulfield Park to Carnegie and back. Then open that shift as Daniel (Driver) and Mendel (Bochur) and accept each assignment. Run `npm ci`, `npm run build` and `python3 qa-support/accounts/field_fleet_ui.py` from the repository root. The [test](../../qa-support/accounts/field_fleet_ui.py) creates the sample accounts and runs each browser session in isolation.
 2. Enter **Admin → Practice** only to review the fictional workspace. The [signed-in Caulfield review package and video](../artifacts/signed-in-shift/README.md) show both staff acceptances through the implementation published at `df7931b`. The older Caulfield practice package predates this work. Current signed-in roster, custody and outreach records live in the field API. Use [the workflow map](../graphs/workflows.md) and [storage map](../graphs/architecture.md) to trace them.

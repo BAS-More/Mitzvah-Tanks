@@ -12,7 +12,7 @@ The local `Mitzvah-Tank-Signed-In-Shift-Review.zip` opens at Ari’s dashboard w
 
 ### What the branch establishes
 
-Seven of the original 25 unfinished items meet their requested behaviour with local synthetic accounts. Fourteen require a physical device, provider or environment. Four require an owner decision. Production sign-offs stand at zero. The [acceptance table](../validation/FIELD-PILOT.md) maps all 25 IDs to a result and remaining criterion. The [source register](TODO.md) includes the other 29 practice-capable items and the ten workbook addenda.
+Seven of the original 25 unfinished items meet their requested behaviour with local synthetic accounts. Fourteen require a physical device, provider or environment. Four have [owner direction recorded](../owner-decisions.md). Production sign-offs stand at zero. The [acceptance table](../validation/FIELD-PILOT.md) maps all 25 IDs to a result and remaining criterion. The [source register](TODO.md) includes the other 29 practice-capable items and the ten workbook addenda.
 
 | Area | Handoff to the next operator |
 | --- | --- |
@@ -25,7 +25,7 @@ Seven of the original 25 unfinished items meet their requested behaviour with lo
 
 | Owner | Supply or decide |
 | --- | --- |
-| Avi and the responsible organisation | **06** Which partners may sign in, who may issue donation receipts, and whether sponsor accounting is in scope. **19** The process and authority for financial liability. **23** The retention term, lifecycle and evidence-hold responsibilities. **50** Public audience/distribution and whether to commission a different hosting or application stack. [Partner decision](../external-organisations-decision.md) |
+| Avi and the responsible organisation | [Decisions of 3 December 2026](../owner-decisions.md). **06** and **19** need no further build. **23** Confirm the 12-month term and set the storage lifecycle and evidence-hold responsibilities. **50** Accept the rollout and security checks before any public access. [Partner decision](../external-organisations-decision.md) |
 | Hosting operator | An approved private staff deployment, first Admin identity, community D1 and private R2, and a separate approved HTTPS visitor origin with the same D1. Confirm community name, timezone, locale, currency, cutoff and monitoring owner. Provision a minute scheduler by cron or protected jobs endpoint. [Community runbook](../community-operations.md) |
 | WhatsApp host operator and participants | Approved amd64/arm64 Linux host with persistent storage, systemd, Podman or supported Docker, a private HTTPS machine endpoint, shared relay credential in secret management, dedicated WhatsApp handset and number, and opt-in test recipients. Qualify the pinned WAHA engine, pairing/restart, closed-app pickup, delivery receipts, quoted acknowledgement, SOS and STOP. [Host kit](../../ops/waha/README.md) · [Phone pilot](../validation/WHATSAPP-PILOT.md) |
 | Microsoft 365 administrator | Authorised tenant, scoped app registration and secret, drive/folder IDs, permitted transfer hosts and separately retained archive-session encryption key. Qualify an interrupted real walkaround upload and compare the retrieved original. [Archive runbook](../field-media-archive.md) |

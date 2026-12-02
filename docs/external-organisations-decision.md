@@ -1,6 +1,6 @@
 # External organisations and supporters · owner decision 06
 
-**Status** Awaiting Avi’s scope decision. The existing practice roster supports a named organisation reserving a tank. Staff can also track tasks for a hire agency, supplier or funder. Staff remain responsible for those entries.
+**Status** Decided by Avi, 3 December 2026: no partner logins, donation receipts or sponsor accounting for the Melbourne pilot. [Owner decisions](owner-decisions.md) The existing practice roster supports a named organisation reserving a tank. Staff can also track tasks for a hire agency, supplier or funder. Staff remain responsible for those entries.
 
 | Decision for Avi | What approval would add |
 | --- | --- |
