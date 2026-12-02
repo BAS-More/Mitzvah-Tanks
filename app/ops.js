@@ -1,7 +1,7 @@
 /* Staff coordination in the shared demonstration workspace. */
 const opScopeNames = ['Hire agency','Equipment','Stock','Drivers','Bochrim','Finance'];
 const opCategories = ['Petrol','Tank hire','Equipment','Stock','Parking','Other'];
-let opThread = {owner:'', peer:''};
+let opThread = {owner:'', key:''};
 
 function opPerson(id){return S.people.find(p=>p.id===id);}
 function opScopes(person){return Array.isArray(person?.scope)?person.scope:String(person?.scope||'').split(',').map(x=>x.trim()).filter(Boolean);}
@@ -372,35 +372,91 @@ function opRecordReimbursement(form){
   x.status='Paid';opFinish('Reimbursement recorded · '+opMoney(x.payment.amount));
 }
 
-function opRecipients(){
-  if(opManager())return S.people.filter(p=>p.id!==personId);
-  const ids=new Set(S.people.filter(p=>p.role==='admin'||p.role==='assistant').map(p=>p.id));
-  const mine=S.shifts.filter(s=>s.driver===personId||(s.crew||[]).includes(personId));
-  for(const sh of mine){
-    for(const p of [sh.driver,...(sh.crew||[])])if(p)ids.add(p);
-    if(role==='driver')for(const s of S.shifts.filter(s=>s.tank===sh.tank&&s.date===sh.date))if(s.driver)ids.add(s.driver);
-  }
-  for(const m of S.messages){if(m.to===personId)ids.add(m.from);if(m.from===personId)ids.add(m.to);}
-  return S.people.filter(p=>p.id!==personId&&ids.has(p.id));
+function cmOption(value, label, name='audience', type='checkbox', checked=false){
+  return '<label class="cm-choice"><input type="'+type+'" name="'+name+'" value="'+e(value)+'"'+(checked?' checked':'')+'><span>'+e(label)+'</span></label>';
+}
+function cmComposer(){
+  const roles={driver:'Drivers',bochur:'Bochurim',admin:'Organisers',assistant:'Assistants'};
+  const choices=(title,options)=>'<fieldset><legend>'+e(title)+'</legend><div class="cm-options">'+options.join('')+'</div></fieldset>';
+  const people=S.people.filter(p=>p.id!==personId).map(p=>cmOption('person:'+p.id,p.name+' · '+(roleNames[p.role]||p.role)));
+  return '<form class="cm-compose stack" oninput="cmUpdateAudience(this)" onsubmit="event.preventDefault();cmSubmit(this)">'+
+    choices('Send to',[cmOption('everyone','Everyone'),...Object.entries(roles).map(([role,label])=>cmOption('role:'+role,label))])+
+    choices('Tank crews',S.tanks.map(t=>cmOption('tank:'+t.id,t.name)))+
+    '<details><summary>Choose individual people</summary><div class="cm-options">'+people.join('')+'</div></details>'+
+    '<div class="cm-preview"><span role="status" data-count>0 recipients selected</span><details hidden data-recipients><summary>See recipients</summary><p data-names></p></details></div>'+
+    '<fieldset data-mode hidden><legend>How should replies work?</legend><div class="cm-options">'+
+    cmOption('separate','Separate messages','delivery','radio',true)+cmOption('group','Group conversation','delivery','radio')+
+    '</div><small class="muted" data-routing>Each person replies just to you.</small></fieldset>'+
+    opField('Message','<textarea name="text" rows="3" required maxlength="1000" placeholder="Write a crew update"></textarea>')+
+    '<div class="actions"><button type="submit" class="primary" disabled>Send in app</button></div></form>';
+}
+function cmUpdateAudience(form){
+  const values=new FormData(form);
+  const recipients=cmAudience(values.getAll('audience'));
+  const n=recipients.length;
+  form.querySelector('[data-count]').textContent=n+' recipient'+(n===1?'':'s')+' selected';
+  form.querySelector('[data-names]').textContent=recipients.map(personName).join(', ');
+  form.querySelector('[data-recipients]').hidden=!n;
+  form.querySelector('[data-mode]').hidden=n<2;
+  form.querySelector('[data-routing]').textContent=values.get('delivery')==='group'?'Everyone in this conversation can read and reply.':'Each person replies just to you.';
+  form.querySelector('[type="submit"]').disabled=!n||!String(values.get('text')||'').trim()||form.dataset.sending==='yes';
+}
+function cmOpenComposer(){dialog('New message',cmComposer());}
+function cmSelectThread(key){
+  if(!cmThreads().some(t=>t.key===key))return;
+  opThread={owner:personId,key};
+  render();
 }
 function viewMessages(){
-  const people=opRecipients();
-  if(opThread.owner!==personId||!people.some(p=>p.id===opThread.peer)){
-    const latest=[...S.messages].reverse().find(m=>(m.from===personId||m.to===personId)&&people.some(p=>p.id===(m.from===personId?m.to:m.from)));
-    opThread={owner:personId,peer:latest?(latest.from===personId?latest.to:latest.from):people[0]?.id||''};
-  }
-  if(!opThread.peer)return opPanel('Crew messages','',empty('There are no contacts assigned to this run.'));
-  const peer=opThread.peer;
-  const thread=S.messages.filter(m=>(m.from===personId&&m.to===peer)||(m.from===peer&&m.to===personId));
-  const picker=opSelect('peer',people.map(p=>[p.id,p.name+' · '+({bochur:'Bochur',admin:'Organiser',driver:'Driver',assistant:'Assistant'}[p.role]||p.role)]),peer,'onchange="opSelectThread(this.value)"');
-  const messages=thread.map(m=>'<article class="card" style="border-inline-start:3px solid '+(m.from===personId?'#22826d':'#b8c9c4')+'"><div class="row"><strong>'+e(m.from===personId?'You':personName(m.from))+'</strong><small class="muted">'+e(opDate(m.date))+'</small></div><p style="white-space:pre-wrap;overflow-wrap:anywhere">'+e(m.text)+'</p></article>').join('');
-  const form='<form class="gridform" onsubmit="event.preventDefault();opSendMessage(this)">'+opField('Message to '+personName(peer),'<textarea name="text" rows="3" required maxlength="1000" placeholder="Write a crew update"></textarea>')+'<div class="actions"><button class="primary" type="submit">Send in app</button></div></form>';
-  return opPanel('Crew messages','','<div class="stack">'+opField('Conversation',picker)+(messages||empty('Start a conversation with '+personName(peer)+'.'))+form+'</div>','Messages stay in the prototype. Switch to the recipient’s role to read and reply.');
+  const threads=cmThreads();
+  if(!threads.length)return opPanel('New message','',cmComposer());
+  const selected=threads.find(t=>opThread.owner===personId&&t.key===opThread.key)||threads[0];
+  opThread={owner:personId,key:selected.key};
+  const inbox=threads.map(t=>{
+    const last=t.messages.at(-1);
+    return '<button type="button" class="cm-thread-link" data-thread="'+e(t.key)+'" onclick="cmSelectThread(this.dataset.thread)"'+
+      (selected.key===t.key?' aria-current="true"':'')+'><strong>'+e(t.label)+'</strong><small>'+e(last.text.slice(0,80))+'</small></button>';
+  }).join('');
+  const isGroup=selected.key.startsWith('group:');
+  const membership=isGroup?'<details><summary>'+selected.members.length+' people in this conversation</summary><p>'+e(selected.members.map(personName).join(', '))+'</p></details>':'';
+  const history=selected.messages.map(m=>'<article class="cm-message'+(m.from===personId?' mine':'')+'"><strong>'+e(m.from===personId?'You':personName(m.from))+'</strong> <small>'+e(opDate(m.date))+'</small><p>'+e(m.text)+'</p></article>').join('');
+  const reply='<form class="cm-reply stack" data-thread="'+e(selected.key)+'" onsubmit="event.preventDefault();cmSubmit(this)">'+
+    opField(isGroup?'Reply to group':'Reply to '+selected.label,'<textarea name="text" rows="2" maxlength="1000" required></textarea>')+
+    '<div class="actions"><button type="submit" class="primary">Send reply</button></div></form>';
+  return opPanel('Conversations',uiBtn('New message','cmOpenComposer()','primary'),
+    '<div class="cm-layout"><nav class="cm-inbox" aria-label="Conversations">'+inbox+'</nav>'+
+    '<section class="cm-thread"><div class="cm-thread-heading"><h3>'+e(selected.label)+'</h3>'+membership+
+    '</div><div class="cm-messages">'+history+'</div>'+reply+'</section></div>');
 }
-function opSelectThread(peer){if(opRecipients().some(p=>p.id===peer)){opThread={owner:personId,peer};if(typeof render==='function')render();}}
-function opSendMessage(form){
-  const text=String(new FormData(form).get('text')||'').trim(),to=opThread.peer;
-  if(!text||!opRecipients().some(p=>p.id===to))return;
-  S.messages.push({id:uid(),from:personId,to,text,date:new Date().toISOString()});
-  form.reset();persist('In-app message sent to '+personName(to));
+async function cmSubmit(form){
+  if(form.dataset.sending==='yes')return;
+  const data=new FormData(form), text=String(data.get('text')||'').trim();
+  const tokens=data.getAll('audience'), key=form.dataset.thread;
+  const signature=JSON.stringify([personId,key,tokens,data.get('delivery'),text]);
+  if(!text)return toast('Enter a message.');
+  let delivery=form.pendingDelivery;
+  if(!delivery||delivery.signature!==signature){
+    const before=(S.messages||[]).length;
+    const result=key?(cmReply(key,text)?{key,count:1}:null):cmSend(tokens,data.get('delivery')||'separate',text);
+    if(!result)return toast(key?'This conversation is unavailable.':'Choose at least one recipient.');
+    delivery={signature,result,added:S.messages.slice(before)};
+    form.pendingDelivery=delivery;
+  }
+  const owner=personId;
+  const submit=form.querySelector('[type="submit"]');
+  form.dataset.sending='yes';
+  submit.disabled=true;
+  const count=delivery.result.count;
+  const confirmation=key?'Reply sent.':'Message sent to '+count+' '+(count===1?'person.':'people.');
+  try{
+    if(!await persistCrewMessages(delivery.added,confirmation))return;
+    delete form.pendingDelivery;
+    if(personId!==owner||tab!=='Messages')return;
+    opThread={owner,key:delivery.result.key};
+    closeDialog();render();
+    if(remote)toast(confirmation);
+  }finally{
+    delete form.dataset.sending;
+    submit.disabled=false;
+  }
 }

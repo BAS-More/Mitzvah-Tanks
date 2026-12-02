@@ -60,15 +60,18 @@ async function sosSend(form) {
   }
 }
 async function sosRefresh() {
-  if(role!=='admin'||!loaded||!remote||pending||conflicted||document.hidden||document.querySelector('#dlg').open)return;
+  if(role!=='admin'||!loaded||!remote||pending||conflicted||document.hidden||(document.querySelector('#dlg').open&&!document.querySelector('#dlg[open] .cm-compose')))return;
   try {
     const response=await fetch('/api/demo',{cache:'no-store',signal:AbortSignal.timeout(4000)});
     const next=await response.json();
-    if(role!=='admin'||pending||conflicted||document.querySelector('#dlg').open||
+    if(role!=='admin'||pending||conflicted||(document.querySelector('#dlg').open&&!document.querySelector('#dlg[open] .cm-compose'))||
         !response.ok||next.version<=rev||!validState(next.state))return;
     const before=(S.issues||[]).filter(x=>x.severity==='sos').map(x=>x.id);
     if(!next.state.issues?.some(x=>x.severity==='sos'&&!before.includes(x.id)))return;
-    S=next.state;rev=next.version;cacheState(S);render();toast('New SOS alert. Open Tasks & issues.');
+    S=next.state;rev=next.version;cacheState(S);
+    if(preserveCrewEditor())workspaceRedrawPending=true;
+    else render();
+    toast('New SOS alert. Open Tasks & issues.');
   }catch{}
 }
 setInterval(sosRefresh,5000);

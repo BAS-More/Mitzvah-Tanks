@@ -206,6 +206,7 @@ function appearancePicker() {
 }
 function renderer(){return ({Overview:organiserDashboard,Timeline:dispatchTimeline,Roster:()=>viewRoster(),Handovers:()=>viewHandovers(),Drivers:()=>viewDrivers(),Stock:()=>viewStock(),Equipment:()=>viewEquipment(),Mivtzoim:()=>viewOutreach(),Connections:()=>viewConnections(),Operations:()=>viewOperations(),Expenses:()=>viewExpenses(),Messages:()=>viewMessages(),Architecture:()=>document.querySelector('#architecture').innerHTML})[tab]()}
 function render(){
+workspaceRedrawPending=false;
 const root=document.querySelector('#root');if(!loaded){root.innerHTML='<main class="visitor">'+brand()+'<p>Opening the sample workspace…</p></main>';return}
 if(location.hash.startsWith('#visit=')){let token=location.hash.slice(7);root.innerHTML='<main class="visitor">'+brand()+viewVisitor(token)+'<div class="footerline"><span>Prototype · sample details only</span>'+uiBtn('Return to workspace',"location.hash=''")+'</div></main>';return}
 const tabs=allowedTabs();if(!tabs.includes(tab))tab='Overview';
@@ -236,7 +237,105 @@ if(location.protocol==='file:'){if(validState(cached))S=cached;labelSave('Saved 
 else {try{const res=await fetch('/api/demo',{cache:'no-store'});if(!res.ok)throw Error();const result=await res.json();rev=result.version;remote=true;if(validState(result.state))S=result.state;else {const initial=await fetch('/api/demo',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:rev,state:S})});if(initial.status===409){const current=await(await fetch('/api/demo',{cache:'no-store'})).json();S=current.state;rev=current.version}else{if(!initial.ok)throw Error();rev=(await initial.json()).version}}labelSave('Shared demo connected')}catch{remote=false;if(validState(cached))S=cached;labelSave('Device-only demo · shared database unavailable')}}
 try{const remembered=S.people.find(p=>p.id===sessionStorage.getItem(whoKey));if(remembered){role=remembered.role;personId=remembered.id}}catch{}
 tab=workspaceStart(role);cacheState(S);loaded=true;render()}
-addEventListener('hashchange',()=>{closeDialog();render();scrollTo(0,0)});addEventListener('focus',async()=>{if(!loaded||!remote||pending||conflicted||document.querySelector('#dlg').open||document.querySelector('form:focus-within'))return;try{const v=await(await fetch('/api/demo',{cache:'no-store'})).json();if(v.version>rev&&validState(v.state)&&!pending){S=v.state;rev=v.version;render()}}catch{}});
+async function sharedWorkspaceSnapshot(){
+  const response=await fetch('/api/demo',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+  if(!response.ok)throw Error('Workspace unavailable');
+  const next=await response.json();
+  if(!Number.isSafeInteger(next.version)||!validState(next.state))throw Error('Invalid workspace');
+  return next;
+}
+function crewDraftOpen(){
+  for(const form of document.querySelectorAll('form.cm-compose,form.cm-reply')){
+    if(form.elements.namedItem('text')?.value)return true;
+    for(const choice of form.querySelectorAll('input[type=checkbox],input[type=radio]')){
+      if(choice.checked!==choice.defaultChecked)return true;
+    }
+  }
+  return false;
+}
+function canRefreshWorkspace(){
+  return loaded&&remote&&!pending&&!conflicted&&!document.hidden&&!document.querySelector('#dlg').open&&
+    !document.querySelector('form:focus-within')&&(tab!=='Messages'||!crewDraftOpen());
+}
+function preserveCrewEditor(){
+  return tab==='Messages'&&(crewDraftOpen()||document.querySelector('.cm-compose:focus-within,.cm-reply:focus-within,#dlg[open] .cm-compose'));
+}
+let workspaceRefreshing=false,workspaceRedrawPending=false;
+async function refreshWorkspace(){
+  if(workspaceRefreshing||!canRefreshWorkspace())return;
+  if(workspaceRedrawPending)render();
+  workspaceRefreshing=true;
+  const page=tab,viewer=personId;
+  try{
+    const next=await sharedWorkspaceSnapshot();
+    if(!canRefreshWorkspace()||tab!==page||personId!==viewer||next.version<=rev)return;
+    const newSos=role==='admin'&&next.state.issues?.some(issue=>issue.severity==='sos'&&
+      !S.issues?.some(existing=>existing.id===issue.id));
+    S=next.state;rev=next.version;cacheState(S);render();
+    if(newSos)toast('New SOS alert. Open Tasks & issues.');
+  }catch{
+    // A temporary read failure leaves the current inbox visible for the next poll.
+  }finally{workspaceRefreshing=false;}
+}
+addEventListener('hashchange',()=>{closeDialog();render();scrollTo(0,0)});
+addEventListener('focus',refreshWorkspace);
+setInterval(()=>{if(tab==='Messages')refreshWorkspace();},6000);
+
+// Rebase just the new message IDs on the latest workspace. A stale whole-state save could
+// otherwise discard a reply or an unrelated roster change made by another open device.
+async function commitCrewMessages(messages){
+  for(let attempt=0;attempt<3;attempt++){
+    const current=await sharedWorkspaceSnapshot();
+    const ids=new Set((current.state.messages||[]).map(message=>message.id));
+    const missing=messages.filter(message=>!ids.has(message.id));
+    if(!missing.length)return {...current,baseVersion:current.version};
+    current.state.messages=(current.state.messages||[]).concat(missing);
+    let response;
+    try{
+      response=await fetch('/api/demo',{method:'PUT',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(current),signal:AbortSignal.timeout(6000)});
+      if(response.ok){
+        const result=await response.json();
+        if(result.version===current.version+1)return {state:current.state,version:result.version,baseVersion:current.version};
+      }
+    }catch{
+      // A lost response may follow a successful write. The next read checks the same IDs.
+      continue;
+    }
+    if(response.status!==409&&response.status>=400&&response.status<500)throw Error('Message was rejected');
+  }
+  const last=await sharedWorkspaceSnapshot();
+  const saved=new Set((last.state.messages||[]).map(message=>message.id));
+  if(messages.every(message=>saved.has(message.id)))return {...last,baseVersion:last.version};
+  throw Error('Unable to confirm delivery');
+}
+function persistCrewMessages(messages,confirmation){
+  if(!remote){persist(confirmation);return Promise.resolve(true);}
+  pending++;labelSave('Sending crew message…');
+  const write=saving.then(async()=>{
+    try{
+      if(conflicted)throw Error('Workspace has unsaved changes');
+      const result=await commitCrewMessages(messages);
+      if(pending===1){
+        S=result.state;rev=result.version;cacheState(S);
+      }else if(result.baseVersion===rev){
+        rev=result.version;
+      }
+      // Otherwise leave rev at the older base: a queued full-workspace save must
+      // detect the intervening remote edit instead of overwriting it with its snapshot.
+      labelSave('Saved to shared demo');
+      return true;
+    }catch{
+      const ids=new Set(messages.map(message=>message.id));
+      S.messages=(S.messages||[]).filter(message=>!ids.has(message.id));
+      labelSave('Crew message unconfirmed');
+      toast('Sending could not be confirmed. Your draft is here to retry.');
+      return false;
+    }finally{pending--;}
+  });
+  saving=write;
+  return write;
+}
 if(location.protocol==='https:'&&'serviceWorker' in navigator&&window.top===window.self){
 navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active?.postMessage('cache-demo-shell')).catch(()=>{});
 }
