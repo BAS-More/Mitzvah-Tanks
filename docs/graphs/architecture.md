@@ -2,7 +2,7 @@
 
 ## Signed-in field architecture
 
-The first implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). This map includes the follow-up in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) as tested at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125).
+The first implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). This map includes the follow-up merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), as tested at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125).
 
 The staff home resolves membership and position grants, then serves relational field records for the tank and shift. `/api/v1/field/` is the versioned surface. `/api/v1/community` exposes public community settings and `/api/v1/health` reports readiness. A community has its own staff identity boundary, D1 database and private object bucket. [Community configuration and recovery](../community-operations.md) · [Implementation and acceptance register](../validation/FIELD-PILOT.md)
 

@@ -6,7 +6,7 @@ Avi approved an explicit signed-in acceptance of an existing condition report wi
 
 ## Current branch disposition
 
-The original 25 items below are preserved in checklist order. The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). Follow-up fixes, tests and operator evidence are in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2), with the tested source at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted deployment is private version 33.
+The original 25 items below are preserved in checklist order. The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). Follow-up fixes, tests and operator evidence merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), with the tested source at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted deployment is private version 33.
 
 | Disposition | Count | Source IDs |
 | --- | ---: | --- |

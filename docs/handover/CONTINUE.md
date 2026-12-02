@@ -2,14 +2,14 @@
 
 ## Current field-pilot continuation
 
-Fetch `origin/main` and `field/melbourne-signed-in-operations`, the head branch of [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). The first implementation, `df7931b`, merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) and has the same tree as [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). The tested follow-up, including the review kit, evidence and handover, is [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The subsequent commit updates documentation links. The [pilot report](../validation/FIELD-PILOT.md) gives the signed-in results, and the [full task register](TODO.md) covers all 54 source items and ten workbook addenda.
+Fetch `origin/main`. The follow-up merged through [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), and its branch no longer exists on GitHub. The first implementation, `df7931b`, merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) and has the same tree as [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). The tested follow-up, including the review kit, evidence and handover, is [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The subsequent commit updates documentation links. The [pilot report](../validation/FIELD-PILOT.md) gives the signed-in results, and the [full task register](TODO.md) covers all 54 source items and ten workbook addenda.
 
-From a clean checkout, retrieve the PR and fast-forward the local branch. Carry local edits safely before switching. The final command prints the exact build under review.
+From a clean checkout, fast-forward local `main`. Carry local edits safely before switching. The final command prints the exact build under review.
 
 ```sh
-git fetch origin main field/melbourne-signed-in-operations
-git switch field/melbourne-signed-in-operations
-git merge --ff-only origin/field/melbourne-signed-in-operations
+git fetch origin main
+git switch main
+git merge --ff-only origin/main
 git rev-parse HEAD
 ```
 
