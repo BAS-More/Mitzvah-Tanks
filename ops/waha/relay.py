@@ -20,8 +20,24 @@ from pathlib import Path
 DEFAULT_STATE=Path.home()/'.local'/'state'/'mitzvah-waha'
 WAHA_ORIGIN='http://127.0.0.1:3815'
 MACHINE_PATH='/api/linked-device/relay'
+SESSION_INFO='/api/sessions/default?expand=apps'
 PHONE=re.compile(r'[1-9][0-9]{7,14}\Z')
 MAX_RESPONSE=2*1024*1024
+SESSION_CONFIG={'webhooks':[], 'gows':{'storage':{'messages':True,'chats':True,'contacts':True,
+                                                  'groups':False,'labels':False,'messageSecrets':False}}}
+
+
+def reviewed_session(info,working=False):
+    config=info.get('config')
+    if info.get('name')!='default' or not isinstance(config,dict) or config.get('webhooks')!=[]:
+        raise ValueError('Unexpected session or callback configuration')
+    storage=(config.get('gows') or {}).get('storage') or {}
+    if (config.get('proxy') or config.get('debug') or info.get('apps') or config.get('apps') or
+        any(storage.get(k) is not v for k,v in SESSION_CONFIG['gows']['storage'].items())):
+        raise ValueError('Unexpected GOWS session settings')
+    if working and (info.get('engine') or {}).get('engine')!='GOWS':
+        raise ValueError('Unexpected active WAHA engine')
+
 
 
 class HttpFailure(Exception):
@@ -140,7 +156,7 @@ class Relay:
         if message.get('fromMe') is not False or not safe_id(mid) or not isinstance(stamp,int):return
         if phone_of(message.get('from'),self.local)!=phone:return
         body=message.get('body')
-        if not isinstance(body,str) or not body.strip() or message.get('hasMedia') :return
+        if not isinstance(body,str) or not body.strip() or message.get('hasMedia'):return
         body=body.strip()
         if len(body)>1000:body=body[:999]+'…'
         event={'type':'message','id':mid,'from':phone,'body':body,'timestamp':stamp}
@@ -150,9 +166,12 @@ class Relay:
             # one outgoing local record for this verified chat or leave it unlinked.
             match=self.db.execute('SELECT provider FROM jobs WHERE phone=? AND provider=?',(phone,quoted)).fetchone()
             if not match:
-                stanza=quoted.rsplit('_',1)[-1]
+                parts=quoted.split('_',2)
+                stanza=quoted if len(parts)==1 else None
+                if len(parts)==3 and parts[0]=='true' and phone_of(parts[1],self.local)==phone:
+                    stanza=parts[2]
                 matches=[r for r in self.db.execute('SELECT provider FROM jobs WHERE phone=? AND provider IS NOT NULL',(phone,))
-                         if r['provider'].rsplit('_',1)[-1]==stanza]
+                         if r['provider'].split('_',2)[-1]==stanza]
                 match=matches[0] if len(matches)==1 else None
             if match:event['replyTo']=match['provider']
         priority=0 if body.strip().upper()=='STOP' else 1
@@ -164,17 +183,31 @@ class Relay:
             # from the saved timestamp and re-read an overlap for delayed messages.
             low=max(0,(row['stamp'] if row else now-600)-90)
             high=now-2
-            chat=urllib.parse.quote(phone+'@c.us',safe='')
-            offset=0
-            while True:
-                q=urllib.parse.urlencode({'limit':50,'offset':offset,'filter.timestamp.gte':low,
-                    'filter.timestamp.lte':high,'filter.fromMe':'false','downloadMedia':'false'})
-                rows=self.local.request('/api/default/chats/'+chat+'/messages?'+q)
-                if not isinstance(rows,list):raise ValueError('Invalid history response')
-                with self.db:
-                    for m in rows:self.capture(m,phone)
-                if len(rows)<50:break
-                offset+=50
+            # GOWS can store a direct chat under the phone JID or the user's LID.
+            # Ask only for mappings of approved numbers; validate both directions
+            # again on each incoming message before forwarding its contents.
+            chats=[phone+'@c.us']
+            try:mapping=self.local.request('/api/default/lids/pn/'+phone)
+            except HttpFailure as error:
+                if error.status!=404:raise
+                mapping={}
+            lid=mapping.get('lid')
+            if isinstance(lid,str) and re.fullmatch(r'\d+@lid',lid) and mapping.get('pn') in (phone+'@c.us',phone+'@s.whatsapp.net'):
+                chats.append(lid)
+            for jid in chats:
+                chat=urllib.parse.quote(jid,safe='');offset=0
+                while True:
+                    q=urllib.parse.urlencode({'limit':50,'offset':offset,'filter.timestamp.gte':low,
+                        'filter.timestamp.lte':high,'filter.fromMe':'false','downloadMedia':'false'})
+                    try:rows=self.local.request('/api/default/chats/'+chat+'/messages?'+q)
+                    except HttpFailure as error:
+                        if error.status==404:break
+                        raise
+                    if not isinstance(rows,list):raise ValueError('Invalid history response')
+                    with self.db:
+                        for m in rows:self.capture(m,phone)
+                    if len(rows)<50:break
+                    offset+=50
             with self.db:self.db.execute('INSERT INTO cursors VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET stamp=excluded.stamp',(phone,high))
     def receipts(self):
         # Message history lists can carry stale ACK values. Refresh each outstanding
@@ -189,7 +222,12 @@ class Relay:
                 if e.status==404:continue
                 raise
             ack=m.get('ack')
-            if m.get('fromMe') is not True or m.get('id')!=j['provider'] or type(ack) is not int or ack not in (-1,0,1,2,3,4):continue
+            if m.get('fromMe') is not True or type(ack) is not int or ack not in (-1,0,1,2,3,4):continue
+            if m.get('id')!=j['provider']:
+                if not safe_id(m.get('id')):continue
+                a=j['provider'].split('_',2);b=m['id'].split('_',2)
+                if (len(a)!=3 or len(b)!=3 or a[0]!='true' or b[0]!='true' or a[2]!=b[2] or
+                    any(phone_of(jid,self.local)!=phone for jid in [a[1],b[1],m.get('to')])):continue
             if ack==(j['last_ack'] if j['last_ack'] is not None else 0) or (ack>=0 and j['last_ack'] and ack<j['last_ack']):continue
             with self.db:
                 add_event(self.db,'ack:'+j['provider']+':'+str(ack),phone,{'type':'ack','id':j['provider'],'to':phone,'ack':ack},2)
@@ -236,9 +274,9 @@ class Relay:
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
         self.report()
-        info=self.local.request('/api/sessions/default')
+        info=self.local.request(SESSION_INFO)
         if info.get('status')!='WORKING':return 'waiting-for-pairing'
-        if (info.get('config') or {}).get('webhooks'):raise ValueError('Unexpected WAHA callback configuration')
+        reviewed_session(info,working=True)
         me=self.local.request('/api/sessions/default/me')
         if phone_of(me.get('id'),self.local)!=self.cfg['businessNumber']:raise ValueError('Wrong linked sender')
         self.collect(int(time.time()) if now is None else now)

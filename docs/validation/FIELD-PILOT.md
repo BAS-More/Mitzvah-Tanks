@@ -2,6 +2,18 @@
 
 [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) carries the signed-in field work on `field/melbourne-signed-in-operations`. Its starting point is the GitHub handover at `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The last documented hosted deployment is Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
 
+## Completion count
+
+Seven of the 25 requested items meet their functional criteria with signed-in sample accounts and local regression evidence. Eighteen have outstanding acceptance criteria. The production sign-off count is zero. The existing private deployment runs version 33.
+
+| Outcome on this branch | Count | Checklist IDs |
+| --- | ---: | --- |
+| Requested behaviour demonstrated locally | 7 | 03, 13, 25, 27, 37, 44, 49 |
+| Requires a real device, identity, provider, scheduler or rollout qualification | 14 | 15, 16, 20, 21, 26, 30, 31, 38, 41, 46, 51, 52, 53, 54 |
+| Requires a product or policy decision | 4 | 06, 19, 23, 50 |
+
+The 3 December 2026 post-fix run passed the full current regression runner and the 19-step guided browser smoke. Four role homes, invitation redemption, six review and install assets, three-person custody, delegated access, two independent mobile browser profiles and a synthetic backup restore passed. The relay host suite passed 14 tests using synthetic services. The main Worker and both auxiliary entry points built and passed syntax checks. All eleven migrations applied on SQLite with passing integrity and foreign-key checks. No real messages were sent.
+
 ## Reproduce one Melbourne shift
 
 Use Node 24, npm, Python 3 with Playwright, and Chromium. From the repository root, run the following. [QA environment setup](../../qa-support/README.md)

@@ -1,0 +1,86 @@
+# Private linked-device WhatsApp pilot
+
+This kit links one dedicated WhatsApp account to an existing Linux host. WAHA runs locally. A small Python service pulls eligible reminders from the Fieldbook, checks consent and the current assignment with the Worker, sends through WAHA, and reports message receipts and replies. The host makes outbound connections. Its WAHA API and temporary pairing page bind to loopback.
+
+## 1. Prepare the approved host and Worker
+
+Use an existing Linux amd64 or arm64 machine with persistent storage, Python 3.9+, systemd user services, OpenSSL for the tests, and either rootless Podman or Docker Engine 28+ on a local Unix socket. Run the kit under one dedicated service account in a stable checkout. Check available capacity before starting the image. The connector review uses two vCPUs and 4 GB RAM as its planning figure.
+
+Prepare the Fieldbook machine endpoint at `https://<relay-origin>/api/linked-device/relay`. The admin creates a high-entropy relay token in the existing secret manager. Configure that exact HTTPS origin, the dedicated sending number, the approved test recipients and the same token at the Worker. Start with sending disabled locally. The Worker’s configuration and member opt-in process are documented in the [pilot instructions](../../docs/validation/WHATSAPP-PILOT.md).
+
+Run from the project checkout on the approved Linux host.
+
+```sh
+python3 ops/waha/test_relay.py
+python3 ops/waha/host.py init
+python3 ops/waha/host.py up
+```
+
+`init` prompts privately for the relay token and creates a separate local WAHA API credential. It saves both in the service account’s mode-0600 configuration at `~/.local/state/mitzvah-waha/relay.json` inside a mode-0700 directory. Supply real numbers only for the approved phone pilot, with the country code and digits. `up` is the first command that pulls a container and changes the host. It creates one private container network, the session volume `mitzvah-waha-pilot-sessions`, and a named container. Repeating the command checks the existing container before starting it.
+
+## 2. Pair the dedicated phone in person
+
+From the operator’s workstation, open an SSH tunnel to the approved host using its normal SSH alias and service account. Keep the terminal open.
+
+```sh
+ssh -N -L 127.0.0.1:3816:127.0.0.1:3816 approved-waha-host
+```
+
+In a second terminal on that host run the following.
+
+```sh
+python3 ops/waha/host.py pair
+```
+
+Open the temporary loopback link it prints in the workstation browser. On the **dedicated sending phone**, open WhatsApp → **Linked devices → Link a device** and scan the QR displayed in that page. The sender number must match the configured business number. The three-minute pairing page closes on success or expiry. QR image bytes stay in memory. Keep the temporary URL private. The pairing command runs interactively, outside systemd and container logs.
+
+```sh
+python3 ops/waha/host.py status
+python3 ops/waha/relay.py --once
+```
+
+`status` prints the session state and aggregate outbound counts. `--once` checks the actual GOWS engine, message-store configuration, expected phone and empty callback list. With local sends disabled it still imports eligible inbound verification messages, opt-outs and receipts.
+
+## 3. Start the relay after reboot
+
+The host’s existing service manager supervises the relay. The generated user unit uses absolute paths to this checkout, plus an `ExecStartPre` check that starts or reuses the pinned private WAHA container. A single-process file lock protects the account’s outbound ledger. For rootless Podman, the user manager also supplies the login runtime directory.
+
+```sh
+mkdir -p ~/.config/systemd/user
+python3 ops/waha/host.py unit > ~/.config/systemd/user/mitzvah-wa-relay.service
+systemctl --user daemon-reload
+systemctl --user enable --now mitzvah-wa-relay.service
+systemctl --user status mitzvah-wa-relay.service
+loginctl show-user "$USER" -p Linger
+```
+
+For unattended boot before login, an authorised host administrator can enable lingering for the service account with `loginctl enable-linger ACCOUNT`. With Docker Engine, its daemon must already be enabled at boot. After an authorised test restart, check the unit, the paired account and the pending counts. Stop the systemd unit before running a diagnostic one-shot manually.
+
+## 4. Enable and verify one deliberate send
+
+1. Use two approved test recipients. Each member signs into their own Fieldbook home, opts in, and sends the one-time verification text from the approved WhatsApp number. Verify the masked number and consent on the member’s screen.
+2. Set the Worker’s send flag for the authorised pilot. Change only `enableSends` to `true` in the existing private `relay.json`. Keep its permissions at 0600. The relay rereads configuration every poll.
+3. Trigger one planned shift reminder. Match the actual handset message, time, recipient and subsequent linked receipt with the corresponding Fieldbook record. Use WhatsApp’s **Reply** on that reminder to send **ACK** and verify the acknowledgement in the app.
+4. Test **STOP** on the approved receiving phone before another due reminder, then check the absence of a further send. Change the driver and confirm the previous recipient’s reminder is cancelled. Complete the dedicated two-phone acceptance record before relying on this channel.
+
+Setting `enableSends` back to `false` pauses new local claims while preserving inbound processing. An in-flight send can still reach the phone. Stopping the service stops inbound processing too.
+
+## Delivery recovery and access
+
+- The Worker durably leases an eligible job. The host records the lease in SQLite, revalidates it with the Worker immediately before transmission, and stores the WAHA message ID after provider acceptance. An interrupted submission becomes **unknown**. A duplicate lease returns the persisted outcome. Only an explicit rate-limit refusal qualifies for automatic retry. An operator reconciles unknowns against the dedicated sending account before arranging any replacement message.
+- The Worker and host maintain independent allowlists. Inbound polling reads only those direct chats. A number hidden behind a WhatsApp LID must resolve to the approved phone. The relay retains inbound event identifiers for deduplication and clears each pending reply body after recording it at the Worker. It polls known outgoing IDs for refreshed delivery/read status for seven days. A quoted ACK must correlate to a specific outgoing message for that recipient.
+- Use a dedicated WhatsApp account for this pilot. WAHA’s local session store contains linked-device credentials and message history. Protect the named volume, the private config and SQLite directory using the host’s existing access and encrypted-backup controls. Keep the service, container engine and its local host accounts trusted. Back up a consistent stopped instance before replacing the host; resume **one** linked instance. Never use a snapshot to resend an uncertain job.
+- WAHA has no webhook destination here. Media fetching, link previews, QR output, container logs, Swagger and the dashboard are disabled. The Python relay validates certificates and hostnames on the external HTTPS connection and rejects redirects. Keep ports 3815 and 3816 off all public ingress and reverse proxies.
+
+## Pinned images and checks
+
+The selected GOWS images match WAHA tag `2026.11.1`. Their immutable manifest digests were independently recalculated from the bytes returned by Docker Registry. The launcher selects a digest by host architecture.
+
+| Linux architecture | Registry tag | SHA-256 manifest digest |
+| --- | --- | --- |
+| amd64 | `gows-2026.11.1` | `21fe3a3be3f500764ab7705609ad045e147845726423e896a90f7ba4ca179b76` |
+| arm64 | `gows-arm-2026.11.1` | `748ea1b7d5d58fda52f1041a6e69c9d84fd8d491fdef055086b25b683e4df720` |
+
+The tests use synthetic participants and simulated services. They cover authorised sends, consent withdrawal after claim, duplicate and lost responses, persisted restart state, identity mapping, receipt progression, private container settings, refusal of the wrong session configuration, TLS certificate rejection and redirect refusal. Starting the pinned image on the target host, reboot recovery, pairing and actual phone delivery require the physical pilot.
+
+[Project connector review](../../docs/artifacts/connector-review/Mitzvah_Tanks_WhatsApp_Connector_Review.pdf) · [Tagged WAHA session types](https://github.com/devlikeapro/waha/blob/2026.11.1/src/structures/sessions.dto.ts) · [WAHA sessions and QR](https://waha.devlike.pro/docs/how-to/sessions/) · [Session storage](https://waha.devlike.pro/docs/how-to/storages/) · [GOWS engines and tags](https://waha.devlike.pro/docs/how-to/engines/) · [WAHA security](https://waha.devlike.pro/docs/how-to/security/) · [Receiving messages](https://waha.devlike.pro/docs/how-to/receive-messages/) · [LID mapping](https://waha.devlike.pro/docs/how-to/contacts/) · [Docker loopback port publishing](https://docs.docker.com/engine/network/port-publishing/) · [Systemd lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) · [Registry amd64](https://hub.docker.com/v2/repositories/devlikeapro/waha/tags/gows-2026.11.1) · [Registry arm64](https://hub.docker.com/v2/repositories/devlikeapro/waha/tags/gows-arm-2026.11.1)

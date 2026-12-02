@@ -29,7 +29,7 @@ CREATE TABLE field_wa_retry_receipts (
 );
 --> statement-breakpoint
 CREATE TRIGGER field_wa_save_retry_receipt AFTER UPDATE OF state ON field_wa_outbox
-WHEN NEW.state='retry' AND OLD.state='sending'
+WHEN NEW.state='retry' AND OLD.state IN ('sending','unknown')
 BEGIN
   INSERT INTO field_wa_retry_receipts(lease_id,job_id) VALUES(NEW.lease_id,NEW.id);
 END;

@@ -88,7 +88,7 @@ async function fieldWAResult(db,body,seconds) {
   if(!/^[a-f0-9]{32}$/.test(body.id||'')||!['accepted','failed','unknown','retry'].includes(body.state))return json({error:'invalid_result'},400);
   const providerId=body.state==='accepted'?body.providerId:null;
   if(body.state==='accepted' && (typeof providerId!=='string'||!providerId||providerId.length>512))return json({error:'invalid_message_id'},400);
-  const attempt=await db.prepare('SELECT state,attempts,provider_id FROM field_wa_outbox WHERE lease_id=?').bind(body.id).first();
+  const attempt=await db.prepare("SELECT state,attempts,provider_id,body<>'' AS awaiting_report FROM field_wa_outbox WHERE lease_id=?").bind(body.id).first();
   // A lost HTTP response can be replayed after the next attempt has received a fresh lease.
   // Its durable retry receipt identifies the old result without touching the current attempt.
   if(!attempt) {
@@ -97,11 +97,13 @@ async function fieldWAResult(db,body,seconds) {
     return body.state==='retry'?json({recorded:true}):json({error:'different_result'},409);
   }
   if(attempt.state==='retry'&&body.state!=='retry')return json({error:'different_result'},409);
+  if(attempt.state==='unknown'&&!attempt.awaiting_report&&body.state==='retry')return json({error:'outcome_unknown'},409);
   if(providerId && attempt.provider_id && attempt.provider_id!==providerId)return json({error:'different_message_id'},409);
   const state=body.state==='retry'&&attempt.attempts>=5?'failed':body.state;
   const later=seconds+Math.min(86400,Math.max(60*2**Math.min(5,attempt.attempts),Number.isSafeInteger(body.retryAfterSeconds)?body.retryAfterSeconds:0));
   await db.prepare(`UPDATE field_wa_outbox SET state=?,provider_id=COALESCE(provider_id,?),updated_at=?,next_at=?,
-    body=CASE WHEN ?='retry' THEN body ELSE '' END WHERE lease_id=? AND (state='sending' OR (state='unknown' AND ? IN ('accepted','failed')))`)
+    body=CASE WHEN ?='retry' THEN body ELSE '' END WHERE lease_id=? AND
+    (state='sending' OR (state='unknown' AND (body<>'' OR ? IN ('accepted','failed'))))`)
     .bind(state,providerId,seconds,later,state,body.id,state).run();
   return json({recorded:true});
 }

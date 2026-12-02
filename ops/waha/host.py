@@ -14,14 +14,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from relay import DEFAULT_STATE, HttpFailure, ledger, phone_of, read_config, waha
+from relay import DEFAULT_STATE, HttpFailure, ledger, phone_of, read_config, reviewed_session, SESSION_CONFIG, SESSION_INFO, waha
 
 NAME='mitzvah-waha-pilot'
 NETWORK=NAME+'-private'
 VOLUME=NAME+'-sessions'
 DIGESTS={'x86_64':'sha256:21fe3a3be3f500764ab7705609ad045e147845726423e896a90f7ba4ca179b76',
          'aarch64':'sha256:748ea1b7d5d58fda52f1041a6e69c9d84fd8d491fdef055086b25b683e4df720'}
-SESSION_CONFIG={'webhooks':[],'gows':{'storage':{'messages':True,'chats':True,'groups':False,'labels':False,'contacts':False}}}
 
 
 def image():
@@ -34,7 +33,11 @@ def engine():
     if platform.system()!='Linux':raise ValueError('Run on the designated Linux host')
     binary=shutil.which('podman') or shutil.which('docker')
     if not binary:raise ValueError('An existing Linux Podman or Docker Engine is required')
+    if os.environ.get('CONTAINER_HOST') or os.environ.get('CONTAINER_CONNECTION'):
+        raise ValueError('Choose the local Linux container engine')
     if Path(binary).name=='docker':
+        endpoint=os.environ.get('DOCKER_HOST') or subprocess.check_output([binary,'context','inspect','--format','{{.Endpoints.docker.Host}}'],text=True).strip()
+        if not endpoint.startswith('unix://'):raise ValueError('Choose a local Unix Docker socket')
         version=subprocess.check_output([binary,'version','--format','{{.Server.Version}}'],text=True).strip()
         if not version.split('.')[0].isdigit() or int(version.split('.')[0])<28:
             raise ValueError('Use rootless Podman or Docker Engine 28+ for loopback-only publishing')
@@ -62,29 +65,49 @@ def capture(runtime,*argv):
     return subprocess.run([runtime,*argv],text=True,capture_output=True)
 
 
+def container_env(cfg):
+    return {'WAHA_API_KEY':'sha512:'+hashlib.sha512(cfg['wahaKey'].encode()).hexdigest(),
+            'WHATSAPP_DEFAULT_ENGINE':'GOWS','WAHA_PRINT_QR':'False','WAHA_DASHBOARD_ENABLED':'false',
+            'WHATSAPP_SWAGGER_ENABLED':'false','WAHA_EVENTS_DOWNLOAD_MEDIA':'false','WAHA_API_DOWNLOAD_MEDIA':'false',
+            'WHATSAPP_DOWNLOAD_MEDIA':'false','WAHA_LOG_LEVEL':'error'}
+
+
+def reviewed_container(detail,img,expected):
+    conf=detail.get('Config') or {};host=detail.get('HostConfig') or {}
+    ports=host.get('PortBindings') or {}; bindings=ports.get('3000/tcp',[])
+    env=dict(x.split('=',1) for x in conf.get('Env',[]) if '=' in x)
+    mounts=detail.get('Mounts') or []
+    network=(detail.get('NetworkSettings') or {}).get('Networks') or {}
+    privileges={v.lower().split(':')[0].split('=')[0] for v in host.get('SecurityOpt') or []}
+    drops={v.upper() for v in host.get('CapDrop') or []}
+    no_caps=('ALL' in drops or ('EffectiveCaps' in detail and not detail['EffectiveCaps']))
+    return (
+        (conf.get('Labels') or {}).get('au.mitzvah.waha.review')=='2026.11.1' and
+        conf.get('Image',detail.get('ImageName')) in (img,img.removeprefix('docker.io/')) and
+        all(env.get(k)==v for k,v in expected.items()) and not env.get('WHATSAPP_API_KEY') and
+        all(not v for k,v in env.items() if k.startswith(('WHATSAPP_HOOK_','WAHA_HOOK_'))) and
+        env.get('NODE_TLS_REJECT_UNAUTHORIZED')!='0' and
+        len(bindings)==1 and bindings[0].get('HostIp')=='127.0.0.1' and bindings[0].get('HostPort')=='3815' and
+        set(ports)=={'3000/tcp'} and
+        len(mounts)==1 and mounts[0].get('Type')=='volume' and mounts[0].get('Name')==VOLUME and
+        mounts[0].get('Destination')=='/app/.sessions' and mounts[0].get('RW') is True and
+        (set(network)=={NETWORK} or (not network and host.get('NetworkMode')==NETWORK)) and
+        host.get('Privileged') is False and not host.get('CapAdd') and no_caps and
+        'no-new-privileges' in privileges and (host.get('LogConfig') or {}).get('Type')=='none'
+    )
+
+
 def up(cfg):
-    runtime=engine();img=image()
+    runtime=engine();img=image();env=container_env(cfg)
     existing=capture(runtime,'container','inspect',NAME)
     if existing.returncode==0:
         detail=json.loads(existing.stdout)[0]
-        conf=detail.get('Config',{})
-        ports=detail.get('HostConfig',{}).get('PortBindings',{})
-        bindings=ports.get('3000/tcp',[])
-        expect_hash='WAHA_API_KEY=sha512:'+hashlib.sha512(cfg['wahaKey'].encode()).hexdigest()
-        if (conf.get('Labels',{}).get('au.mitzvah.waha.review')!='2026.11.1'
-            or conf.get('Image') not in (img,img.removeprefix('docker.io/')) or expect_hash not in conf.get('Env',[])
-            or any(x.startswith(('WHATSAPP_HOOK_URL=','WHATSAPP_HOOK_EVENTS=')) for x in conf.get('Env',[]))
-            or not bindings or any(v.get('HostIp')!='127.0.0.1' or v.get('HostPort')!='3815' for v in bindings)
-            or set(ports)!={'3000/tcp'}):
+        if not reviewed_container(detail,img,env):
             raise ValueError('Existing container differs from the reviewed private configuration')
         if not detail['State']['Running']:subprocess.run([runtime,'start',NAME],check=True,stdout=subprocess.DEVNULL)
         return
     if capture(runtime,'network','inspect',NETWORK).returncode:
         subprocess.run([runtime,'network','create',NETWORK],check=True,stdout=subprocess.DEVNULL)
-    env={'WAHA_API_KEY':'sha512:'+hashlib.sha512(cfg['wahaKey'].encode()).hexdigest(),
-         'WHATSAPP_DEFAULT_ENGINE':'GOWS','WAHA_PRINT_QR':'False','WAHA_DASHBOARD_ENABLED':'false',
-         'WHATSAPP_SWAGGER_ENABLED':'false','WAHA_EVENTS_DOWNLOAD_MEDIA':'false','WAHA_API_DOWNLOAD_MEDIA':'false',
-         'WHATSAPP_DOWNLOAD_MEDIA':'false','WAHA_LOG_LEVEL':'error'}
     args=[runtime,'run','--detach','--name',NAME,'--label','au.mitzvah.waha.review=2026.11.1','--restart','unless-stopped',
           '--log-driver','none','--network',NETWORK,'--publish','127.0.0.1:3815:3000','--volume',VOLUME+':/app/.sessions',
           '--security-opt','no-new-privileges','--cap-drop','ALL']
@@ -95,11 +118,12 @@ def up(cfg):
 
 def pair(cfg):
     api=waha(cfg)
-    try:info=api.request('/api/sessions/default')
+    try:info=api.request(SESSION_INFO)
     except HttpFailure as e:
         if e.status!=404:raise
-        info=api.request('/api/sessions',{'name':'default','start':False,'config':SESSION_CONFIG})
-    if (info.get('config') or {}).get('webhooks'):raise ValueError('Refusing a session with external callbacks')
+        api.request('/api/sessions',{'name':'default','start':False,'config':SESSION_CONFIG,'apps':[]})
+        info=api.request(SESSION_INFO)
+    reviewed_session(info,working=info.get('status')=='WORKING')
     if info.get('status')=='WORKING':
         if phone_of(api.request('/api/sessions/default/me').get('id'),api)!=cfg['businessNumber']:
             raise ValueError('A different sender is already linked')
@@ -128,7 +152,9 @@ def pair(cfg):
         print('Via your private SSH tunnel, open http://127.0.0.1:3816'+token,flush=True)
         while time.monotonic()<deadline:
             http.handle_request()
-            if api.request('/api/sessions/default').get('status')=='WORKING':
+            info=api.request(SESSION_INFO)
+            if info.get('status')=='WORKING':
+                reviewed_session(info,working=True)
                 if phone_of(api.request('/api/sessions/default/me').get('id'),api)!=cfg['businessNumber']:
                     raise ValueError('Paired number differs. Relay will not send.')
                 print('Dedicated sender linked. Pairing page closed.');return
@@ -139,8 +165,8 @@ def unit(state):
     def quote(path):return '"'+str(path).replace('\\','\\\\').replace('"','\\"').replace('%','%%')+'"'
     program=Path(__file__).resolve().with_name('relay.py')
     print('[Unit]\nDescription=Private Mitzvah Tank WhatsApp relay\nAfter=network-online.target\n'
-          '[Service]\nType=simple\nExecStart='+quote(sys.executable)+' '+quote(program)+' --state '+quote(state.resolve())+
-          '\nRestart=on-failure\nRestartSec=10s\nUMask=0077\nNoNewPrivileges=yes\n[Install]\nWantedBy=default.target')
+          '[Service]\nType=simple\nExecStartPre='+quote(sys.executable)+' '+quote(program.with_name('host.py'))+' up --state '+quote(state.resolve())+'\nExecStart='+quote(sys.executable)+' '+quote(program)+' --state '+quote(state.resolve())+
+          '\nRestart=on-failure\nRestartSec=10s\nUMask=0077\n[Install]\nWantedBy=default.target')
 
 
 def main():

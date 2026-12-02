@@ -16,6 +16,25 @@ function statement(query,params=[]) {
 const DB={prepare:statement,batch:async rows=>{sql.exec('BEGIN');try{const results=rows.map(s=>s.all());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
 const env={DB,FIELD_TIME_ZONE:'UTC',FIELD_INITIAL_ADMIN_ID:'admin'};
 try {
+  const {default: worker} = await import(pathToFileURL(resolve('dist/server/index.js')));
+  const jobsToken = crypto.randomUUID();
+  const jobsEnv = {...env, FIELD_JOBS_TOKEN: jobsToken};
+  const dispatch = (token, bindings = jobsEnv) => worker.fetch(new Request('https://pilot.invalid/api/v1/jobs/tick', {
+    method: 'POST', headers: token ? {Authorization: 'Bearer '+token} : {}
+  }), bindings);
+  assert.equal((await dispatch()).status, 403);
+  assert.equal((await dispatch('incorrect')).status, 403);
+  const dispatchResponse = await dispatch(jobsToken);
+  assert.equal(dispatchResponse.status, 200);
+  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok'});
+  const failedJobs = await dispatch(jobsToken, {...jobsEnv, DB:{prepare(){throw Error('test DB unavailable');}}});
+  assert.equal(failedJobs.status, 503);
+  assert.equal((await failedJobs.json()).jobs.reminders, 'failed');
+  let scheduledRun;
+  await worker.scheduled({}, jobsEnv, {waitUntil(job){scheduledRun = job;}});
+  assert.ok(scheduledRun instanceof Promise);
+  await scheduledRun;
+  console.log('PASS built Worker scheduler, credential gates and per-job failure response');
   const files=['api','members','positions','community','field-roster','field-status','field-whatsapp-relay','field-whatsapp'];
   const assembled=(await Promise.all(files.map(n=>readFile('worker/'+n+'.mjs','utf8')))).join('\n');
   const entry=join(scratch,'api.mjs');await writeFile(entry,assembled+'\nexport {fieldStatusInstant};');
@@ -114,6 +133,7 @@ try {
   assert.equal(ambiguous?.kind,'help');
   assert.notEqual(ambiguous.jobId,job.jobId);
   await relay({action:'result',id:ambiguous.id,state:'unknown'});
+  assert.equal((await send({action:'result',id:ambiguous.id,state:'retry'})).status,409);
   assert.equal((await relay({action:'claim'})).job,null);
   assert.equal((await call(wa,'org',{action:'alert-preference',organiserAlerts:false})).status,200);
   await call(route,'men',{...report,eventId:'another-distinct-event'});await fieldWhatsAppTick(env);
@@ -136,9 +156,13 @@ try {
     assert.match(reminder.text,/25 minutes \(your estimate\)/);assert.match(reminder.text,/Meeting point: Park/);
     assert.match(reminder.text,/Leave by:/);assert.match(reminder.text,/destination=Park/);
     assert.equal((await relay({action:'validate',id:reminder.id})).valid,true);
+    // An offline relay has a definite local rejection. The Worker's lease expires before the report arrives.
+    Date.now=()=>travel.notifyAt+125000;await fieldWhatsAppTick(env);
+    assert.equal(sql.prepare('SELECT state FROM field_wa_outbox WHERE id=?').get(reminder.jobId).state,'unknown');
+    assert.equal((await relay({action:'claim'})).job,null);
     await relay({action:'result',id:reminder.id,state:'retry',retryAfterSeconds:120});
     assert.equal((await relay({action:'claim'})).job,null);
-    Date.now=()=>travel.notifyAt+130000;
+    Date.now=()=>travel.notifyAt+250000;
     const renewed=(await relay({action:'claim'})).job;
     assert.equal(renewed.jobId,reminder.jobId);assert.notEqual(renewed.id,reminder.id);
     assert.equal((await relay({action:'validate',id:reminder.id})).valid,false);
