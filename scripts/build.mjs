@@ -4,7 +4,7 @@ import {readFile,writeFile,mkdir,cp} from 'node:fs/promises';
 const read=(path)=>readFile(path,'utf8');
 const zipLicense=await read('node_modules/fflate/LICENSE');
 const zipRuntime=await read('node_modules/fflate/umd/index.js');
-const modules=['assets/qr','assets/melbourne-map','seed','core','dispatch','roster','driver','crew','equipment','sos','visitor-templates','follow-up-export','reimbursement-profile','expense-media','crew-messages','ops'];
+const modules=['assets/qr','assets/melbourne-map','seed','core','dispatch','roster','driver','crew','equipment','sos','visitor-templates','follow-up-export','reimbursement-profile','expense-media','crew-messages','ops','position-settings'];
 const js=['/* fflate\n'+zipLicense+'\n*/',zipRuntime,...await Promise.all(modules.map(n=>read('app/'+n+'.js')))].join('\n;\n').replace(/<\/script/gi,'<\\/script');
 const arch=await read('app/architecture.html');
 const logo=(await readFile('app/assets/mitzva-tanks-office.webp')).toString('base64');

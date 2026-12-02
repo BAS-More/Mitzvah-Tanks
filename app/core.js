@@ -8,7 +8,7 @@ function tag(label,tone=''){return '<span class="pill '+e(tone)+'">'+e(label)+'<
 function empty(s){return '<div class="empty">'+e(s)+'</div>'}
 function personName(id){return S.people.find(x=>x.id===id)?.name||'Unassigned'}
 function tankName(id){return S.tanks.find(x=>x.id===id)?.name||'All tanks'}
-const roleNames={admin:'Organiser',assistant:'Assistant',driver:'Driver',bochur:'Bochur'};
+const roleNames={admin:'Admin',assistant:'Organiser',driver:'Driver',bochur:'Bochur'};
 function fmtDate(s){const d=new Date(s);return Number.isNaN(+d)?'':d.toLocaleString('en-AU',{timeZone:'Australia/Melbourne',weekday:'short',hour:'2-digit',minute:'2-digit'})}
 function toast(msg){const feedback=document.querySelector('#dlg[open] .dialogStatus');if(feedback){feedback.hidden=false;feedback.textContent=String(msg);return}const t=document.querySelector('#toast');t.textContent=String(msg);t.hidden=false;clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>t.hidden=true,4000)}
 function dialog(title,body){
@@ -22,12 +22,21 @@ function dialog(title,body){
 function closeDialog(){const d=document.querySelector('#dlg');if(d.open)d.close()}
 const iconPaths={Arrow:'M6 18 18 6 M8 6h10v10',Timeline:'M4 4v16M4 7h10v3H4 M4 13h16v3H4',Overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',Roster:'M3 6h18v15H3z M3 10h18 M7 3v5 M17 3v5',Handovers:'M3 7h16l-3-3 M21 17H5l3 3 M19 7l-3 3 M5 17l3-3',Drivers:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21a8 8 0 0 1 16 0',Stock:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10',Mivtzoim:'M12 3v18 M8 5v7q0 4 4 4t4-4V5 M4 4v7q0 8 8 8t8-8V4 M8 22h8',Connections:'M9 14l6-6 M7 10l-2 2a4 4 0 1 0 6 6l2-2 M11 8l2-2a4 4 0 1 1 6 6l-2 2',Operations:'M4 6l2 2 3-4 M12 6h8 M4 13l2 2 3-4 M12 13h8 M4 20h16',Expenses:'M5 2h14v20l-3-2-4 2-4-2-3 2z M8 7h8 M8 12h8',Messages:'M3 4h18v13H9l-6 5z M7 8h10 M7 12h6',Architecture:'M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4H6v4 M12 12h6v4',bus:'M5 4h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V6q0-2 2-2z M3 12h18 M7 18v3 M17 18v3 M7 15h1 M16 15h1 M12 4v8'};
 function ico(k){return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+iconPaths[k]+'"/></svg>'}
-const navMap={admin:['Overview','Roster','Handovers','Drivers','Stock','Equipment','Mivtzoim','Connections','Operations','Expenses','Messages','Architecture'],assistant:['Overview','Roster','Handovers','Drivers','Stock','Equipment','Connections','Operations','Expenses','Messages','Architecture'],driver:['Overview','Roster','Timeline','Handovers','Drivers','Stock','Operations','Expenses','Messages','Architecture'],bochur:['Overview','Roster','Timeline','Mivtzoim','Stock','Connections','Operations','Expenses','Messages','Architecture']};
-const short={Timeline:'Shift Timeline',Drivers:'Driver profiles',Roster:'Weekly roster',Connections:'Let’s connect',Stock:'Tank stock',Equipment:'Equipment inventory',Operations:'Tasks & issues',Handovers:'Tank handovers',Expenses:'Expenses',Architecture:'Build notes',Mivtzoim:'Mivtzoim',Messages:'Crew messages',Overview:'Overview'};
+iconPaths.Settings='M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1 M13 4v4m-6 2v4m8 2v4';
+const navMap={admin:['Overview','Roster','Handovers','Drivers','Stock','Equipment','Mivtzoim','Connections','Operations','Expenses','Messages','Architecture','Settings'],assistant:['Overview','Roster','Handovers','Drivers','Stock','Equipment','Connections','Operations','Expenses','Messages','Architecture'],driver:['Overview','Roster','Timeline','Handovers','Drivers','Stock','Operations','Expenses','Messages','Architecture'],bochur:['Overview','Roster','Timeline','Mivtzoim','Stock','Connections','Operations','Expenses','Messages','Architecture']};
+const short={Timeline:'Shift Timeline',Drivers:'Driver profiles',Roster:'Weekly roster',Connections:'Let’s connect',Stock:'Tank stock',Equipment:'Equipment inventory',Operations:'Tasks & issues',Handovers:'Tank handovers',Expenses:'Expenses',Architecture:'Build notes',Settings:'Settings',Mivtzoim:'Mivtzoim',Messages:'Crew messages',Overview:'Overview'};
 function allowedTabs(){return navMap[role].filter(t=>t!=='Equipment'||eqManager());}
-function go(t){if(!allowedTabs().includes(t))return;tab=t;closeDialog();render();window.scrollTo(0,0)}
+function setSettingsAddress(){
+  if(location.protocol==='about:'||location.hash.startsWith('#visit='))return;
+  const inSettings=tab==='Settings';
+  if(!inSettings&&location.hash!=='#settings')return;
+  if(inSettings&&location.hash==='#settings')return;
+  const url=new URL(location.href);url.hash=inSettings?'settings':'';
+  try{history.replaceState(history.state,'',url.href)}catch{}
+}
+function go(t){if(!allowedTabs().includes(t))return;tab=t;setSettingsAddress();closeDialog();render();window.scrollTo(0,0)}
 function workspaceStart(role){return role==='driver'||role==='bochur'?'Roster':'Overview'}
-function choosePerson(id){const p=S.people.find(v=>v.id===id);if(!p)return;const changed=id!==personId;personId=id;role=p.role;try{sessionStorage.setItem(whoKey,id)}catch{}const home=workspaceStart(role);if((changed&&home==='Roster')||!allowedTabs().includes(tab)||tab==='Overview')tab=home;render();window.scrollTo(0,0)}
+function choosePerson(id){const p=S.people.find(v=>v.id===id);if(!p)return;const changed=id!==personId;if(changed&&tab==='Settings')closeDialog();personId=id;role=p.role;try{sessionStorage.setItem(whoKey,id)}catch{}const home=workspaceStart(role);if((changed&&home==='Roster')||!allowedTabs().includes(tab)||tab==='Overview')tab=home;setSettingsAddress();render();window.scrollTo(0,0)}
 function fieldbookLogo(){return document.getElementById('fieldbook-logo')?.innerHTML||ico('bus')}
 function brand(){return '<div class="brand"><span class="brandmark">'+fieldbookLogo()+'</span><span>Mitzvah Tank<small>Melbourne</small></span></div>'}
 function linkBtn(label,t){return uiBtn(label,"go('"+t+"')")}
@@ -204,17 +213,17 @@ function appearancePicker() {
   return '<div class="appearance-picker"><label for="appearance">Appearance</label>'+
     '<select id="appearance" aria-label="Appearance" onchange="setAppearance(this.value)">'+options+'</select></div>';
 }
-function renderer(){return ({Overview:organiserDashboard,Timeline:dispatchTimeline,Roster:()=>viewRoster(),Handovers:()=>viewHandovers(),Drivers:()=>viewDrivers(),Stock:()=>viewStock(),Equipment:()=>viewEquipment(),Mivtzoim:()=>viewOutreach(),Connections:()=>viewConnections(),Operations:()=>viewOperations(),Expenses:()=>viewExpenses(),Messages:()=>viewMessages(),Architecture:()=>document.querySelector('#architecture').innerHTML})[tab]()}
+function renderer(){return ({Overview:organiserDashboard,Timeline:dispatchTimeline,Roster:()=>viewRoster(),Handovers:()=>viewHandovers(),Drivers:()=>viewDrivers(),Stock:()=>viewStock(),Equipment:()=>viewEquipment(),Mivtzoim:()=>viewOutreach(),Connections:()=>viewConnections(),Operations:()=>viewOperations(),Expenses:()=>viewExpenses(),Messages:()=>viewMessages(),Architecture:()=>document.querySelector('#architecture').innerHTML,Settings:()=>role==='admin'?renderSettings():''})[tab]()}
 function render(){
 workspaceRedrawPending=false;
 const root=document.querySelector('#root');if(!loaded){root.innerHTML='<main class="visitor">'+brand()+'<p>Opening the sample workspace…</p></main>';return}
 if(location.hash.startsWith('#visit=')){let token=location.hash.slice(7);root.innerHTML='<main class="visitor">'+brand()+viewVisitor(token)+'<div class="footerline"><span>Prototype · sample details only</span>'+uiBtn('Return to workspace',"location.hash=''")+'</div></main>';return}
-const tabs=allowedTabs();if(!tabs.includes(tab))tab='Overview';
+const tabs=allowedTabs();if(!tabs.includes(tab))tab=workspaceStart(role);
 const groups=[
   ['Operations',['Overview','Roster','Timeline','Handovers','Drivers','Stock','Equipment']],
   ['Outreach',['Mivtzoim','Connections']],
   ['Team',['Operations','Expenses','Messages']],
-  ['Reference',['Architecture']]
+  ['Reference',['Architecture','Settings']]
 ];
 const nav=groups.map(([label,keys])=>{
   const entries=keys.filter(t=>tabs.includes(t)).map(t=>'<button type="button" class="'+(t===tab?'active':'')+
@@ -236,7 +245,7 @@ async function boot(){let cached;try{cached=JSON.parse(localStorage.getItem(loca
 if(location.protocol==='file:'){if(validState(cached))S=cached;labelSave('Saved on this device')}
 else {try{const res=await fetch('/api/demo',{cache:'no-store'});if(!res.ok)throw Error();const result=await res.json();rev=result.version;remote=true;if(validState(result.state))S=result.state;else {const initial=await fetch('/api/demo',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:rev,state:S})});if(initial.status===409){const current=await(await fetch('/api/demo',{cache:'no-store'})).json();S=current.state;rev=current.version}else{if(!initial.ok)throw Error();rev=(await initial.json()).version}}labelSave('Shared demo connected')}catch{remote=false;if(validState(cached))S=cached;labelSave('Device-only demo · shared database unavailable')}}
 try{const remembered=S.people.find(p=>p.id===sessionStorage.getItem(whoKey));if(remembered){role=remembered.role;personId=remembered.id}}catch{}
-tab=workspaceStart(role);cacheState(S);loaded=true;render()}
+tab=location.hash==='#settings'&&allowedTabs().includes('Settings')?'Settings':workspaceStart(role);setSettingsAddress();cacheState(S);loaded=true;render()}
 async function sharedWorkspaceSnapshot(){
   const response=await fetch('/api/demo',{cache:'no-store',signal:AbortSignal.timeout(6000)});
   if(!response.ok)throw Error('Workspace unavailable');
@@ -288,7 +297,13 @@ async function refreshWorkspace(){
     // A temporary read failure leaves the current inbox visible for the next poll.
   }finally{workspaceRefreshing=false;}
 }
-addEventListener('hashchange',()=>{closeDialog();render();scrollTo(0,0)});
+addEventListener('hashchange',()=>{
+  if(location.hash==='#settings'){
+    tab=allowedTabs().includes('Settings')?'Settings':workspaceStart(role);
+    setSettingsAddress();
+  }else if(tab==='Settings')tab=workspaceStart(role);
+  closeDialog();render();scrollTo(0,0);
+});
 addEventListener('focus',refreshWorkspace);
 setInterval(()=>{if(tab==='Messages')refreshWorkspace();},6000);
 
