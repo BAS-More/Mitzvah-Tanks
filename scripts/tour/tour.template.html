@@ -12,8 +12,15 @@
 'use strict';
 const steps=JSON.parse(document.getElementById('lessons').textContent), get=id=>document.getElementById(id), frame=get('practice'), picker=get('pick');
 const who={a1:'Organiser · Levi',a2:'Assistant · Rachel',a3:'Assistant · Ari',d1:'Driver · Daniel',d2:'Driver · Eli',d3:'Driver · Noah',d4:'Driver · Sam',b1:'Bochur · Mendel',b2:'Bochur · Dovi',b3:'Bochur · Yossi'};
-let index=0,sequence=0,ready=false,visitor=location.hash==='#tour-visitor';
-if(visitor){const n=steps.findIndex(s=>s.page==='Connections'&&s.role==='b1');if(n>=0)index=n;}
+let index=0,sequence=0,ready=false,visitor=false;
+function readStep(){
+ const match=/^#step-([1-9]\d*)$/.exec(location.hash);
+ const number=match?Number(match[1]):0;
+ visitor=location.hash==='#tour-visitor';
+ if(visitor)index=Math.max(0,steps.findIndex(s=>s.page==='Connections'&&s.role==='b1'));
+ else index=number>=1&&number<=steps.length?number-1:0;
+}
+readStep();
 const hosted=['http:','https:'].includes(location.protocol);
 if(hosted)get('back').hidden=false;
 for(const [i,s] of steps.entries()){const o=document.createElement('option');o.value=String(i);o.textContent=`${i+1}. ${s.title}`;picker.add(o);}
@@ -22,7 +29,12 @@ function update(){
  get('prev').disabled=index===0;get('next').textContent=index===steps.length-1?'Back to start':'Next step';get('notice').hidden=true;get('error').hidden=true;
  if(ready){sequence++;frame.contentWindow.postMessage({type:'tour-step',person:s.role,page:s.page,seq:sequence,visitor,hostURL:hosted?location.href.split('#')[0]:''},'*');}
 }
-function jump(i){visitor=false;index=i;update();}
+function jump(i){
+ visitor=false;index=i;
+ try{history.replaceState(null,'','#step-'+(i+1));}catch{}
+ update();
+}
+addEventListener('hashchange',()=>{readStep();update();});
 picker.onchange=()=>jump(Number(picker.value));get('prev').onclick=()=>jump(Math.max(0,index-1));get('next').onclick=()=>jump((index+1)%steps.length);get('focus').onclick=()=>{const active=document.body.classList.toggle('focus');get('focus').textContent=active?'Show guide':'Focus on app';get('focus').setAttribute('aria-pressed',String(active));if(active)get('focus').scrollIntoView({block:'nearest'});};
 const timer=setTimeout(()=>{if(!ready)get('error').hidden=false;},14000);
 // Remember fictional repayment preferences for each person on this device.

@@ -1,21 +1,88 @@
 /* Crew messages are delivered to participant records in the Fieldbook workspace. */
 const cmRoleNames={admin:'Organisers',assistant:'Assistants',driver:'Drivers',bochur:'Bochrim'};
 
-function cmAudience(tokens,sender=personId){
-  const selected=new Set(tokens);
-  const crew=new Set();
-  for(const shift of S.shifts||[]){
-    if(!selected.has('tank:'+shift.tank))continue;
-    if(shift.cancelled||shift.canceled||/^(cancelled|canceled|completed|closed|finished)$/i.test(shift.status||''))continue;
-    if(shift.driver)crew.add(shift.driver);
-    for(const id of shift.crew||[])crew.add(id);
+const cmRoleTerms={
+  admin:'organiser organisers organizer organizers admin administrator administrators',
+  assistant:'assistant assistants',driver:'driver drivers',
+  bochur:'bochur bochurim bochrum bocher bachur bochrim'
+};
+function cmEligible(person){
+  if(!person?.id||person.active===false||person.isActive===false||person.inactive===true||person.enabled===false||
+    person.archived||person.archivedAt||person.deactivatedAt||person.disabled||person.suspendedAt)return false;
+  return ![person.status,person.memberStatus,person.accountStatus].some(value=>
+    /^(inactive|deactivated|archived|suspended|disabled|removed)$/i.test(String(value||'').trim()));
+}
+
+function cmTankRosters(state){
+  const rosters=new Map();
+  for(const tank of state.tanks||[]){
+    rosters.set(tank.id,{name:tank.name||'Tank',locations:new Set([tank.name,tank.org,tank.location]),crew:new Set()});
   }
-  return [...new Set(S.people.filter(person=>person.id!==sender&&(
+  for(const shift of state.shifts||[]){
+    const roster=rosters.get(shift.tank);
+    if(!roster||shift.cancelled||shift.canceled||/^(cancelled|canceled|completed|closed|finished)$/i.test(shift.status||''))continue;
+    for(const place of [shift.pickup,shift.destination,shift.returnTo])if(place)roster.locations.add(place);
+    if(shift.driver)roster.crew.add(shift.driver);
+    for(const id of shift.crew||[])roster.crew.add(id);
+  }
+  return rosters;
+}
+function cmAudience(tokens,sender=personId,state=S){
+  const selected=new Set(tokens), crew=new Set();
+  for(const [id,tank] of cmTankRosters(state)){
+    if(selected.has('tank:'+id))for(const member of tank.crew)crew.add(member);
+  }
+  return [...new Set((state.people||[]).filter(person=>cmEligible(person)&&person.id!==sender&&(
     selected.has('everyone')||selected.has('person:'+person.id)||selected.has('role:'+person.role)||crew.has(person.id)
   )).map(person=>person.id))];
 }
 
-function cmGroupLabel(tokens,recipients){
+function cmDirectory(query='',sender=personId){
+  const search=String(query||'').trim().toLowerCase().replace(/^all\s+/,'');
+  const words=search.split(/\s+/).filter(Boolean);
+  const people=S.people.filter(person=>cmEligible(person)&&person.id!==sender);
+  const results=[];
+  function add(token,label,kind,count,keywords){
+    if(!count)return;
+    const text=(label+' '+keywords).toLowerCase();
+    if(words.every(word=>text.includes(word)))results.push({token,label,kind,count});
+  }
+  add('everyone','Everyone','everyone',people.length,'all participants entire team');
+  for(const [role,label] of Object.entries(cmRoleNames)){
+    add('role:'+role,label,'role',people.filter(person=>person.role===role).length,'all '+cmRoleTerms[role]);
+  }
+  const locationsByPerson=new Map();
+  const eligibleIds=new Set(people.map(person=>person.id));
+  for(const [id,tank] of cmTankRosters(S)){
+    const members=[...tank.crew].filter(member=>eligibleIds.has(member));
+    const locations=[...tank.locations].filter(Boolean).join(' ');
+    add('tank:'+id,tank.name,'tank',members.length,'tank crew '+locations);
+    for(const member of members){
+      if(!locationsByPerson.has(member))locationsByPerson.set(member,[]);
+      locationsByPerson.get(member).push('tank '+locations);
+    }
+  }
+  for(const person of people){
+    const keywords=[cmRoleTerms[person.role]||person.role,...(locationsByPerson.get(person.id)||[])].join(' ');
+    add('person:'+person.id,person.name,'person',1,keywords);
+  }
+  return results;
+}
+function cmGroupLabel(tokens,recipients,adjusted){
+  const groups=[...new Set(tokens)].filter(token=>!token.startsWith('person:'));
+  if(adjusted){
+    const base=groups.length===1?new Set(cmAudience(groups)):null;
+    const withinGroup=base&&recipients.every(id=>base.has(id));
+    if(withinGroup&&groups[0].startsWith('role:')){
+      const label=cmRoleNames[groups[0].slice(5)];
+      if(label)return 'Selected '+label.toLowerCase();
+    }
+    if(withinGroup&&groups[0].startsWith('tank:')){
+      const tank=S.tanks.find(t=>t.id===groups[0].slice(5));
+      if(tank)return 'Selected crew from '+tank.name;
+    }
+    return 'Selected participants';
+  }
   if(tokens.includes('everyone'))return 'Everyone';
   const labels=[];
   for(const token of new Set(tokens)){
@@ -34,17 +101,19 @@ function cmText(text){
   return trimmed.length<=1000?trimmed:'';
 }
 
-function cmSend(tokens,mode,text){
+function cmSend(tokens,mode,text,selectedIds){
   const body=cmText(text);
-  if(!body||!['separate','group'].includes(mode)||!S.people.some(person=>person.id===personId))return null;
+  if(!body||!['separate','group'].includes(mode)||!cmEligible(S.people.find(person=>person.id===personId)))return null;
   const choices=Array.from(tokens||[]).filter(token=>typeof token==='string');
-  const recipients=cmAudience(choices);
+  const audience=cmAudience(choices);
+  const selected=selectedIds===undefined?null:new Set(selectedIds);
+  const recipients=selected?audience.filter(id=>selected.has(id)):audience;
   if(!recipients.length)return null;
   const date=new Date().toISOString();
   const messages=S.messages||=[];
   if(mode==='group'&&recipients.length>1){
     const id=uid();
-    messages.push({id,groupId:id,members:[personId,...recipients],groupLabel:cmGroupLabel(choices,recipients),from:personId,text:body,date});
+    messages.push({id,groupId:id,members:[personId,...recipients],groupLabel:cmGroupLabel(choices,recipients,recipients.length<audience.length),from:personId,text:body,date});
     return {key:'group:'+id,count:recipients.length};
   }
   const outgoing=recipients.map(to=>({id:uid(),from:personId,to,text:body,date}));
@@ -81,14 +150,14 @@ function cmThreads(viewer=personId){
 
 function cmReply(key,text){
   const body=cmText(text);
-  if(!body||!S.people.some(person=>person.id===personId))return false;
+  if(!body||!cmEligible(S.people.find(person=>person.id===personId)))return false;
   const thread=cmThreads().find(row=>row.key===key);
   if(!thread)return false;
   const message={id:uid(),from:personId,text:body,date:new Date().toISOString()};
   if(key.startsWith('group:'))message.groupId=key.slice(6);
   else{
     message.to=key.slice(3);
-    if(!S.people.some(person=>person.id===message.to))return false;
+    if(!cmEligible(S.people.find(person=>person.id===message.to)))return false;
   }
   S.messages.push(message);
   return true;

@@ -372,34 +372,137 @@ function opRecordReimbursement(form){
   x.status='Paid';opFinish('Reimbursement recorded · '+opMoney(x.payment.amount));
 }
 
-function cmOption(value, label, name='audience', type='checkbox', checked=false){
-  return '<label class="cm-choice"><input type="'+type+'" name="'+name+'" value="'+e(value)+'"'+(checked?' checked':'')+'><span>'+e(label)+'</span></label>';
+function cmPickerState(form){
+  if(!form.cmSelection)form.cmSelection={groups:new Map(),people:new Set(),excluded:new Set(),reviewed:[]};
+  return form.cmSelection;
+}
+function cmPickerButton(token,label,selected=false,disabled=false,detail=''){
+  return '<button type="button" class="'+(detail?'cm-search-option':'')+'" data-cm-token="'+e(token)+'" aria-pressed="'+selected+'"'+
+    (disabled?' disabled':'')+' onclick="cmChooseAudience(this)"><span>'+e(label)+'</span>'+
+    (detail?'<small>'+e(detail)+'</small>':'')+'</button>';
+}
+function cmQuickPicks(state){
+  const groups=[['everyone','Everyone'],['role:driver','Drivers'],['role:bochur','Bochurim'],['role:admin','Organisers'],['role:assistant','Assistants']];
+  const buttons=rows=>rows.map(([token,label])=>cmPickerButton(token,label,state?.groups.has(token)||false,!cmAudience([token]).length)).join('');
+  const tanks=S.tanks.map(tank=>['tank:'+tank.id,tank.name]);
+  return '<div class="cm-quick" role="group" aria-label="Quick recipients">'+buttons(groups)+'</div>'+
+    (tanks.length?'<div class="cm-quick" role="group" aria-label="Tank crews">'+buttons(tanks)+'</div>':'');
 }
 function cmComposer(){
-  const roles={driver:'Drivers',bochur:'Bochurim',admin:'Organisers',assistant:'Assistants'};
-  const choices=(title,options)=>'<fieldset><legend>'+e(title)+'</legend><div class="cm-options">'+options.join('')+'</div></fieldset>';
-  const people=S.people.filter(p=>p.id!==personId).map(p=>cmOption('person:'+p.id,p.name+' · '+(roleNames[p.role]||p.role)));
   return '<form class="cm-compose stack" oninput="cmUpdateAudience(this)" onsubmit="event.preventDefault();cmSubmit(this)">'+
-    choices('Send to',[cmOption('everyone','Everyone'),...Object.entries(roles).map(([role,label])=>cmOption('role:'+role,label))])+
-    choices('Tank crews',S.tanks.map(t=>cmOption('tank:'+t.id,t.name)))+
-    '<details><summary>Choose individual people</summary><div class="cm-options">'+people.join('')+'</div></details>'+
-    '<div class="cm-preview"><span role="status" data-count>0 recipients selected</span><details hidden data-recipients><summary>See recipients</summary><p data-names></p></details></div>'+
+    '<div class="cm-to-line"><strong>To:</strong><div class="cm-to-chips cm-picked" data-cm-chips aria-label="Selected people"></div>'+
+    '<button type="button" data-cm-clear hidden onclick="cmClearAudience(this.form)">Clear</button></div>'+
+    '<div class="cm-search" onkeydown="cmSearchKey(event,event.target.form)">'+
+    '<label>Search recipients<input type="search" name="recipientSearch" autocomplete="off" placeholder="Name, role or tank" oninput="cmSearch(this.form)"></label>'+
+    '<div class="cm-results cm-search-results" data-cm-results role="group" aria-label="Matching recipients" hidden></div></div>'+
+    '<div data-cm-quick>'+cmQuickPicks()+'</div><small role="status" data-count>0 recipients selected</small>'+
     '<fieldset data-mode hidden><legend>How should replies work?</legend><div class="cm-options">'+
-    cmOption('separate','Separate messages','delivery','radio',true)+cmOption('group','Group conversation','delivery','radio')+
+    '<label class="cm-choice"><input type="radio" name="delivery" value="separate" checked><span>Separate messages</span></label>'+
+    '<label class="cm-choice"><input type="radio" name="delivery" value="group"><span>Group conversation</span></label>'+
     '</div><small class="muted" data-routing>Each person replies just to you.</small></fieldset>'+
     opField('Message','<textarea name="text" rows="3" required maxlength="1000" placeholder="Write a crew update"></textarea>')+
     '<div class="actions"><button type="submit" class="primary" disabled>Send in app</button></div></form>';
 }
+function cmSearch(form){
+  const state=cmPickerState(form), query=form.elements.recipientSearch.value.trim();
+  const results=form.querySelector('[data-cm-results]');
+  results.hidden=!query;
+  if(!query){results.replaceChildren();return;}
+  const matches=cmDirectory(query);
+  results.innerHTML=matches.map(row=>{
+    const id=row.token.slice(7), person=row.kind==='person'&&S.people.find(p=>p.id===id);
+    const label=row.token==='role:bochur'?'Bochurim':row.label;
+    const detail=person?(roleNames[person.role]||person.role):row.count+' '+(row.count===1?'person':'people');
+    const selected=person?state.reviewed.includes(id):state.groups.has(row.token);
+    return cmPickerButton(row.token,label,selected,false,detail);
+  }).join('')||'<p class="muted">No matching recipients.</p>';
+}
+function cmSearchKey(event,form){
+  const input=form.elements.recipientSearch;
+  const buttons=Array.from(form.querySelectorAll('[data-cm-results] button'));
+  const idx=buttons.indexOf(event.target);
+  if(event.key==='Escape'){
+    if(!input.value)return;
+    event.preventDefault();event.stopPropagation();
+    input.value='';cmSearch(form);input.focus();
+  }else if(event.key==='ArrowDown'&&buttons.length){
+    event.preventDefault();buttons[Math.min(idx+1,buttons.length-1)].focus();
+  }else if(event.key==='ArrowUp'&&idx>=0){
+    event.preventDefault();(buttons[idx-1]||input).focus();
+  }else if(event.key==='Enter'&&event.target===input){
+    event.preventDefault();if(buttons[0])buttons[0].click();
+  }
+}
+function cmForgetPerson(state,id){
+  state.people.delete(id);
+  if(Array.from(state.groups.values()).some(ids=>ids.has(id)))state.excluded.add(id);
+}
+function cmChooseAudience(button){
+  const form=button.form, state=cmPickerState(form), token=button.dataset.cmToken;
+  if(form.dataset.sending==='yes')return;
+  const fromSearch=!!button.closest('[data-cm-results]');
+  if(token.startsWith('person:')){
+    const id=token.slice(7);
+    if(state.reviewed.includes(id))cmForgetPerson(state,id);
+    else if(cmAudience([token]).includes(id)){state.people.add(id);state.excluded.delete(id);}
+  }else if(state.groups.has(token)){
+    state.groups.delete(token);
+    for(const id of state.excluded)if(!Array.from(state.groups.values()).some(ids=>ids.has(id)))state.excluded.delete(id);
+  }else{
+    const ids=cmAudience([token]);
+    if(ids.length)state.groups.set(token,new Set(ids));
+  }
+  if(fromSearch)form.elements.recipientSearch.value='';
+  cmRefreshPicker(form);
+  if(fromSearch)form.elements.recipientSearch.focus();
+}
+function cmRemoveRecipient(button){
+  if(button.form.dataset.sending==='yes')return;
+  cmForgetPerson(cmPickerState(button.form),button.dataset.cmRemove);
+  cmRefreshPicker(button.form);
+}
+function cmClearAudience(form){
+  if(form.dataset.sending==='yes')return;
+  const state=cmPickerState(form);state.groups.clear();state.people.clear();state.excluded.clear();
+  cmRefreshPicker(form);form.elements.recipientSearch.focus();
+}
+function cmRefreshPicker(form){
+  const state=cmPickerState(form);
+  const focus=form.contains(document.activeElement)?document.activeElement:null;
+  const token=focus?.dataset.cmToken, removed=focus?.dataset.cmRemove;
+  const source=token&&(focus.closest('[data-cm-results]')?'[data-cm-results]':'[data-cm-quick]');
+  const members=new Set();
+  for(const [group,ids] of state.groups){
+    const current=new Set(cmAudience([group]));
+    for(const id of ids){if(current.has(id))members.add(id);else ids.delete(id);}
+    if(!ids.size)state.groups.delete(group);
+  }
+  const eligible=cmAudience(['everyone']);
+  const eligibleIds=new Set(eligible);
+  for(const id of state.people){
+    if(eligibleIds.has(id))members.add(id);else state.people.delete(id);
+  }
+  state.reviewed=eligible.filter(id=>members.has(id)&&!state.excluded.has(id));
+  form.querySelector('[data-cm-chips]').innerHTML=state.reviewed.map(id=>'<button class="cm-chip cm-remove" type="button" '+
+    'data-cm-remove="'+e(id)+'" aria-label="Remove '+e(personName(id))+'" onclick="cmRemoveRecipient(this)"><span>'+e(personName(id))+
+    '</span><span aria-hidden="true">×</span></button>').join('');
+  form.querySelector('[data-cm-clear]').hidden=!state.groups.size&&!state.people.size;
+  form.querySelector('[data-cm-quick]').innerHTML=cmQuickPicks(state);
+  cmSearch(form);cmUpdateAudience(form);
+  if(source&&form.contains(focus)===false){
+    const target=Array.from(form.querySelectorAll(source+' button')).find(btn=>btn.dataset.cmToken===token&&!btn.disabled);
+    (target||form.elements.recipientSearch).focus();
+  }else if(removed&&form.contains(focus)===false){
+    const chips=Array.from(form.querySelectorAll('[data-cm-remove]'));
+    (chips.find(btn=>btn.dataset.cmRemove===removed)||chips[0]||form.elements.recipientSearch).focus();
+  }
+}
 function cmUpdateAudience(form){
-  const values=new FormData(form);
-  const recipients=cmAudience(values.getAll('audience'));
-  const n=recipients.length;
+  const n=cmPickerState(form).reviewed.length;
   form.querySelector('[data-count]').textContent=n+' recipient'+(n===1?'':'s')+' selected';
-  form.querySelector('[data-names]').textContent=recipients.map(personName).join(', ');
-  form.querySelector('[data-recipients]').hidden=!n;
   form.querySelector('[data-mode]').hidden=n<2;
-  form.querySelector('[data-routing]').textContent=values.get('delivery')==='group'?'Everyone in this conversation can read and reply.':'Each person replies just to you.';
-  form.querySelector('[type="submit"]').disabled=!n||!String(values.get('text')||'').trim()||form.dataset.sending==='yes';
+  form.querySelector('[data-routing]').textContent=form.elements.delivery.value==='group'?'Everyone in this conversation can read and reply.':'Each person replies just to you.';
+  form.querySelector('[type="submit"]').disabled=!n||!form.elements.text.value.trim()||form.dataset.sending==='yes';
 }
 function cmOpenComposer(){dialog('New message',cmComposer());}
 function cmSelectThread(key){
@@ -431,13 +534,23 @@ function viewMessages(){
 async function cmSubmit(form){
   if(form.dataset.sending==='yes')return;
   const data=new FormData(form), text=String(data.get('text')||'').trim();
-  const tokens=data.getAll('audience'), key=form.dataset.thread;
-  const signature=JSON.stringify([personId,key,tokens,data.get('delivery'),text]);
+  const key=form.dataset.thread, selection=key?null:cmPickerState(form);
+  const tokens=selection?[...selection.groups.keys(),...Array.from(selection.people,id=>'person:'+id)]:[];
+  const reviewed=selection?[...selection.reviewed]:[];
+  const mode=reviewed.length>1?data.get('delivery')||'separate':'separate';
+  const signature=JSON.stringify([personId,key,tokens,reviewed,mode,text]);
   if(!text)return toast('Enter a message.');
+  if(selection){
+    const eligible=new Set(cmAudience(tokens));
+    if(reviewed.some(id=>!eligible.has(id))){
+      cmRefreshPicker(form);
+      return toast('The roster changed. Review the recipients before sending.');
+    }
+  }
   let delivery=form.pendingDelivery;
   if(!delivery||delivery.signature!==signature){
     const before=(S.messages||[]).length;
-    const result=key?(cmReply(key,text)?{key,count:1}:null):cmSend(tokens,data.get('delivery')||'separate',text);
+    const result=key?(cmReply(key,text)?{key,count:1}:null):cmSend(tokens,mode,text,reviewed);
     if(!result)return toast(key?'This conversation is unavailable.':'Choose at least one recipient.');
     delivery={signature,result,added:S.messages.slice(before)};
     form.pendingDelivery=delivery;
@@ -449,7 +562,7 @@ async function cmSubmit(form){
   const count=delivery.result.count;
   const confirmation=key?'Reply sent.':'Message sent to '+count+' '+(count===1?'person.':'people.');
   try{
-    if(!await persistCrewMessages(delivery.added,confirmation))return;
+    if(!await persistCrewMessages(delivery.added,confirmation,key?undefined:{tokens,sender:owner}))return;
     delete form.pendingDelivery;
     if(personId!==owner||tab!=='Messages')return;
     opThread={owner,key:delivery.result.key};
@@ -457,6 +570,6 @@ async function cmSubmit(form){
     if(remote)toast(confirmation);
   }finally{
     delete form.dataset.sending;
-    submit.disabled=false;
+    if(key)submit.disabled=false;else cmUpdateAudience(form);
   }
 }

@@ -246,7 +246,8 @@ async function sharedWorkspaceSnapshot(){
 }
 function crewDraftOpen(){
   for(const form of document.querySelectorAll('form.cm-compose,form.cm-reply')){
-    if(form.elements.namedItem('text')?.value)return true;
+    if(form.elements.namedItem('text')?.value||form.elements.namedItem('recipientSearch')?.value||
+        form.cmSelection?.groups.size||form.cmSelection?.people.size)return true;
     for(const choice of form.querySelectorAll('input[type=checkbox],input[type=radio]')){
       if(choice.checked!==choice.defaultChecked)return true;
     }
@@ -254,16 +255,26 @@ function crewDraftOpen(){
   return false;
 }
 function canRefreshWorkspace(){
-  return loaded&&remote&&!pending&&!conflicted&&!document.hidden&&!document.querySelector('#dlg').open&&
-    !document.querySelector('form:focus-within')&&(tab!=='Messages'||!crewDraftOpen());
+  if(!loaded||!remote||pending||conflicted||document.hidden)return false;
+  if(document.querySelector('#dlg').open)return tab==='Messages'&&!!document.querySelector('#dlg[open] .cm-compose');
+  return !document.querySelector('form:focus-within')||preserveCrewEditor();
 }
 function preserveCrewEditor(){
   return tab==='Messages'&&(crewDraftOpen()||document.querySelector('.cm-compose:focus-within,.cm-reply:focus-within,#dlg[open] .cm-compose'));
 }
+function refreshWorkspaceView(){
+  if(!preserveCrewEditor()){render();return;}
+  workspaceRedrawPending=true;
+  for(const form of document.querySelectorAll('form.cm-compose')){
+    if(form.cmRosterVersion===rev)continue;
+    cmRefreshPicker(form);
+    form.cmRosterVersion=rev;
+  }
+}
 let workspaceRefreshing=false,workspaceRedrawPending=false;
 async function refreshWorkspace(){
   if(workspaceRefreshing||!canRefreshWorkspace())return;
-  if(workspaceRedrawPending)render();
+  if(workspaceRedrawPending)refreshWorkspaceView();
   workspaceRefreshing=true;
   const page=tab,viewer=personId;
   try{
@@ -271,7 +282,7 @@ async function refreshWorkspace(){
     if(!canRefreshWorkspace()||tab!==page||personId!==viewer||next.version<=rev)return;
     const newSos=role==='admin'&&next.state.issues?.some(issue=>issue.severity==='sos'&&
       !S.issues?.some(existing=>existing.id===issue.id));
-    S=next.state;rev=next.version;cacheState(S);render();
+    S=next.state;rev=next.version;cacheState(S);refreshWorkspaceView();
     if(newSos)toast('New SOS alert. Open Tasks & issues.');
   }catch{
     // A temporary read failure leaves the current inbox visible for the next poll.
@@ -283,12 +294,32 @@ setInterval(()=>{if(tab==='Messages')refreshWorkspace();},6000);
 
 // Rebase just the new message IDs on the latest workspace. A stale whole-state save could
 // otherwise discard a reply or an unrelated roster change made by another open device.
-async function commitCrewMessages(messages){
+function canDeliverCrewBatch(messages,selection,state){
+  const active=new Set(state.people.filter(cmEligible).map(person=>person.id));
+  const audience=selection?new Set(cmAudience(selection.tokens,selection.sender,state)):active;
+  for(const message of messages){
+    if(!active.has(message.from)||(selection&&selection.sender!==message.from))return false;
+    if(message.groupId&&message.groupId!==message.id){
+      const opening=state.messages?.find(item=>item.id===message.groupId&&item.groupId===item.id);
+      if(!opening?.members?.includes(message.from))return false;
+      continue;
+    }
+    const recipients=message.groupId?message.members.filter(id=>id!==message.from):[message.to];
+    if(!recipients.length||recipients.some(id=>!active.has(id)||!audience.has(id)))return false;
+  }
+  return true;
+}
+async function commitCrewMessages(messages,selection){
   for(let attempt=0;attempt<3;attempt++){
     const current=await sharedWorkspaceSnapshot();
     const ids=new Set((current.state.messages||[]).map(message=>message.id));
     const missing=messages.filter(message=>!ids.has(message.id));
     if(!missing.length)return {...current,baseVersion:current.version};
+    if(!canDeliverCrewBatch(missing,selection,current.state)){
+      const error=new Error('The recipient list changed. Review the recipients and send again.');
+      error.rosterSnapshot=current;
+      throw error;
+    }
     current.state.messages=(current.state.messages||[]).concat(missing);
     let response;
     try{
@@ -309,13 +340,13 @@ async function commitCrewMessages(messages){
   if(messages.every(message=>saved.has(message.id)))return {...last,baseVersion:last.version};
   throw Error('Unable to confirm delivery');
 }
-function persistCrewMessages(messages,confirmation){
+function persistCrewMessages(messages,confirmation,selection){
   if(!remote){persist(confirmation);return Promise.resolve(true);}
   pending++;labelSave('Sending crew message…');
   const write=saving.then(async()=>{
     try{
       if(conflicted)throw Error('Workspace has unsaved changes');
-      const result=await commitCrewMessages(messages);
+      const result=await commitCrewMessages(messages,selection);
       if(pending===1){
         S=result.state;rev=result.version;cacheState(S);
       }else if(result.baseVersion===rev){
@@ -325,11 +356,15 @@ function persistCrewMessages(messages,confirmation){
       // detect the intervening remote edit instead of overwriting it with its snapshot.
       labelSave('Saved to shared demo');
       return true;
-    }catch{
+    }catch(error){
       const ids=new Set(messages.map(message=>message.id));
       S.messages=(S.messages||[]).filter(message=>!ids.has(message.id));
-      labelSave('Crew message unconfirmed');
-      toast('Sending could not be confirmed. Your draft is here to retry.');
+      if(error.rosterSnapshot&&pending===1&&error.rosterSnapshot.version>=rev){
+        S=error.rosterSnapshot.state;rev=error.rosterSnapshot.version;cacheState(S);
+        refreshWorkspaceView();
+      }
+      labelSave(error.rosterSnapshot?'Recipients changed':'Crew message unconfirmed');
+      toast(error.rosterSnapshot?error.message:'Sending could not be confirmed. Your draft is here to retry.');
       return false;
     }finally{pending--;}
   });
