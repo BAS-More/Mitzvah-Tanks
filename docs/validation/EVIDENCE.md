@@ -2,7 +2,7 @@
 
 ## Current signed-in field evidence · 3 December 2026 AEDT
 
-The [field PR](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) follows the private version-33 release. The post-fix aggregate runner and guided smoke passed. [Reviewed smoke output](field-smoke-results.txt) All twelve ordered migrations applied on fresh SQLite with passing integrity and foreign-key checks. The source register has 25 originally unfinished items. Seven meet local functional criteria, fourteen require device, provider or deployment checks, and four require an owner decision. The [field acceptance table](FIELD-PILOT.md) maps those groups to the individual IDs.
+The tested implementation, review kit, handover and recorded results are preserved at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125) in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). The implementation first merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). The post-fix aggregate runner and guided smoke passed. All twelve ordered migrations applied on fresh SQLite with passing integrity and foreign-key checks. Seven of the 25 unfinished items meet local functional criteria, fourteen require device, provider or deployment checks, and four require an owner decision. [Reviewed smoke output](field-smoke-results.txt) · [Field acceptance table](FIELD-PILOT.md)
 
 | Check | Observed result and environment |
 | --- | --- |

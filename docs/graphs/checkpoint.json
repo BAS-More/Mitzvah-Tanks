@@ -80,10 +80,13 @@
     },
     {
       "id": "field-pr-1",
-      "kind": "implementation-branch",
+      "kind": "merged-first-implementation",
       "branch": "field/melbourne-signed-in-operations",
       "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/1",
-      "evidence": "docs/validation/FIELD-PILOT.md"
+      "evidence": "docs/validation/FIELD-PILOT.md",
+      "status": "merged",
+      "lastHeadRevision": "df7931b3209e80dd2c4e46e65ec0e0a63310ce69",
+      "mergedMainRevision": "923ed1debac84e5aa9da56a00947edbdd5ed165d"
     },
     {
       "id": "field-accounts",
@@ -190,6 +193,28 @@
       "id": "community-restore-drill",
       "kind": "synthetic-isolated-database-and-object-restore",
       "evidence": "docs/validation/community-backup.py"
+    },
+    {
+      "id": "main-after-first-field-merge",
+      "kind": "main-merge-checkpoint",
+      "revision": "923ed1debac84e5aa9da56a00947edbdd5ed165d",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d",
+      "tree": "8d51e02585f5f01e78238d8a21414c484c27cb3b"
+    },
+    {
+      "id": "field-pr-2",
+      "kind": "follow-up-pull-request",
+      "status": "open-draft",
+      "branch": "field/melbourne-signed-in-operations",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/2",
+      "evidence": "docs/handover/CONTINUE.md"
+    },
+    {
+      "id": "field-tested-handover",
+      "kind": "tested-implementation-evidence-and-archived-review-kit",
+      "revision": "999475a554261a181baf0e12d31af7f30c17b125",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125",
+      "evidence": "docs/validation/field-smoke-results.txt"
     }
   ],
   "edges": [
@@ -279,7 +304,7 @@
       "to": "membership"
     },
     {
-      "from": "field-pr-1",
+      "from": "field-pr-2",
       "relationship": "tracks_acceptance_in",
       "to": "pilot-register"
     },
@@ -310,8 +335,8 @@
     },
     {
       "from": "field-preheartbeat-checkpoint",
-      "relationship": "precedes_current_head_of",
-      "to": "field-pr-1"
+      "relationship": "precedes",
+      "to": "field-tested-handover"
     },
     {
       "from": "waha-host",
@@ -347,6 +372,36 @@
       "from": "community-restore-drill",
       "relationship": "exercises_local_recovery_for",
       "to": "community-operations"
+    },
+    {
+      "from": "field-pr-1",
+      "relationship": "merged_at",
+      "to": "main-after-first-field-merge"
+    },
+    {
+      "from": "main-after-first-field-merge",
+      "relationship": "has_same_tree_as",
+      "to": "field-first-implementation"
+    },
+    {
+      "from": "field-pr-2",
+      "relationship": "follows_merged_implementation_in",
+      "to": "field-pr-1"
+    },
+    {
+      "from": "field-pr-2",
+      "relationship": "contains_tested_source",
+      "to": "field-tested-handover"
+    },
+    {
+      "from": "field-tested-handover",
+      "relationship": "archives",
+      "to": "signed-in-review-package"
+    },
+    {
+      "from": "field-tested-handover",
+      "relationship": "includes_verified_integration",
+      "to": "waha-loopback"
     }
   ]
 }

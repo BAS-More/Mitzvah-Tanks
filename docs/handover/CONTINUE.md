@@ -2,7 +2,7 @@
 
 ## Current field-pilot continuation
 
-Fetch `origin/main` and the head of [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1). The field branch is `field/melbourne-signed-in-operations`. Compare the two before editing. Its baseline is `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The [pilot report](../validation/FIELD-PILOT.md) is the current guide to the signed-in implementation. The [full task register](TODO.md) covers all 54 source items and ten workbook addenda.
+Fetch `origin/main` and `field/melbourne-signed-in-operations`, the head branch of [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). The first implementation, `df7931b`, merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) and has the same tree as [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). The tested follow-up, including the review kit, evidence and handover, is [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The subsequent commit updates documentation links. The [pilot report](../validation/FIELD-PILOT.md) gives the signed-in results, and the [full task register](TODO.md) covers all 54 source items and ten workbook addenda.
 
 From a clean checkout, retrieve the PR and fast-forward the local branch. Carry local edits safely before switching. The final command prints the exact build under review.
 

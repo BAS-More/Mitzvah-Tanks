@@ -2,7 +2,7 @@
 
 ## Current field-pilot handover · 3 December 2026 AEDT
 
-**[PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1)** on `field/melbourne-signed-in-operations` contains the deployable field source. The last verified hosted release is private Sites version 33 at managed source `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Main’s handover checkpoint is `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. Fetch the branch and use `git rev-parse HEAD` to identify the source under review. A source push alone does not publish the app.
+The first implementation merged through [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at `df7931b`. Its Git tree matches [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). The follow-up on `field/melbourne-signed-in-operations` is [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). It adds delegated-access fixes, linked-device recovery and heartbeat testing, the archived review kit and the detailed handover. The exact tested source with those artifacts is [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The subsequent documentation change records the PR transition. The last verified hosted release remains private Sites version 33 at managed source `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. The original handover baseline is `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`.
 
 ### One shift, three signed-in people
 

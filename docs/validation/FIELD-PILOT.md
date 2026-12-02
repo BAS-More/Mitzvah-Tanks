@@ -1,6 +1,6 @@
 # Melbourne signed-in field pilot
 
-[PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) carries the signed-in field work on `field/melbourne-signed-in-operations`. Its starting point is the GitHub handover at `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The last documented hosted deployment is Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
+The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1). The tree at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d) matches `df7931b`. The follow-up on `field/melbourne-signed-in-operations` is [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). Its tested source, recorded results, review kit and handover are at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The latest documentation update reconciles these references. The last verified hosted deployment remains private Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
 
 ## Completion count
 

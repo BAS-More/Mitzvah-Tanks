@@ -1,12 +1,12 @@
 # Melbourne field pilot implementation and acceptance list
 
-Baseline: GitHub main `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The live [app checklist](../../app/checklist.md) has 54 numbered items. At the checkpoint 29 were working in the fictional workspace, 16 partial, one simulated, and eight planned. The older 52-row handover omits 53 and 54. The workbook adds ten supporting capabilities listed below.
+Original handover baseline on GitHub main was `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The live [app checklist](../../app/checklist.md) has 54 numbered items. At the checkpoint 29 were working in the fictional workspace, 16 partial, one simulated, and eight planned. The older 52-row handover omits 53 and 54. The workbook adds ten supporting capabilities listed below.
 
 Avi approved an explicit signed-in acceptance of an existing condition report without another video. A new inspection still requires evidence. An uncovered shift takes priority over a pending handover. Keep the authorised private audience until a rollout is approved.
 
 ## Current branch disposition
 
-The original 25 items below are preserved in checklist order. [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) contains their signed-in field implementation and fixture tests. The last verified hosted deployment is private version 33.
+The original 25 items below are preserved in checklist order. The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). Follow-up fixes, tests and operator evidence are in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2), with the tested source at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted deployment is private version 33.
 
 | Disposition | Count | Source IDs |
 | --- | ---: | --- |

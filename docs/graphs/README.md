@@ -1,6 +1,6 @@
 # Project memory
 
-Use the [PR branch](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) for the signed-in field implementation. The last verified hosted version is private Sites 33. Seven of 25 items meet their local criteria, fourteen need field qualification, and four need an owner decision. [Current acceptance table](../validation/FIELD-PILOT.md)
+The first implementation merged through [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). For the follow-up use [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). The tested implementation and evidence are at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted release is private Sites 33. Seven of 25 items meet their local criteria, fourteen need field qualification, and four need an owner decision. [Current acceptance table](../validation/FIELD-PILOT.md)
 
 | To understand | Open |
 | --- | --- |
