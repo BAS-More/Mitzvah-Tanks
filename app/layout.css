@@ -81,6 +81,25 @@ dialog { scroll-padding-block: 5rem; overscroll-behavior: contain; }
 .visitor-extra, .visitor-form .check, .visitor-form .actions { grid-column: 1 / -1; }
 .visitor-extra { padding: 10px 0; border-block: 1px solid var(--line); }
 .visitor-extra .field { margin-top: 8px; }
+
+.op-work-list { list-style:none; margin:0; padding:0; }
+.op-work-row {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:4px 16px; padding:6px 8px; border-block-end:1px solid var(--line);
+}
+.op-work-row:last-child { border-block-end-color:transparent; }
+.op-work-check { display:flex; align-items:center; flex:1 1 14rem; gap:10px; min-height:44px; }
+.op-work-check input { flex:none; width:1.15rem; height:1.15rem; margin:0; accent-color:var(--blue); }
+.op-work-check strong { display:block; overflow-wrap:anywhere; }
+.op-work-check input:checked + span strong { text-decoration:line-through; }
+.op-work-check small { display:block; }
+.op-work-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.op-work-actions button { min-height:44px; font-size:.875rem; }
+.op-work-summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; margin-bottom:12px; }
+.op-work-notes { white-space:pre-wrap; overflow-wrap:anywhere; }
+.op-assignment-fields { border:0; margin:0; padding:0; min-width:0; grid-column:1 / -1; }
+.op-assignment-fields label + label { margin-top:10px; }
+.op-draft-actions a { display:inline-flex; min-height:44px; align-items:center; font-weight:700; }
 .visitor-form .check { padding: 8px 0; font-weight: 500; }
 @media (max-width: 850px) {
   .dashboard-panels .routeRow { grid-template-columns: 34px minmax(0,1fr); }

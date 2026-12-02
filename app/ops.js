@@ -22,47 +22,126 @@ function opForm(handler,fields,submit,id=''){
   return '<form class="gridform" data-op-id="'+e(String(id||''))+'" onsubmit="event.preventDefault();'+handler+'(this)">'+fields+'<div class="actions"><button type="submit" class="primary">'+e(submit)+'</button><button type="button" class="secondary" onclick="closeDialog()">Cancel</button></div></form>';
 }
 function opFinish(text){closeDialog();persist(text);}
-function opTaskAccess(x){return role==='admin'||x.owner===personId||(role==='assistant'&&x.scope&&opScopes(opPerson(personId)).includes(x.scope));}
-function opTaskCards(rows,list){
-  return '<div class="stack">'+rows.map(x=>'<article class="card'+(x.severity==='sos'?' sos-issue':'')+'"><div class="row"><div><h3>'+e(x.title||x.text||'Crew issue')+'</h3><p class="muted">'+e([x.tank?tankName(x.tank):'Fleet',x.owner?personName(x.owner):'Unassigned',x.scope||'',x.due?'Due '+x.due:''].filter(Boolean).join(' · '))+'</p></div><div class="actions">'+tag(x.status||'Open')+(!opDone(x.status)&&opTaskAccess(x)?opButton(list==='issues'?'Resolve':'Mark done',list==='issues'?'opResolve':'opComplete',x.id):'')+(role==='admin'?opButton('Edit',list==='issues'?'opEditIssue':'opEditTask',x.id):'')+'</div></div>'+
-    (x.severity==='sos'?'<p>'+e(x.description||'SOS sent without a description.')+'</p><p class="muted">'+e([x.place,opDate(x.at)].filter(Boolean).join(' · '))+'</p>':'')+
-    '</article>').join('')+'</div>';
+function opTaskAccess(x){return role==='admin'||x.owner===personId||x.externalAssignee?.assignedBy===personId||(role==='assistant'&&x.scope&&opScopes(opPerson(personId)).includes(x.scope));}
+function opWorkTitle(item){return item.title||item.text||'Crew issue';}
+function opAssignee(item){return item.externalAssignee?.name||(item.owner?personName(item.owner):'');}
+function opWorkItem(kind,id){return (kind==='tasks'||kind==='issues')?S[kind].find(item=>item.id===id):undefined;}
+function opWorkList(rows,kind){
+  return '<ul class="op-work-list">'+rows.map(item=>{
+    const title=opWorkTitle(item), allowed=opTaskAccess(item), done=opDone(item.status);
+    const args=rosterArg(kind)+','+rosterArg(item.id);
+    const owner=opAssignee(item);
+    return '<li class="op-work-row'+(item.severity==='sos'&&!done?' sos-issue':'')+'">'+
+      '<label class="op-work-check"><input type="checkbox" data-work-kind="'+kind+'" data-work-id="'+e(item.id)+'" aria-label="'+e('Complete '+title)+'" '+(done?'checked ':'')+(!allowed?'disabled ':'')+
+      'onchange="'+e('opToggleWork('+args+',this.checked)')+'"><span><strong>'+e(title)+'</strong>'+(owner?'<small class="muted">'+e(owner)+'</small>':'')+'</span></label>'+
+      '<div class="op-work-actions">'+uiBtn('More information','opTaskEditor('+args+')','linkbtn')+
+      (allowed?uiBtn('Assign','opAssignEditor('+args+')','linkbtn'):'')+'</div></li>';
+  }).join('')+'</ul>';
 }
 function viewOperations(){
   const tasks=S.tasks.filter(opTaskAccess).slice().sort((a,b)=>Number(opDone(a.status))-Number(opDone(b.status)));
   const issues=S.issues.filter(x=>opTaskAccess(x)||x.reporter===personId).sort((a,b)=>
-    Number(b.severity==='sos'&&!opDone(b.status))-Number(a.severity==='sos'&&!opDone(a.status)));
+    Number(b.severity==='sos'&&!opDone(b.status))-Number(a.severity==='sos'&&!opDone(a.status))||
+    Number(opDone(a.status))-Number(opDone(b.status)));
   const assistants=S.people.filter(p=>p.role==='assistant');
   const assignments='<div class="stack">'+assistants.map(p=>'<article class="card"><div class="row"><div><h3>'+e(p.name)+'</h3><p class="muted">'+e(opScopes(p).join(' • ')||'No responsibility assigned')+'</p></div>'+opButton('Assign responsibilities','opScopeEditor',p.id)+'</div></article>').join('')+'</div>';
-  return '<div class="stack">'+opPanel('Needs attention',opButton('Report issue','opNewIssue'),issues.length?opTaskCards(issues,'issues'):empty('There are no issues in your view.'))+opPanel(role==='admin'?'Task list':'Assigned tasks',opManager()?opButton('Add task','opNewTask','',true):'',tasks.length?opTaskCards(tasks,'tasks'):empty('Assigned tasks will appear here.'),'Track hire paperwork, equipment checks and crew preparation.')+(role==='admin'?opPanel('Assistant responsibilities','',assistants.length?assignments:empty('No assistants in this run.')):'')+'</div>';
+  return '<div class="stack">'+opPanel('Issues',opButton('Report issue','opNewIssue'),issues.length?opWorkList(issues,'issues'):empty('No issues to show.'))+
+    opPanel('To-do list',opManager()?opButton('Add task','opNewTask','',true):'',tasks.length?opWorkList(tasks,'tasks'):empty('No tasks assigned.'))+
+    (role==='admin'?opPanel('Assistant responsibilities','',assistants.length?assignments:empty('No assistants in this run.')):'')+'</div>';
 }
 function opTaskEditor(kind,id=''){
-  const item=S[kind].find(x=>x.id===id);
-  if(item&&role!=='admin')return;
+  const item=opWorkItem(kind,id);
+  if(id&&(!item||(!opTaskAccess(item)&&item.reporter!==personId)))return;
   if(!item&&kind==='tasks'&&!opManager())return;
-  const staff=S.people.filter(p=>p.role==='assistant'||p.role==='admin');
-  const scopes=opScopes(opPerson(personId));
-  const fields=opField('Description','<input name="title" required maxlength="140" value="'+e(item?.title||'')+'">')+
+  const name=kind==='tasks'?'task':'issue';
+  const summary=item?'<div class="op-work-summary">'+tag(item.status||'Open')+
+    (opAssignee(item)?'<span>Assigned to '+e(opAssignee(item))+'</span>':'')+
+    (item.reporter?'<span>Reported by '+e(personName(item.reporter))+'</span>':'')+
+    (item.place?'<span>Location '+e(item.place)+'</span>':'')+
+    (item.at?'<span>'+e(opDate(item.at))+'</span>':'')+'</div>':'';
+  if(item&&!opTaskAccess(item)){
+    dialog(opWorkTitle(item),summary+'<p class="op-work-notes">'+e(item.description||item.note||'No details added.')+'</p>');
+    return;
+  }
+  const scopes=[...new Set([...(role==='admin'?opScopeNames:opScopes(opPerson(personId))),item?.scope].filter(Boolean))];
+  const fields=opField('Title','<input name="title" required maxlength="140" value="'+e(item?opWorkTitle(item):'')+'">')+
+    opField('Details','<textarea name="description" rows="4" maxlength="3000">'+e(item?.description??item?.note??'')+'</textarea>')+
     opField('Tank',opSelect('tank',[['','Fleet-wide'],...opTanks()],item?.tank||''))+
-    (opManager()?opField('Owner',opSelect('owner',[['','Unassigned'],...(role==='admin'?opPeople():[[personId,personName(personId)],...staff.filter(p=>p.role==='admin').map(p=>[p.id,p.name])])],item?.owner||(role==='assistant'?personId:''))):'')+
-    opField('Responsibility',opSelect('scope',[['','General'],...(role==='assistant'?scopes:opScopeNames).map(x=>[x,x])],item?.scope||''))+
+    (!item&&opManager()?opField('Assignee',opSelect('owner',[['','Unassigned'],...opPeople()],role==='assistant'?personId:'')):'')+
+    (opManager()?opField('Responsibility',opSelect('scope',[['','General'],...scopes.map(x=>[x,x])],item?.scope||'')):'')+
     opField('Due date (optional)','<input type="date" name="due" value="'+e(item?.due||'')+'">')+
     '<input type="hidden" name="kind" value="'+kind+'">';
-  dialog((id?'Edit ':'Add ')+(kind==='tasks'?'task':'issue'),opForm('opSaveTask',fields,id?'Save changes':kind==='tasks'?'Create task':'Report issue',id));
+  dialog(item?opWorkTitle(item):'Add '+name,summary+opForm('opSaveTask',fields,item?'Save changes':kind==='tasks'?'Create task':'Report issue',id));
 }
 function opNewTask(){opTaskEditor('tasks');} function opNewIssue(){opTaskEditor('issues');}
-function opEditTask(id){opTaskEditor('tasks',id);} function opEditIssue(id){opTaskEditor('issues',id);}
 function opSaveTask(form){
   const data=new FormData(form), title=String(data.get('title')||'').trim(), kind=data.get('kind');
-  if(!title||!['tasks','issues'].includes(kind))return;
-  const id=form.dataset.opId, item=S[kind].find(x=>x.id===id);
-  if((id&&(!item||role!=='admin'))||(!item&&kind==='tasks'&&!opManager()))return;
-  const values={title,tank:String(data.get('tank')||''),owner:String(data.get('owner')||''),scope:String(data.get('scope')||''),due:String(data.get('due')||'')};
-  if(item)Object.assign(item,values);else S[kind].push({...values,id:uid(),reporter:personId,status:'Open'});
+  if(!title||!['tasks','issues'].includes(kind))return toast('Enter a title.');
+  const id=form.dataset.opId, item=opWorkItem(kind,id);
+  if((id&&(!item||!opTaskAccess(item)))||(!item&&kind==='tasks'&&!opManager()))return;
+  const values={title,description:String(data.get('description')||'').trim(),tank:String(data.get('tank')||''),due:String(data.get('due')||'')};
+  if(opManager())values.scope=String(data.get('scope')||'');
+  if(item)Object.assign(item,values);
+  else S[kind].push({...values,id:uid(),owner:opManager()?opPerson(data.get('owner'))?.id||'':'',reporter:personId,status:'Open'});
   opFinish((kind==='tasks'?'Task':'Issue')+' '+(id?'updated':'created')+' · '+title);
 }
-function opMark(kind,id){const x=S[kind].find(x=>x.id===id);if(!x||!opTaskAccess(x))return;x.status=kind==='issues'?'Resolved':'Done';x.completedBy=personId;persist(x.title+' · '+x.status);}
-function opComplete(id){opMark('tasks',id);} function opResolve(id){opMark('issues',id);}
+function opToggleWork(kind,id,done){
+  const item=opWorkItem(kind,id);if(!item||!opTaskAccess(item)||opDone(item.status)===done)return;
+  item.status=done?(kind==='issues'?'Resolved':'Done'):'Open';
+  if(done)item.completedBy=personId;
+  else delete item.completedBy;
+  persist(opWorkTitle(item)+' · '+item.status);
+  [...document.querySelectorAll('[data-work-id]')].find(el=>el.dataset.workId===id&&el.dataset.workKind===kind)?.focus({preventScroll:true});
+}
+function opAssignEditor(kind,id){
+  const item=opWorkItem(kind,id);if(!item||!opTaskAccess(item))return;
+  const external=item.externalAssignee;
+  const fields=opField('Assign to',opSelect('recipientType',[['team','Someone in Fieldbook'],['external','External contact']],external?'external':'team','onchange="opAssignmentFields(this.form)"'))+
+    '<fieldset class="op-assignment-fields" data-team '+(external?'hidden disabled':'')+'>'+opField('Team member',opSelect('owner',[['','Unassigned'],...opPeople()],item.owner||''))+'</fieldset>'+
+    '<fieldset class="op-assignment-fields" data-external '+(external?'':'hidden disabled')+'>'+
+    opField('Name','<input name="name" required maxlength="120" value="'+e(external?.name||'')+'">')+
+    opField('Email','<input type="email" name="email" maxlength="160" value="'+e(external?.email||'')+'">')+
+    opField('Mobile number','<input type="tel" name="phone" maxlength="32" value="'+e(external?.phone||'')+'">')+'</fieldset>'+
+    '<input type="hidden" name="kind" value="'+kind+'">';
+  dialog('Assign '+(kind==='tasks'?'task':'issue'),'<p>'+e(opWorkTitle(item))+'</p>'+opForm('opSaveAssignment',fields,'Save assignment',id));
+}
+function opAssignmentFields(form){
+  const external=form.elements.recipientType.value==='external';
+  const team=form.querySelector('[data-team]'), contact=form.querySelector('[data-external]');
+  team.hidden=team.disabled=external;
+  contact.hidden=contact.disabled=!external;
+}
+function opSaveAssignment(form){
+  const data=new FormData(form),item=opWorkItem(data.get('kind'),form.dataset.opId);
+  if(!item||!opTaskAccess(item))return;
+  if(data.get('recipientType')==='team'){
+    item.owner=opPerson(data.get('owner'))?.id||'';
+    delete item.externalAssignee;
+    opFinish(item.owner?'Assigned to '+personName(item.owner):'Assignment removed');
+    return;
+  }
+  const name=String(data.get('name')||'').trim(), email=String(data.get('email')||'').trim();
+  const phone=String(data.get('phone')||'').replace(/[\s().-]/g,'');
+  if(!name||(!email&&!phone))return toast('Enter a name and an email or mobile number.');
+  if(phone&&!/^\+?\d{7,15}$/.test(phone))return toast('Enter a valid mobile number.');
+  item.owner='';
+  item.externalAssignee={name,email,phone,assignedBy:personId};
+  opFinish('Assigned to '+name);
+  opAssignmentDraft(item);
+}
+function opAssignmentDraft(item){
+  const {name,email,phone}=item.externalAssignee;
+  const title=opWorkTitle(item);
+  const intro='Hi '+name+',\n\nCould you take care of this Mitzvah Tanks item?\n\n'+title;
+  const context=[item.tank?tankName(item.tank):'',item.due?'Due '+item.due:''].filter(Boolean).join(' · ');
+  const body=[intro,context].filter(Boolean).join('\n');
+  const details=item.description??item.note;
+  const emailTo=email?'mailto:'+encodeURIComponent(email)+'?subject='+encodeURIComponent(title)+'&body='+encodeURIComponent(details?body+'\n\n'+details:body):'';
+  const smsTo=phone?'sms:'+phone+'?body='+encodeURIComponent(body):'';
+  const actions=(emailTo?'<a target="_blank" rel="noopener" href="'+e(emailTo)+'">Open email draft</a>':'')+
+    (smsTo?'<a target="_blank" rel="noopener" href="'+e(smsTo)+'">Open text draft</a>':'');
+  dialog('Send assignment','<p>Assigned to '+e(name)+'. Open a draft to review and send.</p><div class="actions op-draft-actions">'+actions+'</div>');
+}
 function opScopeEditor(id){
   if(role!=='admin')return;
   const p=opPerson(id);if(!p||p.role!=='assistant')return;
