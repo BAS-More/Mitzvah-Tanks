@@ -20,8 +20,25 @@ from pathlib import Path
 DEFAULT_STATE=Path.home()/'.local'/'state'/'mitzvah-waha'
 WAHA_ORIGIN='http://127.0.0.1:3815'
 MACHINE_PATH='/api/linked-device/relay'
+SESSION_INFO='/api/sessions/default?expand=apps'
 PHONE=re.compile(r'[1-9][0-9]{7,14}\Z')
 MAX_RESPONSE=2*1024*1024
+HEARTBEAT_INTERVAL=30
+SESSION_CONFIG={'webhooks':[], 'gows':{'storage':{'messages':True,'chats':True,'contacts':True,
+                                                  'groups':False,'labels':False,'messageSecrets':False}}}
+
+
+def reviewed_session(info,working=False):
+    config=info.get('config')
+    if info.get('name')!='default' or not isinstance(config,dict) or config.get('webhooks')!=[]:
+        raise ValueError('Unexpected session or callback configuration')
+    storage=(config.get('gows') or {}).get('storage') or {}
+    if (config.get('proxy') or config.get('debug') or info.get('apps') or config.get('apps') or
+        any(storage.get(k) is not v for k,v in SESSION_CONFIG['gows']['storage'].items())):
+        raise ValueError('Unexpected GOWS session settings')
+    if working and (info.get('engine') or {}).get('engine')!='GOWS':
+        raise ValueError('Unexpected active WAHA engine')
+
 
 
 class HttpFailure(Exception):
@@ -122,11 +139,41 @@ def add_event(db,key,phone,evt,priority):
 
 
 class Relay:
-    def __init__(self,cfg,db,local,remote):
+    def __init__(self,cfg,db,local,remote,heartbeat=None):
         self.cfg,self.db,self.local,self.remote=cfg,db,local,remote
         self.allowed=set(cfg['approvedNumbers'])
+        self.heartbeat=heartbeat if heartbeat is not None else {}
     def worker(self,**payload):
         return self.remote.request(MACHINE_PATH,payload)
+    def check_in(self,state,engine):
+        now=time.monotonic()
+        delay=HEARTBEAT_INTERVAL if self.heartbeat.get('last')==(state,engine) else 5
+        if now-self.heartbeat.get('attempt',float('-inf'))<delay:return
+        self.heartbeat['attempt']=now
+        result=self.worker(action='heartbeat',state=state,engine=engine)
+        if result.get('recorded') is True:self.heartbeat['last']=(state,engine)
+        elif result.get('recorded') is not False:raise ValueError('Worker did not acknowledge heartbeat')
+    def connection(self):
+        # This path reads only the private session and its own identity. It never claims jobs or reads chats.
+        state,engine='unavailable',None
+        try:
+            info=self.local.request(SESSION_INFO)
+            working=info.get('status')=='WORKING'
+            reviewed_session(info,working=working)
+            name=(info.get('engine') or {}).get('engine')
+            if name not in (None,'GOWS'):raise ValueError('Unexpected WAHA engine')
+            if working:
+                me=self.local.request('/api/sessions/default/me')
+                if phone_of(me.get('id'),self.local)!=self.cfg['businessNumber']:
+                    raise ValueError('Wrong linked sender')
+                state,engine='paired','GOWS'
+            elif info.get('status')=='SCAN_QR_CODE':
+                state,engine='unpaired',name
+        except (OSError,ValueError,HttpFailure,TypeError,KeyError,AttributeError,http.client.HTTPException):
+            self.check_in('unavailable',None)
+            raise
+        self.check_in(state,engine)
+        return state
     def report(self):
         for j in self.db.execute("SELECT * FROM jobs WHERE reported=0 AND state!='sending' ORDER BY created,id").fetchall():
             result={'action':'result','id':j['id'],'state':j['state']}
@@ -137,10 +184,10 @@ class Relay:
             with self.db:self.db.execute('UPDATE jobs SET reported=1 WHERE id=?',(j['id'],))
     def capture(self,message,phone):
         mid=message.get('id');stamp=message.get('timestamp')
-        if message.get('fromMe') is not False or not safe_id(mid) or not isinstance(stamp,int):return
+        if message.get('fromMe') is not False or message.get('participant') or not safe_id(mid) or not isinstance(stamp,int):return
         if phone_of(message.get('from'),self.local)!=phone:return
         body=message.get('body')
-        if not isinstance(body,str) or not body.strip() or message.get('hasMedia') :return
+        if not isinstance(body,str) or not body.strip() or message.get('hasMedia'):return
         body=body.strip()
         if len(body)>1000:body=body[:999]+'…'
         event={'type':'message','id':mid,'from':phone,'body':body,'timestamp':stamp}
@@ -150,13 +197,26 @@ class Relay:
             # one outgoing local record for this verified chat or leave it unlinked.
             match=self.db.execute('SELECT provider FROM jobs WHERE phone=? AND provider=?',(phone,quoted)).fetchone()
             if not match:
-                stanza=quoted.rsplit('_',1)[-1]
+                parts=quoted.split('_',2)
+                stanza=quoted if len(parts)==1 else None
+                if len(parts)==3 and parts[0]=='true' and phone_of(parts[1],self.local)==phone:
+                    stanza=parts[2]
                 matches=[r for r in self.db.execute('SELECT provider FROM jobs WHERE phone=? AND provider IS NOT NULL',(phone,))
-                         if r['provider'].rsplit('_',1)[-1]==stanza]
+                         if r['provider'].split('_',2)[-1]==stanza]
                 match=matches[0] if len(matches)==1 else None
             if match:event['replyTo']=match['provider']
         priority=0 if body.strip().upper()=='STOP' else 1
-        add_event(self.db,'msg:'+phone+':'+mid,phone,event,priority)
+        prefix='msg:'+phone+':'
+        key=prefix+mid
+        # A merged PN/LID history can surface the same incoming direct stanza
+        # under either verified representation. Keep its first native ID for the Worker.
+        parts=mid.split('_',2)
+        if len(parts)==3 and parts[0] in ('true','false'):
+            if parts[0]!='false' or not parts[2] or phone_of(parts[1],self.local)!=phone:return
+            key=prefix+'false_'+phone+'@c.us_'+parts[2]
+            if key!=prefix+mid and self.db.execute('SELECT 1 FROM events WHERE id=?',(prefix+mid,)).fetchone():
+                return
+        add_event(self.db,key,phone,event,priority)
     def collect(self,now):
         for phone in sorted(self.allowed):
             row=self.db.execute('SELECT stamp FROM cursors WHERE phone=?',(phone,)).fetchone()
@@ -164,17 +224,33 @@ class Relay:
             # from the saved timestamp and re-read an overlap for delayed messages.
             low=max(0,(row['stamp'] if row else now-600)-90)
             high=now-2
-            chat=urllib.parse.quote(phone+'@c.us',safe='')
-            offset=0
-            while True:
-                q=urllib.parse.urlencode({'limit':50,'offset':offset,'filter.timestamp.gte':low,
-                    'filter.timestamp.lte':high,'filter.fromMe':'false','downloadMedia':'false'})
-                rows=self.local.request('/api/default/chats/'+chat+'/messages?'+q)
-                if not isinstance(rows,list):raise ValueError('Invalid history response')
-                with self.db:
-                    for m in rows:self.capture(m,phone)
-                if len(rows)<50:break
-                offset+=50
+            # GOWS can store a direct chat under the phone JID or the user's LID.
+            # Ask only for mappings of approved numbers; validate both directions
+            # again on each incoming message before forwarding its contents.
+            chats=[phone+'@c.us']
+            try:mapping=self.local.request('/api/default/lids/pn/'+phone)
+            except HttpFailure as error:
+                if error.status!=404:raise
+                mapping={}
+            lid=mapping.get('lid')
+            if isinstance(lid,str) and re.fullmatch(r'\d+@lid',lid) and mapping.get('pn') in (phone+'@c.us',phone+'@s.whatsapp.net'):
+                chats.append(lid)
+            for jid in chats:
+                chat=urllib.parse.quote(jid,safe='');offset=0
+                while True:
+                    q=urllib.parse.urlencode({'limit':50,'offset':offset,'filter.timestamp.gte':low,
+                        'filter.timestamp.lte':high,'filter.fromMe':'false','downloadMedia':'false'})
+                    try:rows=self.local.request('/api/default/chats/'+chat+'/messages?'+q)
+                    except HttpFailure as error:
+                        if error.status==404:break
+                        raise
+                    if not isinstance(rows,list):raise ValueError('Invalid history response')
+                    with self.db:
+                        for m in rows:self.capture(m,phone)
+                    # GOWS filters null conversions after paginating the provider rows.
+                    # A short converted page does not imply the end of the history.
+                    if not rows:break
+                    offset+=50
             with self.db:self.db.execute('INSERT INTO cursors VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET stamp=excluded.stamp',(phone,high))
     def receipts(self):
         # Message history lists can carry stale ACK values. Refresh each outstanding
@@ -188,8 +264,16 @@ class Relay:
             except HttpFailure as e:
                 if e.status==404:continue
                 raise
+            if not isinstance(m,dict) or m.get('fromMe') is not True or m.get('participant'):continue
             ack=m.get('ack')
-            if m.get('fromMe') is not True or m.get('id')!=j['provider'] or type(ack) is not int or ack not in (-1,0,1,2,3,4):continue
+            if not safe_id(m.get('id')) or type(ack) is not int or ack not in (-1,0,1,2,3,4):continue
+            a=j['provider'].split('_',2);b=m['id'].split('_',2)
+            if len(a)!=3 or len(b)!=3 or a[0]!='true' or b[0]!='true' or a[2]!=b[2]:continue
+            # GOWS 2026.11.1 getFromToParticipant uses from=Info.Chat and
+            # to=null for direct outgoing history. Both message IDs and every
+            # reported direct chat address must resolve to the approved phone.
+            observed=[jid for jid in (m.get('from'),m.get('to')) if jid]
+            if not observed or any(phone_of(jid,self.local)!=phone for jid in set([a[1],b[1],*observed])):continue
             if ack==(j['last_ack'] if j['last_ack'] is not None else 0) or (ack>=0 and j['last_ack'] and ack<j['last_ack']):continue
             with self.db:
                 add_event(self.db,'ack:'+j['provider']+':'+str(ack),phone,{'type':'ack','id':j['provider'],'to':phone,'ack':ack},2)
@@ -236,11 +320,8 @@ class Relay:
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
         self.report()
-        info=self.local.request('/api/sessions/default')
-        if info.get('status')!='WORKING':return 'waiting-for-pairing'
-        if (info.get('config') or {}).get('webhooks'):raise ValueError('Unexpected WAHA callback configuration')
-        me=self.local.request('/api/sessions/default/me')
-        if phone_of(me.get('id'),self.local)!=self.cfg['businessNumber']:raise ValueError('Wrong linked sender')
+        state=self.connection()
+        if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
         self.collect(int(time.time()) if now is None else now)
         self.flush()
         self.receipts()
@@ -253,16 +334,26 @@ class Relay:
 
 def main():
     arg=argparse.ArgumentParser();arg.add_argument('--state',type=Path,default=DEFAULT_STATE);arg.add_argument('--once',action='store_true')
-    a=arg.parse_args();os.umask(0o077);db=ledger(a.state)
+    arg.add_argument('--status-only',action='store_true',help='Check and report session health once without processing any messages')
+    a=arg.parse_args();os.umask(0o077)
+    if a.status_only:
+        try:
+            cfg=read_config(a.state)
+            relay=Relay(cfg,None,waha(cfg),Client(cfg['workerOrigin'],{'Authorization':'Bearer '+cfg['relayToken']}))
+            print(relay.connection(),flush=True)
+        except (OSError,ValueError,HttpFailure,TypeError,KeyError,AttributeError,http.client.HTTPException):
+            print('Connection check unavailable',file=sys.stderr);raise SystemExit(1)
+        return
+    db=ledger(a.state);heartbeat={}
     with (a.state/'relay.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         while True:
             try:
                 cfg=read_config(a.state)
-                r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],{'Authorization':'Bearer '+cfg['relayToken']}))
+                r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],{'Authorization':'Bearer '+cfg['relayToken']}),heartbeat)
                 result=r.tick()
                 if a.once:print(result,flush=True)
-            except (OSError,ValueError,HttpFailure,KeyError,TypeError,http.client.HTTPException,sqlite3.Error) as err:
+            except (OSError,ValueError,HttpFailure,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error) as err:
                 # No raw receipt, URL, credential, message, recipient or QR enters logs.
                 cls='HTTP '+str(err.status) if isinstance(err,HttpFailure) else type(err).__name__
                 print('Relay unavailable ('+cls+')',file=sys.stderr,flush=True)

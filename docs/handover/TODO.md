@@ -1,8 +1,20 @@
 # Melbourne field pilot implementation and acceptance list
 
-Baseline: GitHub main `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The live [app checklist](../../app/checklist.md) has 54 numbered items. At the checkpoint 29 were working in the fictional workspace, 16 partial, one simulated, and eight planned. The older 52-row handover omits 53 and 54. The workbook adds ten supporting capabilities listed below.
+Original handover baseline on GitHub main was `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The live [app checklist](../../app/checklist.md) has 54 numbered items. At the checkpoint 29 were working in the fictional workspace, 16 partial, one simulated, and eight planned. The older 52-row handover omits 53 and 54. The workbook adds ten supporting capabilities listed below.
 
 Avi approved an explicit signed-in acceptance of an existing condition report without another video. A new inspection still requires evidence. An uncovered shift takes priority over a pending handover. Keep the authorised private audience until a rollout is approved.
+
+## Current branch disposition
+
+The original 25 items below are preserved in checklist order. The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). Follow-up fixes, tests and operator evidence are in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2), with the tested source at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted deployment is private version 33.
+
+| Disposition | Count | Source IDs |
+| --- | ---: | --- |
+| Meets the functional criterion with local synthetic accounts | 7 | 03, 13, 25, 27, 37, 44, 49 |
+| Device, identity, provider, scheduler or rollout qualification remains | 14 | 15, 16, 20, 21, 26, 30, 31, 38, 41, 46, 51, 52, 53, 54 |
+| Product, policy or distribution decision remains | 4 | 06, 19, 23, 50 |
+
+Each of the 25 has a [branch result and remaining acceptance criterion](../validation/FIELD-PILOT.md). The [handover](HANDOVER.md) lists exactly what each operator and owner must provide. The WAHA relay, heartbeat and recovery run end to end against a simulated WAHA service. Actual delivery to opted-in handsets is pending. [WhatsApp pilot](../validation/WHATSAPP-PILOT.md)
 
 ## Unfinished at the checkpoint
 
@@ -89,4 +101,4 @@ A green practice test proves only the sample workflow. Confirm matching member a
 
 Use synthetic accounts for automation. Verify two physical fleet phones and a consenting recipient before recording delivery, background GPS, camera or closed-app notification acceptance. OneDrive qualification needs the approved folder and scoped app identity. WhatsApp qualification needs the designated handset, a private WAHA relay on the approved host, participant opt-in and receipt verification. No live payment is part of the reimbursement workflow.
 
-The source [handover](HANDOVER.md), [workflow map](../graphs/workflows.md) and [evidence](../validation/EVIDENCE.md) preserve the previous checkpoint. Record results per item in the current validation report.
+The [handover](HANDOVER.md), [workflow map](../graphs/workflows.md) and [evidence](../validation/EVIDENCE.md) record both the field branch and the earlier deployed checkpoint. Record results per item in the [current pilot report](../validation/FIELD-PILOT.md).

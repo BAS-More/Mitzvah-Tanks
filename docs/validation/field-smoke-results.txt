@@ -1,0 +1,76 @@
+Melbourne field pilot — local smoke test
+03 December 2026 02:36 AEDT
+v24.22.3 / Python 3.12.14
+Test data: fictional staff, private loopback services and synthetic WAHA. No external sends or handset pairing.
+
+SHA-256 of the tested build
+7e43a2ed6bf0650ebaf3a620de1d6e44f0844c3c61cbd9ac8571aa85fe3995d4  dist/server/index.js
+5811749b3006cdd716944d25ece839e43fde848b4a4f17f058ad10cf27de5825  dist/visitor/index.mjs
+95b11c967acd55b586f9f3981e01c3b48636ce0752b922bf72ce3ed5afe8524a  dist/wa-relay/index.mjs
+
+Current regression runner — exit 0
+PASS anonymous, unassigned, non-admin member list blocked, bootstrap Admin & sole-admin guard
+PASS request → approval → four assigned roles; second request is idempotent, stale update blocked
+PASS other account identifier ignored on current account API; transfer, revoke, re-request/review boundary, restore
+PASS concurrent admin demotions left one administrator; last admin could not be revoked
+PASS Admin created two separate invitations through actual UI; tokens absent from list endpoint; anonymous sign-in, wrong email rejected, matching person accepted custom Driver position and display name, retry idempotent, revoked link rejected, invitation history accurate. No real emails or WhatsApps sent.
+PASS custom position created via 39-feature editor; saved scopes applied to assigned account, later edits appeared on its session, stale and reserved Admin writes rejected, same canonical Driver home. Admin-only settings and member writes remained restricted.
+PASS real browser anonymous -> unassigned -> pending -> on-screen admin approval -> all four account-specific homes, role-bound redirects and reload
+PASS anonymous, unassigned and three non-admin roles denied access to practice, tour, offline app and live staff endpoints
+PASS on-focus role change, revocation including cleared old Admin roster, and restoration via real administration screen
+PASS separately authorized Admin practice opens correctly; all nineteen walkthrough steps landed on correct fictional role and tab
+PASS previously cached practice root cleared on service worker activation and absent on offline navigation.
+PASS default signed-out preview, unassigned signed-in participants, no environment Admin override, explicit local-only fixture, forwarded and non-loopback fixture rejected
+PASS signed-in roster, seat and role boundaries, standby cover, concurrent acceptance, escalation, stock retries and transfers, partner and hire gates
+PASS browser: Fleet → tank → shift; signed-in driver/bochur acceptance, field stock count, standby replacement inbox and accepted reassignment; zero uncaught page errors
+PASS SQLite integration, multi-statement exec, named/first/raw/metadata/RETURNING and unique-constraint rollback in actual D1 adapter
+Passed identity, missing/prior-pending owner bootstrap, races, stale changes, role gates, last-admin, revoked owner, private response, D1 failure.
+Passed 39-feature catalog, proposed levels/scopes and tank enforcement, custom and default positions, reassignment, rename/versioning, Unicode reserved names, restricted admin, display-name retention.
+12 concurrent runtime initialisations repaired a missing default with no changes to renamed defaults, custom positions or memberships.
+Passed 36 status/error checks plus profile, privacy, hash-only tokens, active+revoked protection, CAS duplicate creation, concurrent redemption and custom position.
+Preview passed. Pending identity, suggested name, position, read-only database, no leaks on mismatch, consumed, revoked and expired.
+PASS multi-image creation, append without changing amounts, body signatures, eight-image cap, owner and finance retrieval, denied unrelated identity, retries after lost responses, CAS conflict, R2 rollback, D1 failure recovery, approved claims closed.
+PASS practice prior acceptance, first inspection, acknowledgement, media-free receipt retries and dispatch priority
+PASS scoped evidence bundle, named reviewer decisions, duplicate event retries, permanent receipts and evidence hold/lift
+PASS signed custody: original inspection, prior-condition acceptance, immutable retries, permissions, prior-video access and tank/time history
+PASS approved private licence, dated agency attestation, valid hire shift, expiry denial, no document leak to crew
+PASS private media: resume, retry, conflicting bytes, checksum, access, consent withdrawal, reviewed licence and receipt/finance states.
+PASS OneDrive adapter: synthetic resumable ranges, encrypted session, lost final reply, exact parent, unchanged ETag and verified SHA-256.
+PASS separate visitor-only origin, individual community scope and settings, expiring single-use QR and zero staff routes
+Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.
+Install guide passed iOS/Android/desktop, in-app manual device switching, four numbered home-screen steps, no initially exposed link, URL secret stripping, prompt arrival after opening sheet, gesture-only native install, and installed-state hiding.
+PASS Admin-only Phones link, position creation with tank+scoped grants, edit version, assignment/readback, mobile layout
+PASS request/pending, four canonical homes, active Admin-only sample, install controls, approve, revoke and restore, settings redirect
+PASS Chromium private upload: metered denial, deliberate override, interrupted original, refresh/reselect/deduplicated resume, SHA-256 and three currency precision cases.
+PASS offline shell, opt-in encrypted storage, locked reload, private fields, conflict, same-account replay after lost acknowledgement, account switch/revocation lock and local removal.
+PASS browser evidence ZIP, exact original bytes, digest mismatch rejection and configured-zone custody lookup
+PASS Daniel records clip & counts 10→8, then physically releases keys
+PASS Eli accepts prior without another video; records final hire desk, odometer, fuel and condition
+PASS next driver sees hire-desk return condition
+PASS operator records named dispute decision, hold, and reconciles the custody stock discrepancy in Fleet
+PASS signed-in reviewer downloads intact ZIP showing hire-desk return and retained stock counts; zero uncaught errors
+PASS built Worker scheduler, credential gates and per-job failure response
+PASS admin-only relay status, empty initial state, exact machine credential/payload, throttling, stale check-in and recovery with sending disabled
+PASS: role isolation, help and acknowledgement, DST, custody GPS lifecycle, replacement reminders, private authenticated WAHA relay contract, number proof, receipt ordering, reply deduplication, unknown handoff, scoped alert opt-in, pickup and leave-by timing, late cancellation, STOP. External calls and device pairings: 0.
+PASS separate Admin, organiser and Bochur mobile sessions. Admin relay status expires in an open tab after a missed check-in. Travel timing, help alerts, acknowledgement and reload persistence passed. External sends: 0.
+PASS isolated database and private media restore, integrity rejection, original destination retained
+PASS public visitor form, one-use parallel submission, QR replay and revoke, consent, role-isolated follow-up reassignment and period totals
+PASS tank-delegated organiser can reassign a private follow-up, another tank is denied, and a removed owner cannot read or change the retained record
+PASS two independent mobile browser contexts: QR rendered, anonymous visitor submitted, signed-in owner read the follow-up
+.................
+----------------------------------------------------------------------
+Ran 17 tests in 0.068s
+
+OK
+PASS signed-in consent and number proof across both approved direct chats
+PASS Melbourne pickup and leave-by, rejection backoff, committed acceptance recovered after process restart with one send
+PASS PN/LID device receipt and quoted pickup acknowledgement survive replay
+PASS crew Need help to organiser, read receipt, quoted acknowledgement visible to crew, phone opt-out
+PASS Admin sees stale, unpaired and reconnected relay; pending alert is submitted once after reconnection
+PASS all sockets loopback; real provider connections, handset pairings and external sends: 0
+
+Four-role and 19-step guided smoke — exit 0
+PASS signed-out landing, Admin home and approval/reload for three crew roles
+PASS one local invitation accepted by its intended fixture account
+PASS practice, phone preview and 19 tour destinations
+PASS six review and install assets; zero uncaught page errors

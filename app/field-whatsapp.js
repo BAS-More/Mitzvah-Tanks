@@ -1,3 +1,31 @@
+function fieldWhatsAppRelayMonitor(details,initial,current) {
+  const status=details.querySelector('[data-wa-relay]'),time=details.querySelector('[data-wa-seen]');
+  const labels={paired:'Dedicated phone paired and verified',unpaired:'Phone waiting to be paired',unavailable:'WhatsApp session unavailable or unverified'};
+  let expiry;
+  function show(relay) {
+    clearTimeout(expiry);
+    status.textContent=!relay?'No relay check-in received':relay.online?'Relay online · '+labels[relay.state]:'Relay offline · current phone status unknown';
+    time.textContent=relay?'Last relay check-in · '+new Intl.DateTimeFormat(fieldCommunityInfo.locale,{
+      timeZone:fieldCommunityInfo.timeZone,dateStyle:'medium',timeStyle:'medium'
+    }).format(relay.lastSeen*1000)+' ('+fieldCommunityInfo.timeZone+')':'';
+    if(relay?.online)expiry=setTimeout(()=>{if(current())show({...relay,online:false});},relay.freshForSeconds*1000);
+  }
+  show(initial);
+  const refresh=async()=>{
+    if(!current()||!details.isConnected)return;
+    try{
+      const data=await fieldStatusFetch('/api/field/whatsapp');
+      if(!current())return;
+      if(!data.operation){details.remove();clearTimeout(expiry);return;}
+      show(data.operation.relay);
+    }catch(err){
+      if(err.status===401||err.status===403){details.remove();clearTimeout(expiry);return;}
+    }
+    if(current())setTimeout(refresh,30000);
+  };
+  setTimeout(refresh,30000);
+}
+
 async function fieldWhatsAppMount(container) {
   if(!container)return;
   const nonce=crypto.randomUUID();
@@ -17,10 +45,11 @@ async function fieldWhatsAppMount(container) {
     (!active?steps:'')+((active||pending)?'<div class="actions"><button type="button" data-wa-stop>Opt out</button></div>':'')+
     (active&&info.canReceiveOrganiserAlerts?'<p><label><input type="checkbox" data-wa-alerts '+(s.organiserAlerts?'checked':'')+'> Receive WhatsApp Need help alerts for my tanks</label></p>':'')+
     '<p data-wa-feedback role="status"></p>'+
-    (info.operation?'<details><summary>Delivery setup and queue</summary><ul>'+Object.entries(info.operation.bindings).map(([key,on])=>'<li>'+e(key)+' · '+(on?'Configured':'Missing or disabled')+'</li>').join('')+'</ul><p>'+e(info.operation.events.map(v=>v.state+' '+v.count).join(' · ')||'No deliveries recorded')+'</p></details>':'')+
+    (info.operation?'<details data-wa-operation><summary>Delivery setup and queue</summary><p data-wa-relay role="status"></p><p data-wa-seen></p><ul>'+Object.entries(info.operation.bindings).map(([key,on])=>'<li>'+e(({sendingEnabled:'Automatic sending',approvedNumbers:'Approved recipients',businessNumber:'Dedicated sender number',relayToken:'Machine credential'})[key]||key)+' · '+(on?'Configured':'Missing or disabled')+'</li>').join('')+'</ul><p>'+e(info.operation.events.map(v=>v.state+' '+v.count).join(' · ')||'No deliveries recorded')+'</p></details>':'')+
     (deliveries.length?'<h3>Delivery history</h3><ul>'+deliveries.map(d=>'<li>'+e(fieldNoticeKinds[d.kind]||d.kind)+' · '+e(d.state)+' · '+e(fieldStatusClock(d.at*1000))+'</li>').join('')+'</ul>':'')+
     (replies.length?'<h3>My replies</h3><ul>'+replies.map(r=>'<li>'+e(r.body)+' · '+e(fieldStatusClock(r.at*1000))+'</li>').join('')+'</ul>':'')+
     (enabled?'<p>Reply ACK to a specific reminder to acknowledge it, or STOP to opt out. Refresh to see delivery updates.</p>':'')+'</section>';
+  if(info.operation)fieldWhatsAppRelayMonitor(container.querySelector('[data-wa-operation]'),info.operation.relay,current);
   const form=container.querySelector('[data-wa-pair]'), feedback=container.querySelector('[data-wa-feedback]');
   if(form)form.onsubmit=async event=>{
     event.preventDefault();

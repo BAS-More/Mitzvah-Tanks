@@ -31,3 +31,4 @@ if [[ -n "${CHROMIUM_EXECUTABLE:-}" ]]; then
 fi
 "$python_bin" docs/validation/outreach.py "$source_dir" "${outreach_args[@]}"
 "$python_bin" ops/waha/test_relay.py
+"$python_bin" docs/validation/field-waha-e2e.py

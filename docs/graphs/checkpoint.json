@@ -80,10 +80,13 @@
     },
     {
       "id": "field-pr-1",
-      "kind": "implementation-branch",
+      "kind": "merged-first-implementation",
       "branch": "field/melbourne-signed-in-operations",
       "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/1",
-      "evidence": "docs/validation/FIELD-PILOT.md"
+      "evidence": "docs/validation/FIELD-PILOT.md",
+      "status": "merged",
+      "lastHeadRevision": "df7931b3209e80dd2c4e46e65ec0e0a63310ce69",
+      "mergedMainRevision": "923ed1debac84e5aa9da56a00947edbdd5ed165d"
     },
     {
       "id": "field-accounts",
@@ -98,7 +101,39 @@
     {
       "id": "pilot-register",
       "kind": "25-implementation-and-acceptance-items",
-      "evidence": "docs/validation/FIELD-PILOT.md"
+      "evidence": "docs/validation/FIELD-PILOT.md",
+      "localFunctionalCriteriaMet": [
+        "03",
+        "13",
+        "25",
+        "27",
+        "37",
+        "44",
+        "49"
+      ],
+      "fieldQualificationPending": [
+        "15",
+        "16",
+        "20",
+        "21",
+        "26",
+        "30",
+        "31",
+        "38",
+        "41",
+        "46",
+        "51",
+        "52",
+        "53",
+        "54"
+      ],
+      "ownerDecisionPending": [
+        "06",
+        "19",
+        "23",
+        "50"
+      ],
+      "productionSignoffs": 0
     },
     {
       "id": "waha-pilot",
@@ -109,6 +144,77 @@
       "id": "community-operations",
       "kind": "isolated-deployment-and-recovery",
       "evidence": "docs/community-operations.md"
+    },
+    {
+      "id": "field-first-implementation",
+      "kind": "published-implementation-checkpoint",
+      "revision": "df7931b3209e80dd2c4e46e65ec0e0a63310ce69",
+      "tree": "8d51e02585f5f01e78238d8a21414c484c27cb3b",
+      "evidence": "docs/validation/EVIDENCE.md"
+    },
+    {
+      "id": "signed-in-review-package",
+      "kind": "synthetic-role-capture",
+      "localFixtureRevision": "30f02cef249fabe00c2803e204f0dd29771ee9a3",
+      "evidence": "docs/artifacts/signed-in-shift/README.md"
+    },
+    {
+      "id": "field-preheartbeat-checkpoint",
+      "kind": "published-qualification-checkpoint",
+      "revision": "e54cf4fcb07ae9bf90830f82afe1f6c83c8b76c1",
+      "evidence": "docs/validation/FIELD-PILOT.md"
+    },
+    {
+      "id": "waha-host",
+      "kind": "private-linked-device-host-and-durable-journal",
+      "evidence": "ops/waha/README.md"
+    },
+    {
+      "id": "waha-machine",
+      "kind": "private-machine-worker",
+      "evidence": "worker/field-whatsapp-relay.mjs"
+    },
+    {
+      "id": "waha-heartbeat",
+      "kind": "admin-visible-relay-check-in",
+      "defaultReportIntervalSeconds": 30,
+      "staleAfterSeconds": 60,
+      "evidence": "drizzle/0011_field_wa_heartbeat.sql"
+    },
+    {
+      "id": "waha-loopback",
+      "kind": "real-workers-and-relay-synthetic-waha-service",
+      "realWahaEngines": 0,
+      "pairedHandsets": 0,
+      "externalSends": 0,
+      "evidence": "docs/validation/field-waha-e2e.py"
+    },
+    {
+      "id": "community-restore-drill",
+      "kind": "synthetic-isolated-database-and-object-restore",
+      "evidence": "docs/validation/community-backup.py"
+    },
+    {
+      "id": "main-after-first-field-merge",
+      "kind": "main-merge-checkpoint",
+      "revision": "923ed1debac84e5aa9da56a00947edbdd5ed165d",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d",
+      "tree": "8d51e02585f5f01e78238d8a21414c484c27cb3b"
+    },
+    {
+      "id": "field-pr-2",
+      "kind": "follow-up-pull-request",
+      "status": "open-draft",
+      "branch": "field/melbourne-signed-in-operations",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/2",
+      "evidence": "docs/handover/CONTINUE.md"
+    },
+    {
+      "id": "field-tested-handover",
+      "kind": "tested-implementation-evidence-and-archived-review-kit",
+      "revision": "999475a554261a181baf0e12d31af7f30c17b125",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125",
+      "evidence": "docs/validation/field-smoke-results.txt"
     }
   ],
   "edges": [
@@ -198,7 +304,7 @@
       "to": "membership"
     },
     {
-      "from": "field-pr-1",
+      "from": "field-pr-2",
       "relationship": "tracks_acceptance_in",
       "to": "pilot-register"
     },
@@ -216,6 +322,86 @@
       "from": "field-services",
       "relationship": "configured_per_community_by",
       "to": "community-operations"
+    },
+    {
+      "from": "signed-in-review-package",
+      "relationship": "captures_source_tree_of",
+      "to": "field-first-implementation"
+    },
+    {
+      "from": "field-first-implementation",
+      "relationship": "precedes",
+      "to": "field-preheartbeat-checkpoint"
+    },
+    {
+      "from": "field-preheartbeat-checkpoint",
+      "relationship": "precedes",
+      "to": "field-tested-handover"
+    },
+    {
+      "from": "waha-host",
+      "relationship": "posts_authenticated_requests_to",
+      "to": "waha-machine"
+    },
+    {
+      "from": "waha-machine",
+      "relationship": "records",
+      "to": "waha-heartbeat"
+    },
+    {
+      "from": "waha-loopback",
+      "relationship": "exercises",
+      "to": "waha-machine"
+    },
+    {
+      "from": "waha-loopback",
+      "relationship": "exercises_relay_logic_of",
+      "to": "waha-host"
+    },
+    {
+      "from": "waha-loopback",
+      "relationship": "exercises",
+      "to": "waha-heartbeat"
+    },
+    {
+      "from": "waha-pilot",
+      "relationship": "requires_real_device_qualification_of",
+      "to": "waha-host"
+    },
+    {
+      "from": "community-restore-drill",
+      "relationship": "exercises_local_recovery_for",
+      "to": "community-operations"
+    },
+    {
+      "from": "field-pr-1",
+      "relationship": "merged_at",
+      "to": "main-after-first-field-merge"
+    },
+    {
+      "from": "main-after-first-field-merge",
+      "relationship": "has_same_tree_as",
+      "to": "field-first-implementation"
+    },
+    {
+      "from": "field-pr-2",
+      "relationship": "follows_merged_implementation_in",
+      "to": "field-pr-1"
+    },
+    {
+      "from": "field-pr-2",
+      "relationship": "contains_tested_source",
+      "to": "field-tested-handover"
+    },
+    {
+      "from": "field-tested-handover",
+      "relationship": "archives",
+      "to": "signed-in-review-package"
+    },
+    {
+      "from": "field-tested-handover",
+      "relationship": "includes_verified_integration",
+      "to": "waha-loopback"
     }
   ]
 }

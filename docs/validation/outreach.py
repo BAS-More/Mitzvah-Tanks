@@ -59,11 +59,30 @@ def check(origin):
     row=request(path,'mendel')['contacts'][0];assert row['contact']=='visitor@example.invalid' and row['note']=='Private sample note'
     assert request(path,'dovi')['contacts']==[]
     write('dovi',{'action':'followup','id':row['id'],'version':row['version'],'status':'Closed'},409)
-    write(admin,{'action':'followup','id':row['id'],'version':row['version'],'status':'In progress','ownerId':did})
-    assert not request(path,'mendel')['contacts'];assert request(path,'dovi')['contacts'][0]['status']=='In progress'
+    delegate='delegated-organiser'
+    position=request('/api/account/positions',admin,{
+        'name':'Caulfield follow-up organiser','baseRole':'organiser','tank':tank,
+        'grants':{'roster':'read:assigned','followup':'write:assigned','reassignFollowup':'write:assigned'},
+    },expected=201)['position']
+    member=request('/api/account/request',delegate,{})['account']
+    request('/api/account/members',admin,{'id':member['id'],'version':member['version'],'status':'active','positionId':position['id']},'PATCH')
+    delegated=request(path,delegate)
+    assert delegated['rights']['reassign'] and delegated['contacts'][0]['id']==row['id']
+    write(delegate,{'action':'followup','id':row['id'],'version':row['version'],'status':'In progress','ownerId':did})
+    current=request(path,'dovi')['contacts'][0]
+    assert current['status']=='In progress' and not request(path,'mendel')['contacts']
+    other_tank=roster('createTank',name='Second tank',seats=2,capacity=2)['id']
+    other_shift=roster('createShift',tankId=other_tank,date='2026-12-03',start='09:00',end='14:00',pickup='A',destination='B',returnTo='A')['id']
+    assert request(url+'?shiftId='+other_shift,delegate,expected=403)=={'error':'forbidden'}
+    roster('removeCrew',shiftId=shift,version=3,memberId=did)
+    assert request(path,'dovi',expected=403)=={'error':'forbidden'}
+    assert write('dovi',{'action':'followup','id':row['id'],'version':current['version'],'status':'Closed'},403)=={'error':'forbidden'}
+    remaining=request(path,delegate)
+    assert remaining['contacts'][0]==current and did not in {owner['id'] for owner in remaining['owners']}
     other=write('mendel',{'action':'invite','stop':'Another stop','meeting':'Other'},201)
     write('mendel',{'action':'revoke','id':other['id']});request(other['path'],expected=410)
     print('PASS public visitor form, one-use parallel submission, QR replay and revoke, consent, role-isolated follow-up reassignment and period totals')
+    print('PASS tank-delegated organiser can reassign a private follow-up, another tank is denied, and a removed owner cannot read or change the retained record')
     return shift
 
 def check_ui(origin,shift,chromium):

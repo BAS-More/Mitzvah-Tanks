@@ -16,6 +16,25 @@ function statement(query,params=[]) {
 const DB={prepare:statement,batch:async rows=>{sql.exec('BEGIN');try{const results=rows.map(s=>s.all());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
 const env={DB,FIELD_TIME_ZONE:'UTC',FIELD_INITIAL_ADMIN_ID:'admin'};
 try {
+  const {default: worker} = await import(pathToFileURL(resolve('dist/server/index.js')));
+  const jobsToken = crypto.randomUUID();
+  const jobsEnv = {...env, FIELD_JOBS_TOKEN: jobsToken};
+  const dispatch = (token, bindings = jobsEnv) => worker.fetch(new Request('https://pilot.invalid/api/v1/jobs/tick', {
+    method: 'POST', headers: token ? {Authorization: 'Bearer '+token} : {}
+  }), bindings);
+  assert.equal((await dispatch()).status, 403);
+  assert.equal((await dispatch('incorrect')).status, 403);
+  const dispatchResponse = await dispatch(jobsToken);
+  assert.equal(dispatchResponse.status, 200);
+  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok'});
+  const failedJobs = await dispatch(jobsToken, {...jobsEnv, DB:{prepare(){throw Error('test DB unavailable');}}});
+  assert.equal(failedJobs.status, 503);
+  assert.equal((await failedJobs.json()).jobs.reminders, 'failed');
+  let scheduledRun;
+  await worker.scheduled({}, jobsEnv, {waitUntil(job){scheduledRun = job;}});
+  assert.ok(scheduledRun instanceof Promise);
+  await scheduledRun;
+  console.log('PASS built Worker scheduler, credential gates and per-job failure response');
   const files=['api','members','positions','community','field-roster','field-status','field-whatsapp-relay','field-whatsapp'];
   const assembled=(await Promise.all(files.map(n=>readFile('worker/'+n+'.mjs','utf8')))).join('\n');
   const entry=join(scratch,'api.mjs');await writeFile(entry,assembled+'\nexport {fieldStatusInstant};');
@@ -87,6 +106,44 @@ try {
     assert.equal((await machine.fetch(new Request(relayOrigin+path),machineEnv)).status,404);
   assert.equal((await send({action:'claim'},{Origin:relayOrigin})).status,403);
   assert.equal((await send({action:'claim'},{Authorization:'Bearer incorrect'})).status,403);
+  // Use the built staff Worker and the distinct compiled machine Worker. The clocks and identities are synthetic.
+  const readWA=id=>worker.fetch(new Request('https://review.invalid'+wa,{headers:id?{'oai-authenticated-user-id':id}:{}}),env);
+  const adminRelay=async()=>(await (await readWA('admin')).json()).operation.relay;
+  const pairedHeartbeat={action:'heartbeat',state:'paired',engine:'GOWS'};
+  const savedClock=Date.now;
+  const base=Math.floor(Date.now()/1000);
+  let heartbeatSecond=base;
+  Date.now=()=>heartbeatSecond*1000;
+  env.FIELD_WA_ENABLE_SEND=machineEnv.FIELD_WA_ENABLE_SEND='false';
+  try{
+    assert.equal(await adminRelay(),null);
+    assert.equal((await readWA()).status,401);
+    assert.equal((await (await readWA('org')).json()).operation,null);
+    assert.equal((await send(pairedHeartbeat,{Origin:relayOrigin})).status,403);
+    assert.equal((await send(pairedHeartbeat,{Authorization:'Bearer incorrect'})).status,403);
+    assert.equal((await send({...pairedHeartbeat,at:base,phone:number})).status,400);
+    assert.equal((await send({...pairedHeartbeat,engine:null})).status,400);
+    assert.equal(await adminRelay(),null);
+    assert.deepEqual(await relay(pairedHeartbeat),{recorded:true});
+    assert.deepEqual(await adminRelay(),{state:'paired',engine:'GOWS',lastSeen:base,online:true,freshForSeconds:60});
+    heartbeatSecond+=4;
+    assert.deepEqual(await relay({action:'heartbeat',state:'unavailable',engine:null}),{recorded:false});
+    heartbeatSecond+=1;
+    assert.deepEqual(await relay({action:'heartbeat',state:'unavailable',engine:null}),{recorded:true});
+    assert.deepEqual(await relay({action:'heartbeat',state:'unavailable',engine:null}),{recorded:false});
+    heartbeatSecond+=59;
+    assert.deepEqual(await adminRelay(),{state:'unavailable',engine:null,lastSeen:base+5,online:true,freshForSeconds:1});
+    heartbeatSecond+=1;
+    assert.equal((await adminRelay()).online,false);
+    await relay({action:'heartbeat',state:'unpaired',engine:null});
+    assert.deepEqual(await adminRelay(),{state:'unpaired',engine:null,lastSeen:base+65,online:true,freshForSeconds:60});
+    assert.deepEqual(await relay({action:'claim'}),{job:null});
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM field_wa_outbox').get().n,0);
+    console.log('PASS admin-only relay status, empty initial state, exact machine credential/payload, throttling, stale check-in and recovery with sending disabled');
+  }finally{
+    Date.now=savedClock;
+    env.FIELD_WA_ENABLE_SEND=machineEnv.FIELD_WA_ENABLE_SEND='true';
+  }
   const input=(id,body,replyTo,from=number)=>({type:'message',id,from,body,timestamp:Math.floor(Date.now()/1000),replyTo});
   await relay({action:'events',events:[input('1',pair.verificationText,undefined,'12025550103')]});
   assert.equal((await (await call(wa,'men')).json()).subscription.state,'pending');
@@ -114,6 +171,7 @@ try {
   assert.equal(ambiguous?.kind,'help');
   assert.notEqual(ambiguous.jobId,job.jobId);
   await relay({action:'result',id:ambiguous.id,state:'unknown'});
+  assert.equal((await send({action:'result',id:ambiguous.id,state:'retry'})).status,409);
   assert.equal((await relay({action:'claim'})).job,null);
   assert.equal((await call(wa,'org',{action:'alert-preference',organiserAlerts:false})).status,200);
   await call(route,'men',{...report,eventId:'another-distinct-event'});await fieldWhatsAppTick(env);
@@ -136,9 +194,13 @@ try {
     assert.match(reminder.text,/25 minutes \(your estimate\)/);assert.match(reminder.text,/Meeting point: Park/);
     assert.match(reminder.text,/Leave by:/);assert.match(reminder.text,/destination=Park/);
     assert.equal((await relay({action:'validate',id:reminder.id})).valid,true);
+    // An offline relay has a definite local rejection. The Worker's lease expires before the report arrives.
+    Date.now=()=>travel.notifyAt+125000;await fieldWhatsAppTick(env);
+    assert.equal(sql.prepare('SELECT state FROM field_wa_outbox WHERE id=?').get(reminder.jobId).state,'unknown');
+    assert.equal((await relay({action:'claim'})).job,null);
     await relay({action:'result',id:reminder.id,state:'retry',retryAfterSeconds:120});
     assert.equal((await relay({action:'claim'})).job,null);
-    Date.now=()=>travel.notifyAt+130000;
+    Date.now=()=>travel.notifyAt+250000;
     const renewed=(await relay({action:'claim'})).job;
     assert.equal(renewed.jobId,reminder.jobId);assert.notEqual(renewed.id,reminder.id);
     assert.equal((await relay({action:'validate',id:reminder.id})).valid,false);

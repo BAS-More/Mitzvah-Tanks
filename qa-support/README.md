@@ -1,10 +1,10 @@
 # Mitzvah Tank test harnesses
 
-These tests were recovered from the Fieldbook development sessions. The current suite exercises synthetic accounts, roster access and financial workflows. The historical suites preserve the behaviour of earlier releases.
+The release-review branch `field/melbourne-signed-in-operations` adds signed-in field tests to the original practice and account suites. The numbered practice checks and archived release suites keep their original fixtures. [Branch and acceptance evidence, 3 December 2026 Melbourne time](../docs/validation/FIELD-PILOT.md)
 
 ## Run the current checks
 
-From this directory in a checkout, use Bash, Node 24, npm and Python 3. The browser fixtures start and stop loopback servers using Unix process-group signals. The verified environment used Node 24.22.3, Python 3.12 and Playwright 1.62.0.
+From this directory in a checkout, use Bash, Node 24, npm, Python 3.10+ and OpenSSL. The browser fixtures start and stop loopback servers using Unix process-group signals. The verified environment used Node 24.22.3, Python 3.12 and Playwright 1.62.0.
 
 ```bash
 QA_DIR="$PWD"
@@ -19,9 +19,15 @@ PYTHON="$QA_DIR/.venv/bin/python" bash "$QA_DIR/run-current.sh"
 
 An existing compatible browser can be selected with `CHROMIUM_EXECUTABLE`. Set `MT_APP_ROOT` to run against a different built checkout. The project uses `node:sqlite` and a fresh in-memory database for each preview test. All account records, test payment details and media fixtures are synthetic.
 
-## Checkpoint evidence
+## Signed-in field and WhatsApp checks
 
-All 14 current entry points passed against Sites source `e35e226c81f23054bdc39c5a05e6cf82bca66e97` on 3 December 2026 Melbourne time. The checks ran locally. The Sites identity provider and real phone delivery require separate live acceptance.
+The current runner exercises the organiser’s **Fleet → View tank → View shift** path, Driver and Bochur sign-in, replacement offers, custody, stock, private media, visitor intake, spending approvals and offline recovery. The two-profile browser tests use synthetic identities. [Current runner](run-current.sh) · [Field-pilot evidence](../docs/validation/FIELD-PILOT.md)
+
+For the messaging path, the local integration connects the staff and machine Workers, SQLite and the production relay code to a simulated WAHA device over loopback. It checks pickup and help alerts, receipt IDs, quoted acknowledgements, interrupted delivery and opt-out. The separate relay suite exercises Linux setup and provider response handling. These results qualify the local implementation. The protected Sites version 33 release predates this branch. Installation, pairing, independent handset receipt and reboot recovery on the designated host remain pilot acceptance steps. [Integrated test](../docs/validation/field-waha-e2e.py) · [Relay tests](../ops/waha/test_relay.py) · [WhatsApp pilot](../docs/validation/WHATSAPP-PILOT.md)
+
+## Original account and practice checkpoint
+
+The 14 entry points listed below passed against Sites source `e35e226c81f23054bdc39c5a05e6cf82bca66e97` on 3 December 2026 Melbourne time. The checks ran locally. The Sites identity provider and real phone delivery require separate live acceptance.
 
 | Files | Verified coverage |
 | --- | --- |

@@ -1,6 +1,20 @@
 # Melbourne signed-in field pilot
 
-[PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) carries the signed-in field work on `field/melbourne-signed-in-operations`. Its starting point is the GitHub handover at `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The last documented hosted deployment is Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
+The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1). The tree at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d) matches `df7931b`. The follow-up on `field/melbourne-signed-in-operations` is [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). Its tested source, recorded results, review kit and handover are at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The latest documentation update reconciles these references. The last verified hosted deployment remains private Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
+
+## Completion count
+
+Seven of the 25 requested items meet their functional criteria with signed-in sample accounts and local regression evidence. Eighteen have outstanding acceptance criteria. The production sign-off count is zero. The existing private deployment runs version 33.
+
+| Outcome on this branch | Count | Checklist IDs |
+| --- | ---: | --- |
+| Requested behaviour demonstrated locally | 7 | 03, 13, 25, 27, 37, 44, 49 |
+| Requires a real device, identity, provider, scheduler or rollout qualification | 14 | 15, 16, 20, 21, 26, 30, 31, 38, 41, 46, 51, 52, 53, 54 |
+| Requires a product or policy decision | 4 | 06, 19, 23, 50 |
+
+The 3 December 2026 post-fix run passed the full current regression runner and the 19-step guided browser smoke. Four role homes, invitation redemption, six review and install assets, three-person custody, delegated access, two independent mobile browser profiles and a synthetic backup restore passed. The relay host suite passed 17 tests using synthetic services. The main Worker and both auxiliary entry points built and passed syntax checks. All twelve migrations applied on SQLite with passing integrity and foreign-key checks. No real messages were sent.
+
+The [WhatsApp integration test](field-waha-e2e.py) runs the real Python relay, staff Worker and machine Worker together on loopback with a simulated WAHA device service. It exercises pickup reminders, quoted replies, delivery receipts, lost responses and opt-out. The Admin saw the link expire and reconnect. A pending SOS went out exactly once after reconnection, and the acknowledgement reached the crew member. A live WhatsApp exchange still requires pairing the designated handset.
 
 ## Reproduce one Melbourne shift
 

@@ -1,5 +1,32 @@
 # Application checkpoint validation
 
+## Current signed-in field evidence · 3 December 2026 AEDT
+
+The tested implementation, review kit, handover and recorded results are preserved at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125) in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2). The implementation first merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). The post-fix aggregate runner and guided smoke passed. All twelve ordered migrations applied on fresh SQLite with passing integrity and foreign-key checks. Seven of the 25 unfinished items meet local functional criteria, fourteen require device, provider or deployment checks, and four require an owner decision. [Reviewed smoke output](field-smoke-results.txt) · [Field acceptance table](FIELD-PILOT.md)
+
+| Check | Observed result and environment |
+| --- | --- |
+| Staff and practice | The local regression and browser smoke covered Fleet → View tank → View shift in three independent signed-in accounts, cover and stock, membership/positions, invitations, four role homes, 19 practice lessons and six review/install assets. The guided smoke reported zero uncaught page errors. [Roster walkthrough](../../qa-support/accounts/field_fleet_ui.py) · [Guided smoke](smoke.py) |
+| Operational records | SQLite, local private-object fixtures and Chromium exercised custody/returns and export, media, receipts, protected offline cards, delegated follow-up access and loss of access when a contact owner leaves the crew. Two independent mobile browser profiles completed a visitor-to-owner request. The local recovery drill verified originals and rejected damaged backups. [Custody results](CUSTODY.md) · [Visitor test](outreach.py) · [Recovery drill](community-backup.py) |
+| WhatsApp relay | Seventeen host checks passed. The integration runner used the built staff and machine Workers, SQLite, separate production relay processes, a durable journal and loopback TLS. It verified number proof, pickup timing, refusal/backoff, recovery after a lost response, quoted ACK, receipts, crew SOS, opt-out and a pending alert delivered once after reconnect. Admin saw the heartbeat become stale, unpaired and current again. The WAHA HTTP service was a fixture. Real engine executions, handset pairings and external sends were zero. [Integration runner](field-waha-e2e.py) · [Host checks](../../ops/waha/test_relay.py) · [Field acceptance](WHATSAPP-PILOT.md) |
+| Earlier signed-in review | The local ZIP and video record the first signed-in implementation using synthetic identities. Local fixture commit `30f02ce` and published `df7931b` have identical Git tree `8d51e02585f5f01e78238d8a21414c484c27cb3b`. The bundled Worker SHA-256 is `84ab5ce482d4d3874be9d40d2020fb51b973bb95790c7aaedf0c57c90b940ab1`. The current PR includes later qualification and the twelfth migration for the relay heartbeat. [Review the recording and package](../artifacts/signed-in-shift/README.md) |
+
+Use Node 24, npm, Python 3.10+, OpenSSL, Playwright and Chromium. Install QA dependencies using the [fixture setup instructions](../../qa-support/README.md). From the repository root run the following. Use the optional `--chromium` flag on the guided runner for a custom browser path and set `CHROMIUM_EXECUTABLE` for the other browser fixtures.
+
+```sh
+npm ci
+npm ci --prefix qa-support
+npm run build
+node scripts/build-visitor.mjs
+node scripts/build-wa-relay.mjs
+bash qa-support/run-current.sh
+python3 docs/validation/smoke.py .
+```
+
+The aggregate runner includes the [standalone WAHA integration](field-waha-e2e.py) and [community restore drill](community-backup.py). To isolate either result, run `python3 docs/validation/field-waha-e2e.py` or `python3 docs/validation/community-backup.py`. The remaining field checks concern real private hosting, identities, paired phones, an authorised OneDrive tenant, scheduling and recovery. The [current handover](../handover/HANDOVER.md) names the owner and inputs for each.
+
+## Historical version-33 validation
+
 On 3 December 2026 in Melbourne, a local checkout of Sites source commit `e35e226c81f23054bdc39c5a05e6cf82bca66e97` (2 December 2026 at 23:35 AEDT) passed the following checks. A detached clone supplied the application code. The source worktree on branch `main` was clean before and after the checks. The fresh build produced the same tracked files as the source commit.
 
 | Check | Result | Evidence |
