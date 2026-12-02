@@ -1,0 +1,20 @@
+import {readFile, writeFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {dirname,join} from 'node:path';
+import {createHash} from 'node:crypto';
+const [appPath,stepsPath,outPath]=process.argv.slice(2);
+if(!appPath||!stepsPath||!outPath)throw Error('Usage: node tour/build.mjs FIELD_HTML STEPS_JSON OUTPUT_HTML');
+const dir=dirname(fileURLToPath(import.meta.url));
+const [app,stepsText,shell,frameCode]=await Promise.all([appPath,stepsPath,join(dir,'tour.template.html'),join(dir,'practice-frame.js')].map(x=>readFile(x,'utf8')));
+const logo=(await readFile(new URL('../../app/assets/mitzva-tanks-office.webp',import.meta.url))).toString('base64');
+const steps=JSON.parse(stepsText);
+if(!Array.isArray(steps)||!steps.length||steps.some(s=>['title','role','page','do','see','status'].some(k=>typeof s[k]!=='string'||!s[k].trim())))throw Error('Invalid tour step');
+const marker='\nboot();</script>';
+if(!app.includes(marker))throw Error('Could not locate the Fieldbook bootstrap. Check the app build before making the tour.');
+const policy="<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">";
+// The teaching copy runs the original UI with isolated in-memory records.
+const embedded=app.replace('<head>','<head>'+policy).replace(marker,()=>`\n${frameCode}\n</script>`);
+const json=v=>JSON.stringify(v).replace(/</g,'\\u003c');
+const out=shell.replace('@@BRAND@@',()=>logo).replace('@@STEPS@@',()=>json(steps)).replace('@@FIELD@@',()=>Buffer.from(embedded,'utf8').toString('base64')).replace('@@DIGEST@@',createHash('sha256').update(app).digest('hex'));
+await writeFile(outPath,out);
+console.log(`Built ${outPath} with ${steps.length} tour steps.`);

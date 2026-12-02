@@ -1,0 +1,5 @@
+/node_modules/
+/dist/
+/public/checklist.html
+/public/fieldbook.html
+/public/tour.html

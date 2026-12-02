@@ -1,0 +1,5 @@
+const CACHE='fieldbook-sample-shell-v1';
+self.addEventListener('install',event=>{event.waitUntil(self.skipWaiting())});
+self.addEventListener('activate',event=>{event.waitUntil(self.clients.claim())});
+self.addEventListener('message',event=>{if(event.data!=='cache-demo-shell')return;event.waitUntil((async()=>{const response=await fetch('/',{cache:'reload'});if(response.ok&&response.headers.get('X-Fieldbook-Shell')==='demo'){const cache=await caches.open(CACHE);await cache.put('/',response)}})())});
+self.addEventListener('fetch',event=>{const u=new URL(event.request.url);if(event.request.method!=='GET'||u.origin!==self.location.origin||u.pathname!=='/'||event.request.mode!=='navigate')return;event.respondWith((async()=>{try{const res=await fetch(event.request);if(res.ok&&res.headers.get('X-Fieldbook-Shell')==='demo'){const cache=await caches.open(CACHE);await cache.put('/',res.clone())}return res}catch{const cache=await caches.open(CACHE);return await cache.match('/')||new Response('Open the demo once while online to save it for offline use.',{status:503})}})())});
