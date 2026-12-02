@@ -100,6 +100,13 @@ dialog { scroll-padding-block: 5rem; overscroll-behavior: contain; }
 .op-assignment-fields { border:0; margin:0; padding:0; min-width:0; grid-column:1 / -1; }
 .op-assignment-fields label + label { margin-top:10px; }
 .op-draft-actions a { display:inline-flex; min-height:44px; align-items:center; font-weight:700; }
+.op-claim-details { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:.75rem 1rem; margin:0 0 1rem; }
+.op-claim-details dt { color:var(--muted); font-size:.875rem; }
+.op-claim-details dd { margin:0; font-weight:600; white-space:pre-wrap; overflow-wrap:anywhere; }
+.op-claim-notes { border-top:1px solid var(--line); margin-top:1rem; padding-top:.75rem; }
+.op-claim-notes ul { list-style:none; margin:0 0 1rem; padding:0; }
+.op-claim-notes li { border-bottom:1px solid var(--line); padding:.5rem 0; }
+.op-claim-notes li p { margin:.25rem 0 0; }
 .visitor-form .check { padding: 8px 0; font-weight: 500; }
 @media (max-width: 850px) {
   .dashboard-panels .routeRow { grid-template-columns: 34px minmax(0,1fr); }

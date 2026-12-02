@@ -160,12 +160,19 @@ function opExpenseStatus(s){
   if(key==='approved')return 'Approved';
   return 'Awaiting approval';
 }
+const opReimbursementMethods=[['bank','Bank transfer'],['cash','Cash'],['other','Other arrangement']];
+function opMethodName(method){return opReimbursementMethods.find(([key])=>key===method)?.[1]||'';}
+function opCanSetReimbursement(x){
+  const status=opExpenseStatus(x.status);
+  return x.who===personId&&status!=='Paid'&&status!=='Declined'&&(status!=='Approved'||!x.reimbursement);
+}
 function opExpenseActions(x){
   const status=opExpenseStatus(x.status), own=x.who===personId, finance=opFinance();
-  let html=x.receipt?opButton('View receipt','opSeeReceipt',x.id):'';
+  let html=opButton(finance?'Review claim':'View claim','opReviewClaim',x.id);
+  if(opCanSetReimbursement(x))html+=opButton(x.reimbursement?'Edit reimbursement details':'Add reimbursement details','opReimbursementForm',x.id);
+  if(x.receipt)html+=opButton('View receipt','opSeeReceipt',x.id);
   if((own||finance)&&['Awaiting approval','Pre-approved'].includes(status))html+=opButton('Add receipt','opReceiptForm',x.id);
   if(finance&&status==='Awaiting approval')html+=opButton('Pre-approve','opPreapprove',x.id,true)+opButton('Decline','opDecline',x.id);
-  if(finance&&status==='Receipt submitted')html+=opButton('Approve expense','opApprove',x.id,true)+opButton('Decline','opDecline',x.id);
   if(finance&&status==='Approved')html+=opButton('Mark paid','opPay',x.id,true);
   return html;
 }
@@ -186,6 +193,63 @@ function opCreateExpense(form){
   S.expenses.push({id:uid(),who:personId,category:d.get('category'),tank:d.get('tank'),amount,note,status:'Awaiting approval',date:new Date().toISOString()});
   opFinish('Expense requested · '+opMoney(amount));
 }
+function opReimbursementForm(id){
+  const x=S.expenses.find(x=>x.id===id);if(!x||!opCanSetReimbursement(x))return;
+  const saved=x.reimbursement;
+  const fields=opField('Preferred reimbursement method',opSelect('method',[['','Choose method'],...opReimbursementMethods],saved?.method,'required onchange="opReimbursementFields(this.form)"'))+
+    '<fieldset class="op-assignment-fields" data-demo-bank '+(saved?.method==='bank'?'':'hidden disabled')+'><legend>Practice bank details</legend>'+
+    '<p class="muted">Use BSB 000-000 and account 00000000. Enter sample details only.</p>'+
+    opField('BSB','<input name="bsb" inputmode="numeric" required maxlength="7" value="'+(saved?.method==='bank'?'000-000':'')+'">')+
+    opField('Account number','<input name="account" inputmode="numeric" required maxlength="8" value="'+(saved?.method==='bank'?'00000000':'')+'">')+'</fieldset>'+
+    opField('Reimbursement instructions','<textarea name="instructions" rows="3" maxlength="600" '+(saved?.method==='other'?'required ':'')+'placeholder="For example, please arrange cash collection.">'+e(saved?.instructions||'')+'</textarea>');
+  dialog('Reimbursement details',opForm('opSaveReimbursement',fields,'Save reimbursement details',id));
+}
+function opReimbursementFields(form){
+  const bank=form.querySelector('[data-demo-bank]');
+  bank.hidden=bank.disabled=form.elements.method.value!=='bank';
+  form.elements.instructions.required=form.elements.method.value==='other';
+}
+function opSaveReimbursement(form){
+  const x=S.expenses.find(x=>x.id===form.dataset.opId), data=new FormData(form);
+  if(!x||!opCanSetReimbursement(x))return;
+  const method=data.get('method'), instructions=String(data.get('instructions')||'').trim();
+  if(!opMethodName(method))return toast('Choose a reimbursement method.');
+  if(method==='other'&&!instructions)return toast('Add instructions for the other arrangement.');
+  if(method==='bank'&&(String(data.get('bsb')||'').replace(/[-\s]/g,'')!=='000000'||data.get('account')!=='00000000')){
+    return toast('Use the sample BSB and account number shown above.');
+  }
+  x.reimbursement={method,instructions};
+  opFinish('Reimbursement details saved');
+}
+function opReviewClaim(id){
+  const x=S.expenses.find(x=>x.id===id), finance=opFinance();
+  if(!x||(!finance&&x.who!==personId))return;
+  const status=opExpenseStatus(x.status), receipt=x.receipt, details=x.reimbursement, payment=x.payment;
+  const rows=[['Claimant',personName(x.who)],['Expense',x.category||'Expense'],['Tank',x.tank?tankName(x.tank):'Fleet'],['Claim amount',opMoney(x.amount)],['Status',status]];
+  if(x.approvedLimit!=null)rows.push(['Pre-approved amount',opMoney(x.approvedLimit)]);
+  if(x.approvedAmount!=null)rows.push(['Approved reimbursement',opMoney(x.approvedAmount)]);
+  if(receipt)rows.push(['Receipt',[receipt.merchant,receipt.reference,opMoney(receipt.amount??x.amount)].filter(Boolean).join(' · ')]);
+  rows.push(['Preferred reimbursement',opMethodName(details?.method)||'No preference recorded']);
+  if(details?.method==='bank')rows.push(['Practice bank account',personName(x.who)+' · BSB 000-000 · account ending 0000']);
+  if(details?.instructions)rows.push(['Reimbursement instructions',details.instructions]);
+  if(payment)rows.push(['Recorded reimbursement',[opMoney(payment.amount),opMethodName(payment.method),opDate(payment.at),payment.reference].filter(Boolean).join(' · ')]);
+  const summary='<dl class="op-claim-details">'+rows.map(([label,value])=>'<div><dt>'+e(label)+'</dt><dd>'+e(value)+'</dd></div>').join('')+'</dl>';
+  const notes=(x.claimNotes||[]).map(note=>'<li><strong>'+e(personName(note.by))+'</strong> <small class="muted">'+e(opDate(note.at))+'</small><p class="op-work-notes">'+e(note.text)+'</p></li>').join('');
+  const actions=(opCanSetReimbursement(x)?opButton('Reimbursement details','opReimbursementForm',id):'')+
+    (finance&&status==='Receipt submitted'?opButton('Approve expense','opApprove',id,true)+opButton('Decline','opDecline',id):'')+
+    (finance&&status==='Approved'?opButton('Mark paid','opPay',id,true):'');
+  const noteForm='<form class="stack" data-op-id="'+e(id)+'" onsubmit="event.preventDefault();opSaveClaimNote(this)">'+
+    opField('Add a note','<textarea name="note" rows="2" maxlength="1000" required></textarea>')+
+    '<div class="actions"><button type="submit" class="secondary">Save note</button></div></form>';
+  dialog('Reimbursement claim',summary+(x.note?'<p class="op-work-notes">'+e(x.note)+'</p>':'')+
+    '<div class="actions">'+actions+'</div><section class="op-claim-notes"><h3>Claim notes</h3>'+(notes?'<ul>'+notes+'</ul>':'')+noteForm+'</section>');
+}
+function opSaveClaimNote(form){
+  const x=S.expenses.find(x=>x.id===form.dataset.opId), text=String(new FormData(form).get('note')||'').trim();
+  if(!x||(!opFinance()&&x.who!==personId)||!text)return;
+  (x.claimNotes??=[]).push({text,by:personId,at:new Date().toISOString()});
+  persist();opReviewClaim(x.id);toast('Claim note saved.');
+}
 function opReceiptForm(id){
   const x=S.expenses.find(x=>x.id===id);if(!x||(!opFinance()&&x.who!==personId)||!['Pre-approved','Awaiting approval'].includes(opExpenseStatus(x.status)))return;
   const fields=opField('Merchant','<input name="merchant" value="Demo Service Station" required maxlength="80">')+opField('Receipt total (AUD)','<input name="amount" type="number" min="0.01" step="0.01" max="1000000" value="'+e(String(x.amount))+'" required>')+opField('Receipt reference','<input name="reference" required value="DEMO-001" maxlength="60">')+'<p class="muted">This prototype attaches a sample receipt using the details above.</p>';
@@ -205,12 +269,26 @@ function opSeeReceipt(id){
 function opAdvanceExpense(id,allowed,newStatus){
   const x=S.expenses.find(x=>x.id===id);if(!opFinance()||!x||!allowed.includes(opExpenseStatus(x.status)))return;
   if(newStatus==='Pre-approved')x.approvedLimit=x.amount;
+  if(newStatus==='Approved')x.approvedAmount=x.amount;
+  closeDialog();
   x.status=newStatus;x.reviewedBy=personId;x.reviewedAt=new Date().toISOString();persist(newStatus+' · '+x.category+' '+opMoney(x.amount));
 }
 function opPreapprove(id){opAdvanceExpense(id,['Awaiting approval'],'Pre-approved');}
 function opDecline(id){opAdvanceExpense(id,['Awaiting approval','Receipt submitted'],'Declined');}
 function opApprove(id){opAdvanceExpense(id,['Receipt submitted'],'Approved');}
-function opPay(id){opAdvanceExpense(id,['Approved'],'Paid');}
+function opPay(id){
+  const x=S.expenses.find(x=>x.id===id);
+  if(!x||!opFinance()||opExpenseStatus(x.status)!=='Approved')return;
+  const fields=opField('Method used',opSelect('method',[['','Choose method'],...opReimbursementMethods],x.reimbursement?.method,'required'))+
+    opField('Payment reference (optional)','<input name="reference" maxlength="100">');
+  dialog('Record reimbursement','<p>'+e(personName(x.who))+' · '+opMoney(x.approvedAmount??x.amount)+'</p><p class="muted">Record this after repayment.</p>'+opForm('opRecordReimbursement',fields,'Record as paid',id));
+}
+function opRecordReimbursement(form){
+  const x=S.expenses.find(x=>x.id===form.dataset.opId), data=new FormData(form);
+  if(!x||!opFinance()||opExpenseStatus(x.status)!=='Approved'||!opMethodName(data.get('method')))return;
+  x.payment={amount:x.approvedAmount??x.amount,method:data.get('method'),reference:String(data.get('reference')||'').trim(),by:personId,at:new Date().toISOString()};
+  x.status='Paid';opFinish('Reimbursement recorded · '+opMoney(x.payment.amount));
+}
 
 function opRecipients(){
   if(opManager())return S.people.filter(p=>p.id!==personId);
