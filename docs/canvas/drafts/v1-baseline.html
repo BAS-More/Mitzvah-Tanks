@@ -1,0 +1,371 @@
+<!DOCTYPE html><html lang="en"><head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mitzvah Tank Melbourne - Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://code.iconify.design/iconify-icon/1.0.7/iconify-icon.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&amp;display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --dark: #122541;
+            --ink: #142741;
+            --blue: #214fbb;
+            --sky: #a8caff;
+            --paper: #f3f6fb;
+            --line: #dce5f1;
+            --muted: #52637a;
+            --white: #fff;
+            --soft: #e9f1ff;
+        }
+
+        body {
+            margin: 0;
+            color: var(--ink);
+            background: var(--paper);
+            font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* Custom scrollbar for the mock app container */
+        .app-container::-webkit-scrollbar {
+            width: 8px;
+        }
+        .app-container::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .app-container::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 4px;
+        }
+
+        .metric-card {
+            border: 1px solid var(--line);
+            transition: all 0.2s ease;
+        }
+        .metric-card:hover {
+            border-color: var(--blue);
+            background: #f0f6ff;
+        }
+
+        .sidebar-item-active {
+            background: #203f70;
+            color: white;
+            box-shadow: inset 3px 0 var(--sky);
+        }
+
+        .banner-gradient {
+            background: linear-gradient(120deg, #183565, #2158a8);
+        }
+
+        .pill-warn {
+            background: #fff0cb;
+            color: #7b4b00;
+        }
+
+        /* Prevent icon stroke mismatch */
+        iconify-icon {
+            display: inline-block;
+            vertical-align: middle;
+        }
+    </style>
+</head>
+<body>
+    <!-- Main Full-Width Container to match the Workspace at right in screenshot -->
+    <div class="min-h-screen bg-slate-200 flex items-center justify-center p-0 lg:p-8" data-sd-id="1">
+        
+        <!-- App Shell Mockup - replicating the right-hand panel from the screenshot -->
+        <div class="w-full max-w-[1440px] h-full lg:h-[90vh] bg-white rounded-xl shadow-2xl flex overflow-hidden border border-slate-300" data-sd-id="2">
+            
+            <!-- Navy Navigation Rail -->
+            <aside class="hidden md:flex flex-col w-[244px] bg-[#122541] text-[#edf4ff] p-6 shrink-0 h-full" data-sd-id="3">
+                <!-- Brand -->
+                <div class="flex items-center gap-3 px-2 mb-8" data-sd-id="4">
+                    <div class="w-10 h-10 bg-[#a8caff] rounded-xl flex items-center justify-center shrink-0" data-sd-id="5">
+                        <img src="https://vgbujcuwptvheqijyjbe.supabase.co/storage/v1/object/public/hmac-uploads/projects/4376f6c2-d6a5-494a-81fe-009ec2eb6469/brand-assets/app-assets-brandmark.svg/brandmark.svg" alt="Bus Mark" class="w-7 h-7" data-sd-id="6">
+                    </div>
+                    <div data-sd-id="7">
+                        <div class="font-bold text-lg leading-tight tracking-tight" data-sd-id="8">Mitzvah Tank</div>
+                        <div class="text-[#b4c7e6] text-xs font-medium tracking-wide" data-sd-id="9">MELBOURNE</div>
+                    </div>
+                </div>
+
+                <!-- Nav Groups -->
+                <nav class="flex-1 space-y-6 overflow-y-auto" data-sd-id="10">
+                    <div data-sd-id="11">
+                        <div class="px-3 text-[10px] font-bold text-[#a6bbe0] uppercase tracking-widest mb-2" data-sd-id="12">Operations</div>
+                        <div class="space-y-1" data-sd-id="13">
+                            <a id="nav-overview" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg sidebar-item-active font-semibold text-sm" data-sd-id="14">
+                                <iconify-icon icon="lucide:layout-grid" class="text-lg"></iconify-icon>
+                                <span data-sd-id="15">Overview</span>
+                            </a>
+                            <a id="nav-roster" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="16">
+                                <iconify-icon icon="lucide:calendar" class="text-lg"></iconify-icon>
+                                <span data-sd-id="17">Weekly roster</span>
+                            </a>
+                            <a id="nav-handovers" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="18">
+                                <iconify-icon icon="lucide:key" class="text-lg"></iconify-icon>
+                                <span data-sd-id="19">Key handovers</span>
+                            </a>
+                            <a id="nav-drivers" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="20">
+                                <iconify-icon icon="lucide:user" class="text-lg"></iconify-icon>
+                                <span data-sd-id="21">Driver profiles</span>
+                            </a>
+                            <a id="nav-stock" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="22">
+                                <iconify-icon icon="lucide:package" class="text-lg"></iconify-icon>
+                                <span data-sd-id="23">Tank stock</span>
+                            </a>
+                        </div>
+                    </div>
+
+                    <div data-sd-id="24">
+                        <div class="px-3 text-[10px] font-bold text-[#a6bbe0] uppercase tracking-widest mb-2" data-sd-id="25">Outreach</div>
+                        <div class="space-y-1" data-sd-id="26">
+                            <a id="nav-mivtzoim" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="27">
+                                <iconify-icon icon="lucide:map-pin" class="text-lg"></iconify-icon>
+                                <span data-sd-id="28">Mivtzoim</span>
+                            </a>
+                            <a id="nav-connect" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="29">
+                                <iconify-icon icon="lucide:link" class="text-lg"></iconify-icon>
+                                <span data-sd-id="30">Let's connect</span>
+                            </a>
+                        </div>
+                    </div>
+
+                    <div data-sd-id="31">
+                        <div class="px-3 text-[10px] font-bold text-[#a6bbe0] uppercase tracking-widest mb-2" data-sd-id="32">Team</div>
+                        <div class="space-y-1" data-sd-id="33">
+                            <a id="nav-tasks" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="34">
+                                <iconify-icon icon="lucide:check-square" class="text-lg"></iconify-icon>
+                                <span data-sd-id="35">Tasks &amp; issues</span>
+                            </a>
+                            <a id="nav-expenses" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="36">
+                                <iconify-icon icon="lucide:receipt" class="text-lg"></iconify-icon>
+                                <span data-sd-id="37">Expenses</span>
+                            </a>
+                            <a id="nav-messages" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="38">
+                                <iconify-icon icon="lucide:message-square" class="text-lg"></iconify-icon>
+                                <span data-sd-id="39">Crew messages</span>
+                            </a>
+                        </div>
+                    </div>
+
+                    <div data-sd-id="40">
+                        <div class="px-3 text-[10px] font-bold text-[#a6bbe0] uppercase tracking-widest mb-2" data-sd-id="41">Reference</div>
+                        <div class="space-y-1" data-sd-id="42">
+                            <a id="nav-build" href="#" class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#dce8fa] hover:bg-[#1c345a] transition-colors font-medium text-sm" data-sd-id="43">
+                                <iconify-icon icon="lucide:book-open" class="text-lg"></iconify-icon>
+                                <span data-sd-id="44">Build notes</span>
+                            </a>
+                        </div>
+                    </div>
+                </nav>
+
+                <div class="mt-auto pt-6 border-t border-[#334c6d] text-[11px] text-[#b4c7e6] px-2" data-sd-id="45">
+                    Melbourne · Victoria<br>
+                    Sample workspace
+                </div>
+            </aside>
+
+            <!-- Main Workspace Content -->
+            <div class="flex-1 flex flex-col min-w-0 bg-[#f3f6fb] overflow-hidden app-container overflow-y-auto" data-sd-id="46">
+                
+                <!-- Workspace Header (Top Bar) -->
+                <header class="sticky top-0 z-20 bg-white border-bottom border-[#dce5f1] h-[68px] flex items-center justify-between px-6 lg:px-10 shrink-0" data-sd-id="47">
+                    <div class="flex flex-col" data-sd-id="48">
+                        <span class="font-bold text-[14px]" data-sd-id="49">Mitzvah Tank Melbourne</span>
+                        <span class="text-[#52637a] text-[12px]" data-sd-id="50">Practice session · changes last until this guide closes</span>
+                    </div>
+                    
+                    <div class="flex items-center gap-3" data-sd-id="51">
+                        <label class="text-[12px] text-[#52637a] hidden sm:block" data-sd-id="52">Preview as</label>
+                        <div class="relative" data-sd-id="53">
+                            <select id="persona-select" class="appearance-none bg-[#f8faff] border border-[#dce5f1] rounded-lg px-3 py-1.5 pr-8 text-[13px] font-semibold text-[#142741] focus:outline-none" data-sd-id="54">
+                                <option data-sd-id="55">Organiser · Levi Cohen</option>
+                            </select>
+                            <iconify-icon icon="lucide:chevron-down" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></iconify-icon>
+                        </div>
+                        <button id="focus-app-btn" class="ml-2 border border-[#b8c8dd] bg-white px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] hover:bg-slate-50" data-sd-id="56">Focus on app</button>
+                    </div>
+                </header>
+
+                <!-- Page Content Area -->
+                <main class="flex-1 p-6 lg:p-10 max-w-[1200px] mx-auto w-full" data-sd-id="57">
+                    
+                    <!-- Breadcrumb/Kicker -->
+                    <div class="mb-1" data-sd-id="58">
+                        <span class="text-[11px] font-bold text-[#214fbb] uppercase tracking-[0.08em]" data-sd-id="59">Organiser Workspace</span>
+                    </div>
+                    
+                    <!-- Page Heading -->
+                    <h1 class="text-[42px] font-bold tracking-[-0.05em] leading-[1.04] mb-8 text-[#142741]" data-sd-id="60">Run dashboard</h1>
+
+                    <!-- Hero Banner -->
+                    <div class="banner-gradient rounded-[20px] p-6 lg:p-10 mb-6 flex flex-col md:flex-row items-center justify-between gap-6 text-white shadow-lg" data-sd-id="61">
+                        <div class="max-w-xl" data-sd-id="62">
+                            <h2 class="text-3xl font-bold tracking-tight mb-2" data-sd-id="63">Fleet overview</h2>
+                            <p class="text-[#dce9fc] text-lg leading-snug" data-sd-id="64">Review tank assignments, handovers and open work.</p>
+                        </div>
+                        <button id="cta-roster-link" class="bg-white text-[#183565] px-6 py-3 rounded-xl font-bold whitespace-nowrap hover:bg-slate-50 shadow-sm transition-all active:scale-95" data-sd-id="65">
+                            Open weekly roster
+                        </button>
+                    </div>
+
+                    <!-- Metrics Grid -->
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8" data-sd-id="66">
+                        <a href="#" class="metric-card bg-white rounded-[14px] p-4 flex flex-col relative group" data-sd-id="67">
+                            <div class="w-8 h-8 bg-[#eaf1ff] text-[#214fbb] rounded-lg flex items-center justify-center mb-1" data-sd-id="68">
+                                <iconify-icon icon="lucide:bus" class="text-lg"></iconify-icon>
+                            </div>
+                            <span class="text-3xl font-bold tracking-tighter text-[#142741]" data-sd-id="69">3</span>
+                            <span class="text-[14px] font-medium text-[#243e68]" data-sd-id="70">Tanks in fleet</span>
+                            <iconify-icon icon="lucide:chevron-right" class="absolute top-4 right-4 text-[#456db1] text-lg group-hover:translate-x-0.5 transition-transform"></iconify-icon>
+                        </a>
+
+                        <a href="#" class="metric-card bg-white rounded-[14px] p-4 flex flex-col relative group" data-sd-id="71">
+                            <div class="w-8 h-8 bg-[#eaf1ff] text-[#214fbb] rounded-lg flex items-center justify-center mb-1" data-sd-id="72">
+                                <iconify-icon icon="lucide:calendar" class="text-lg"></iconify-icon>
+                            </div>
+                            <span class="text-3xl font-bold tracking-tighter text-[#142741]" data-sd-id="73">4</span>
+                            <span class="text-[14px] font-medium text-[#243e68]" data-sd-id="74">Rostered shifts</span>
+                            <iconify-icon icon="lucide:chevron-right" class="absolute top-4 right-4 text-[#456db1] text-lg group-hover:translate-x-0.5 transition-transform"></iconify-icon>
+                        </a>
+
+                        <a href="#" class="metric-card bg-white rounded-[14px] p-4 flex flex-col relative group" data-sd-id="75">
+                            <div class="w-8 h-8 bg-[#fff0d6] text-[#81530d] rounded-lg flex items-center justify-center mb-1" data-sd-id="76">
+                                <iconify-icon icon="lucide:key" class="text-lg"></iconify-icon>
+                            </div>
+                            <span class="text-3xl font-bold tracking-tighter text-[#142741]" data-sd-id="77">1</span>
+                            <span class="text-[14px] font-medium text-[#243e68]" data-sd-id="78">Open handovers</span>
+                            <iconify-icon icon="lucide:chevron-right" class="absolute top-4 right-4 text-[#456db1] text-lg group-hover:translate-x-0.5 transition-transform"></iconify-icon>
+                        </a>
+
+                        <a href="#" class="metric-card bg-white rounded-[14px] p-4 flex flex-col relative group" data-sd-id="79">
+                            <div class="w-8 h-8 bg-[#eaf1ff] text-[#214fbb] rounded-lg flex items-center justify-center mb-1" data-sd-id="80">
+                                <iconify-icon icon="lucide:link" class="text-lg"></iconify-icon>
+                            </div>
+                            <span class="text-3xl font-bold tracking-tighter text-[#142741]" data-sd-id="81">0</span>
+                            <span class="text-[14px] font-medium text-[#243e68]" data-sd-id="82">Follow-up requests</span>
+                            <iconify-icon icon="lucide:chevron-right" class="absolute top-4 right-4 text-[#456db1] text-lg group-hover:translate-x-0.5 transition-transform"></iconify-icon>
+                        </a>
+                    </div>
+
+                    <!-- Lower Panels Grid -->
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6" data-sd-id="83">
+                        
+                        <!-- Tank Assignments Panel -->
+                        <section class="bg-white border border-[#dce5f1] rounded-[18px] p-6 shadow-sm" data-sd-id="84">
+                            <h2 class="text-[20px] font-bold text-[#142741] mb-6 tracking-tight" data-sd-id="85">Tank assignments</h2>
+                            
+                            <div class="space-y-0" data-sd-id="86">
+                                <!-- Tank Row 1 -->
+                                <div class="flex items-start gap-4 py-4 border-t border-[#dce5f1]" data-sd-id="87">
+                                    <div class="w-9 h-9 bg-[#eaf1ff] text-[#214fbb] rounded-xl flex items-center justify-center shrink-0" data-sd-id="88">
+                                        <iconify-icon icon="lucide:bus" class="text-xl"></iconify-icon>
+                                    </div>
+                                    <div class="flex-1 min-w-0" data-sd-id="89">
+                                        <div class="font-bold text-[15px] text-[#142741]" data-sd-id="90">Tank 01 · Caulfield</div>
+                                        <div class="text-[13px] text-[#52637a] leading-tight mt-0.5" data-sd-id="91">
+                                            Caulfield Park, Caulfield North VIC · Daniel Stein
+                                        </div>
+                                    </div>
+                                    <button class="bg-white border border-[#b8c8dd] px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] whitespace-nowrap" data-sd-id="92">View shift</button>
+                                </div>
+
+                                <!-- Tank Row 2 -->
+                                <div class="flex items-start gap-4 py-4 border-t border-[#dce5f1]" data-sd-id="93">
+                                    <div class="w-9 h-9 bg-[#eaf1ff] text-[#214fbb] rounded-xl flex items-center justify-center shrink-0" data-sd-id="94">
+                                        <iconify-icon icon="lucide:bus" class="text-xl"></iconify-icon>
+                                    </div>
+                                    <div class="flex-1 min-w-0" data-sd-id="95">
+                                        <div class="font-bold text-[15px] text-[#142741]" data-sd-id="96">Tank 02 · CBD</div>
+                                        <div class="text-[13px] text-[#52637a] leading-tight mt-0.5" data-sd-id="97">
+                                            Melbourne CBD, Victoria · Noah Adler
+                                        </div>
+                                    </div>
+                                    <button class="bg-white border border-[#b8c8dd] px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] whitespace-nowrap" data-sd-id="98">View shift</button>
+                                </div>
+
+                                <!-- Tank Row 3 -->
+                                <div class="flex items-start gap-4 py-4 border-t border-[#dce5f1]" data-sd-id="99">
+                                    <div class="w-9 h-9 bg-[#eaf1ff] text-[#214fbb] rounded-xl flex items-center justify-center shrink-0" data-sd-id="100">
+                                        <iconify-icon icon="lucide:bus" class="text-xl"></iconify-icon>
+                                    </div>
+                                    <div class="flex-1 min-w-0" data-sd-id="101">
+                                        <div class="font-bold text-[15px] text-[#142741]" data-sd-id="102">Tank 03 · Bayside</div>
+                                        <div class="text-[13px] text-[#52637a] leading-tight mt-0.5" data-sd-id="103">
+                                            Brighton, Victoria · Driver open
+                                        </div>
+                                    </div>
+                                    <button class="bg-white border border-[#b8c8dd] px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] whitespace-nowrap" data-sd-id="104">View tank</button>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- Needs Attention Panel -->
+                        <section class="bg-white border border-[#dce5f1] rounded-[18px] p-6 shadow-sm" data-sd-id="105">
+                            <h2 class="text-[20px] font-bold text-[#142741] mb-6 tracking-tight" data-sd-id="106">Needs attention</h2>
+                            
+                            <div class="space-y-0" data-sd-id="107">
+                                <!-- Alert Row 1 -->
+                                <div class="flex items-start gap-4 py-4 border-t border-[#dce5f1]" data-sd-id="108">
+                                    <div class="w-9 h-9 bg-[#fff0d6] text-[#81530d] rounded-xl flex items-center justify-center shrink-0" data-sd-id="109">
+                                        <iconify-icon icon="lucide:package" class="text-xl"></iconify-icon>
+                                    </div>
+                                    <div class="flex-1 min-w-0" data-sd-id="110">
+                                        <div class="font-bold text-[15px] text-[#142741]" data-sd-id="111">Doughnuts running low</div>
+                                        <div class="text-[13px] text-[#52637a] leading-tight mt-0.5" data-sd-id="112">
+                                            Tank 01 · Caulfield · 7 pieces remaining
+                                        </div>
+                                    </div>
+                                    <button class="bg-white border border-[#b8c8dd] px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] whitespace-nowrap" data-sd-id="113">Stock</button>
+                                </div>
+
+                                <!-- Alert Row 2 -->
+                                <div class="flex items-start gap-4 py-4 border-t border-[#dce5f1]" data-sd-id="114">
+                                    <div class="w-9 h-9 bg-[#fff0d6] text-[#81530d] rounded-xl flex items-center justify-center shrink-0" data-sd-id="115">
+                                        <iconify-icon icon="lucide:package" class="text-xl"></iconify-icon>
+                                    </div>
+                                    <div class="flex-1 min-w-0" data-sd-id="116">
+                                        <div class="font-bold text-[15px] text-[#142741]" data-sd-id="117">Portable speaker running low</div>
+                                        <div class="text-[13px] text-[#52637a] leading-tight mt-0.5" data-sd-id="118">
+                                            Tank 03 · Bayside · 1 units remaining
+                                        </div>
+                                    </div>
+                                    <button class="bg-white border border-[#b8c8dd] px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] whitespace-nowrap" data-sd-id="119">Stock</button>
+                                </div>
+                                
+                                <!-- Empty state for handovers if not in screenshot but logic exists -->
+                                <!-- Handover Row Mocked based on screenshot 1 open handover metric -->
+                                <div class="flex items-start gap-4 py-4 border-t border-[#dce5f1]" data-sd-id="120">
+                                    <div class="w-9 h-9 bg-[#fff0d6] text-[#81530d] rounded-xl flex items-center justify-center shrink-0" data-sd-id="121">
+                                        <iconify-icon icon="lucide:key" class="text-xl"></iconify-icon>
+                                    </div>
+                                    <div class="flex-1 min-w-0" data-sd-id="122">
+                                        <div class="font-bold text-[15px] text-[#142741]" data-sd-id="123">Keys to Eli Rosen</div>
+                                        <div class="text-[13px] text-[#52637a] leading-tight mt-0.5" data-sd-id="124">
+                                            Tank 01 · Caulfield Park · Pending
+                                        </div>
+                                    </div>
+                                    <button class="bg-white border border-[#b8c8dd] px-4 py-1.5 rounded-lg text-[13px] font-bold text-[#142741] whitespace-nowrap" data-sd-id="125">Review</button>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+
+                    <!-- Footer Area -->
+                    <footer class="mt-12 flex items-center justify-between text-[13px] text-[#52637a] border-t border-[#dce5f1] pt-6" data-sd-id="126">
+                        <span data-sd-id="127">Prototype · fictional sample data only</span>
+                        <div class="flex gap-6" data-sd-id="128">
+                            <a href="#" class="text-[#214fbb] font-bold hover:underline" data-sd-id="129">Download offline demo</a>
+                            <button class="text-[#214fbb] font-bold underline" data-sd-id="130">Reset sample data</button>
+                        </div>
+                    </footer>
+                </main>
+            </div>
+        </div>
+
+    </div>
+
+</body></html>

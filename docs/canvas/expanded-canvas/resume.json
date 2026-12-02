@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "targets": {
+    "/": {
+      "targetKind": "existing-ui",
+      "projectId": "4376f6c2-d6a5-494a-81fe-009ec2eb6469",
+      "baselineDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9",
+      "activeDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9",
+      "contextFiles": [
+        ".superdesign/dashboard-brief.md",
+        ".superdesign/init/pages.md",
+        "app/seed.js"
+      ],
+      "fingerprints": {
+        ".superdesign/dashboard-brief.md": "38f507e7816dbb758033ffd88d986e613b7e0ad7898156f0a407ce988b55cfd3",
+        ".superdesign/init/pages.md": "88e37c48d8456bdd96017ed3dadd76302ed64069c21bcebb3b6a00404196aa9b",
+        "app/seed.js": "cbfac853428d2a9ebe2ab69555bfd6cac83b56ff33008a10290bda09d2b60ec1"
+      },
+      "referenceIds": [
+        "app-assets-brandmark.svg"
+      ],
+      "brandAssets": {
+        "logo": {
+          "assetKey": "app-assets-brandmark.svg",
+          "url": "https://vgbujcuwptvheqijyjbe.supabase.co/storage/v1/object/public/hmac-uploads/projects/4376f6c2-d6a5-494a-81fe-009ec2eb6469/brand-assets/app-assets-brandmark.svg/brandmark.svg",
+          "sourcePath": "app/assets/brandmark.svg"
+        }
+      },
+      "drafts": {
+        "dc151046-1ee2-4820-b6d8-1a74e1d158c9": {
+          "title": "Organiser Overview",
+          "visualDirection": "Assignments and alerts side by side",
+          "currentVersion": 3
+        },
+        "b005d9ce-43f9-4a18-b485-a9fe99e9e75e": {
+          "title": "Map & Dispatch",
+          "visualDirection": "Melbourne scheduled stops with a dispatch rail",
+          "currentVersion": 3,
+          "parentDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9"
+        },
+        "488532d2-0ff3-4ebc-9065-1cfaa164a6ca": {
+          "title": "Fleet Board",
+          "visualDirection": "Three tank cards with assignments and statuses",
+          "currentVersion": 3,
+          "parentDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9"
+        },
+        "dd2850e8-a785-4f75-9bd1-1a6b128636f9": {
+          "title": "Shift Timeline",
+          "visualDirection": "Horizontal time-scale lanes and handover",
+          "currentVersion": 3,
+          "parentDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9"
+        },
+        "680f7415-631f-4cc7-9ad8-6bcaf576307d": {
+          "title": "Evening Operations",
+          "visualDirection": "Navy density with dispatch table and alerts",
+          "currentVersion": 3,
+          "parentDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9"
+        },
+        "1e3bb0dd-ac4d-4064-be69-d76972688547": {
+          "title": "Civic Operations Dashboard",
+          "visualDirection": "Editorial serif headline, slate blue maps and switchable work views",
+          "currentVersion": 1,
+          "parentDraftId": "b005d9ce-43f9-4a18-b485-a9fe99e9e75e"
+        }
+      },
+      "updatedAt": "2026-12-02T06:19:52.220597+00:00"
+    }
+  }
+}

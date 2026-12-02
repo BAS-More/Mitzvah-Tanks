@@ -1,0 +1,6 @@
+# Organiser dashboard and tank drill-down
+The organiser needs to find a tank’s next scheduled location, identify an uncovered shift and open the source records behind a count. The requested prototype uses the city name Mitzvah Tank Melbourne, three fictional tanks and the existing role navigation.
+
+Keep the working four dashboard cards clickable, including a clear empty state for zero follow-up requests. Preserve the click path Tanks in fleet → Tank 01 · Caulfield → View shift. Also provide direct links from the dashboard’s tank list, with a rostered location, shift time and driver in each row. Design an unassigned state for Bayside and a lane for open handovers and stock. Link alerts to the relevant tank or handover. Google Maps Directions opens from a planned location. A status or map must explicitly be based on the roster, without suggesting a GPS reading.
+
+Use one main title and put Tank assignments and Needs attention immediately under the cards. Keep the demo controls and guides available below operating work. Keep existing labels and an accessible, obvious keyboard focus ring. On a phone, stack meaningful sections, give cards adequate tap area, and preserve the difference between a tank and a shift. Keep fictional data and the current live site separate from the design draft.

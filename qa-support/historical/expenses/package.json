@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "name": "fieldbook-historical-expense-qa",
+  "dependencies": {
+    "@napi-rs/canvas": "0.1.100"
+  }
+}

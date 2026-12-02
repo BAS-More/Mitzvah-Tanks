@@ -1,0 +1,69 @@
+{
+  "repository": "https://github.com/rmyndharis/OpenWA",
+  "sha": "89ef2e3add08c36928d85bc4db9c5095858ed1a0",
+  "packageVersion": "0.34.0",
+  "record": "Selected upstream tests, original run. No external WhatsApp session.",
+  "results": {
+    "unit": {
+      "success": true,
+      "wasInterrupted": false,
+      "numPassedTestSuites": 1,
+      "numFailedTestSuites": 0,
+      "numPassedTests": 13,
+      "numFailedTests": 0,
+      "numPendingTests": 0,
+      "numTotalTests": 13,
+      "numRuntimeErrorTestSuites": 0,
+      "suites": [
+        {
+          "file": "src/modules/message/idempotency/run-idempotent-send.spec.ts",
+          "passed": [
+            "runIdempotentSend claims (session, key) with the route and the hash of the arguments, runs the send once and stores its answer",
+            "runIdempotentSend replays a completed key without running the send",
+            "runIdempotentSend refuses a mismatch claim with its code and runs nothing",
+            "runIdempotentSend refuses a in_progress claim with its code and runs nothing",
+            "runIdempotentSend refuses a outcome_unknown claim with its code and runs nothing",
+            "runIdempotentSend frees the key when the send was refused before it reached WhatsApp, and rethrows",
+            "runIdempotentSend keeps the key taken when the send failed without saying whether it went out, and rethrows",
+            "runIdempotentSend leaves a session id no session can have to the send, claiming nothing",
+            "runIdempotentSend still answers the send when recording its outcome fails",
+            "claimIdempotentSend and runClaimedSend hand a claim to the caller that drives the send itself, as the interceptor does",
+            "handOverSend records the hand-over of the claim the send runs under, once however often it is called",
+            "handOverSend refuses the send with an error proving nothing went out, which frees the key",
+            "handOverSend does nothing for a send that holds no claim"
+          ]
+        }
+      ]
+    },
+    "e2e": {
+      "success": true,
+      "wasInterrupted": false,
+      "numPassedTestSuites": 2,
+      "numFailedTestSuites": 0,
+      "numPassedTests": 7,
+      "numFailedTests": 0,
+      "numPendingTests": 41,
+      "numTotalTests": 48,
+      "numRuntimeErrorTestSuites": 0,
+      "suites": [
+        {
+          "file": "test/webhooks.e2e-spec.ts",
+          "passed": [
+            "Webhooks (e2e) dispatch over real HTTP delivers a correctly HMAC-signed POST when a filter matches",
+            "Webhooks (e2e) dispatch over real HTTP does not deliver when the filter does not match",
+            "Webhooks (e2e) dispatch over real HTTP does not deliver to an inactive webhook"
+          ]
+        },
+        {
+          "file": "test/message-send.e2e-spec.ts",
+          "passed": [
+            "Message send endpoints (e2e) send-text returns 201 and hands chatId + text to the engine",
+            "Message send endpoints (e2e) send-location returns 201 and forwards the coordinates",
+            "Message send endpoints (e2e) reply returns 201 and quotes the original message",
+            "Message send endpoints (e2e) a send to a session with no live engine is a 400, not a 500"
+          ]
+        }
+      ]
+    }
+  }
+}

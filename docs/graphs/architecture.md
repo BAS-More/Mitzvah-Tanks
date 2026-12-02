@@ -1,0 +1,37 @@
+# Runtime, storage and integration memory
+
+Source checkpoint `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Each solid edge below represents a path in the checked-in source. The table below distinguishes the current implementation from proposed production services. Runtime checks and deployment evidence belong to the handover for the revision being reviewed.
+
+```mermaid
+flowchart TD
+    Browser["Browser or installed web shortcut"] --> Router["Sites Worker router"]
+    Router --> Accounts["Member, position and crew-invitation APIs"]
+    Router -->|Active Admin| Practice["Practice workspace and sample APIs"]
+    Accounts --> D1["D1: membership tables and versioned demo workspace"]
+    Practice --> D1
+    Practice --> Object["R2: walkaround video and receipt images"]
+    Router -->|Active member| Profile["Reimbursement profile handler"]
+    Profile -->|Explicit identity mapping| Object
+    Practice --> Cache["Browser cache of sample state"]
+    Portable["Downloaded Fieldbook"] --> Cache
+```
+
+- The client is HTML, CSS and JavaScript. The Node build assembles the Worker bundle, portable Fieldbook, a guided tour and a review checklist. The tour runs an isolated practice frame. The service worker shows a reconnect screen on navigation failure. [Build](../../scripts/build.mjs) · [Tour builder](../../scripts/tour/build.mjs) · [Service worker](../../worker/sw.js)
+- D1 holds members, positions, invitations and one versioned sample workspace. A normal sample update uses the expected version. The browser handles conflicting writes and keeps a device copy. This snapshot contains the sample roster, custody, stock, messages and visitor follow-ups. [Schema](../../db/schema.ts) · [Migrations](../../drizzle) · [State and refresh](../../app/core.js) · [Worker API](../../worker/api.mjs)
+- The hosted Worker expects bindings `DB` and `BUCKET`. Membership uses the platform’s trusted identity and an optional `FIELD_INITIAL_ADMIN_ID` bootstrap value. Bank profile access additionally uses an explicit `REIMBURSEMENT_MEMBERS` identity mapping. The shared claim holds a reference or summary and the private profile sits separately in object storage. [Hosting manifest](../../.openai/hosting.json) · [Membership](../../worker/members.mjs) · [Private profiles](../../worker/reimbursement-profile.mjs)
+
+## External services and delivery state
+
+| Area | Implemented in this source | Outstanding or proposed |
+| --- | --- | --- |
+| Maps and handover locations | Pre-mapped scheduled stops, Google Maps directions links, one-off sample location/ETA with consent. | Driver-device GPS, 15-minute refresh and dependable pairing of both drivers during handoff. [Dispatch map](../../app/dispatch.js) · [Driver tools](../../app/driver.js) |
+| WhatsApp and reminders | Handover reminder text, calendar export, invite sharing via WhatsApp or email composers, and separate internal crew conversations. | Automatic delivery, delivery status and live handset verification. Architecture notes record simulated OpenWA checks. [Reminders](../../app/driver.js) · [Invite sharing](../../app/account-invites.js) · [Integration proposal](../../app/architecture.html) |
+| Walkaround and licence | Hosted Admin practice can upload a walkaround clip up to 40 MiB to R2 before key receipt. Licence capture uses sample data and keeps selected photos in the current tab. | Production licence storage with access controls, resumable low-data/background uploads and any Drive/OneDrive integration. [Driver tools](../../app/driver.js) · [Binary storage](../../worker/api.mjs) |
+| Public outreach | A practice QR resolves to a sample visitor form that captures context, consent and a follow-up owner. | An independently accessible public endpoint and a two-phone submission checked with real member access rules. [Visitor flow](../../app/crew.js) · [Route gates](../../worker/entry.js) |
+| City rollout | Melbourne timezone, hardcoded Melbourne identity and one sample workspace. The source includes a production architecture proposal. | Tenant-scoped records, independent city configuration, production API and the proposed TypeScript/React/Next.js, NestJS and PostgreSQL stack. [Interface](../../app/core.js) · [Proposed architecture](../../app/architecture.html) |
+
+## How to interpret the evidence
+
+The repository contains a build command, development preview, 19 tour steps and a manual review checklist. At the source checkpoint, the package defines no `test` script and the tracked tree has no CI workflow. The local preview supplies a SQLite-backed D1 adapter and can synthesize an Admin only on loopback. It provides no `BUCKET` binding. A successful preview of roster data therefore does not establish hosted video or receipt storage. [Package commands](../../package.json) · [Local preview](../../scripts/preview.mjs) · [Tour steps](../../scripts/tour/steps.json) · [Checklist](../../app/checklist.md)
+
+The [Superdesign draft](https://p.superdesign.dev/draft/dc151046-1ee2-4820-b6d8-1a74e1d158c9) records an organiser dashboard design. Its browser checks concerned draft interactions. For source behaviour use the Worker routes and feature modules above. See the [role and workflow map](workflows.md) for the effect on each user.

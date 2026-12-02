@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "targets": {
+    "/": {
+      "targetKind": "existing-ui",
+      "projectId": "4376f6c2-d6a5-494a-81fe-009ec2eb6469",
+      "baselineDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9",
+      "activeDraftId": "dc151046-1ee2-4820-b6d8-1a74e1d158c9",
+      "designSystemPath": ".superdesign/design-system.md",
+      "referenceIds": [
+        "ec8e0c38-b869-4eaa-b7c1-962c0e621851",
+        "app-assets-brandmark.svg"
+      ],
+      "brandAssets": {
+        "logo": {
+          "assetKey": "app-assets-brandmark.svg",
+          "url": "https://vgbujcuwptvheqijyjbe.supabase.co/storage/v1/object/public/hmac-uploads/projects/4376f6c2-d6a5-494a-81fe-009ec2eb6469/brand-assets/app-assets-brandmark.svg/brandmark.svg",
+          "sourcePath": "app/assets/brandmark.svg"
+        }
+      },
+      "contextFiles": [
+        ".superdesign/design-system.md",
+        "app/core.js:4:153",
+        "app/layout.css",
+        "app/seed.js"
+      ],
+      "fingerprints": {
+        ".superdesign/design-system.md": "d81db64fbc8197bc4d0edac9462de69eaf56912f84653b7788e8097664524a10",
+        "app/core.js": "fb0e0eabe8e0fba4c52275c1c66aa23e57e5178ca251f3e94725189e8b5c16c3",
+        "app/layout.css": "8421038acb230e8c5c3529e903a979c4518ce68d4c09532ffdb00cd4d59a105a",
+        "app/seed.js": "cbfac853428d2a9ebe2ab69555bfd6cac83b56ff33008a10290bda09d2b60ec1"
+      },
+      "components": [
+        {
+          "name": "OrganiserNavigation",
+          "id": "a92f5577-4dc6-4b68-b004-526720100ded",
+          "sourcePath": "app/core.js",
+          "logoAssetKey": "app-assets-brandmark.svg"
+        }
+      ],
+      "drafts": {
+        "dc151046-1ee2-4820-b6d8-1a74e1d158c9": {
+          "title": "Mitzvah Tank Melbourne - Organiser Review Dashboard",
+          "visualDirection": "Clickable organiser dashboard with tank and alert drill-downs",
+          "currentVersion": 3
+        }
+      },
+      "updatedAt": "2026-12-02T05:55:02.814Z"
+    }
+  }
+}

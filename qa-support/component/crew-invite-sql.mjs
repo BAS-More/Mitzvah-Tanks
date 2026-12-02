@@ -1,0 +1,48 @@
+import {readFileSync as read,readdirSync} from 'node:fs';
+import vm from 'node:vm';import {DatabaseSync} from 'node:sqlite';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
+const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys = ON;');
+for(const f of readdirSync('drizzle').filter(x=>x.endsWith('.sql')).sort())db.exec(read('drizzle/'+f,'utf8'));
+const ctx=vm.createContext({crypto:webcrypto,File,ArrayBuffer,Request,Response,URL,TextDecoder,TextEncoder,Date,btoa});
+for(const p of ['api','positions','members','member-invites'])vm.runInContext(read('worker/'+p+'.mjs','utf8').replace(/^export /gm,''),ctx);
+const env={FIELD_INITIAL_ADMIN_ID:'owner-sub',DB:{prepare(sql){const q=db.prepare(sql);return {bind(...args){return{first:()=>q.get(...args)||null,run:()=>q.run(...args),all:()=>({results:q.all(...args)})}}}},batch(stmts){db.exec('BEGIN');try{const res=stmts.map(s=>s.all());db.exec('COMMIT');return res;}catch(e){db.exec('ROLLBACK');console.error(e);throw e}}}};
+const owner='owner-sub', get=(id)=>call(id), admin='owner-sub';
+const call=async(id='',path='/api/invites',body,method=(body?'POST':'GET'),email=id+'@example.invalid',headers={})=>{
+ let req=new Request('https://example.invalid'+path,{method,headers:{...(id?{'oai-authenticated-user-id':id,'oai-authenticated-user-email':email,'oai-authenticated-user-full-name':'Auth name'}:{}),...(body?{'Content-Type':'application/json'}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+ let r=await (path.startsWith('/api/account/')?ctx.accountRequest:ctx.memberInviteRequest)(req,env);return {code:r.status,...await r.json()}};
+const create=(email,params={role:'driver'})=>call(owner,'/api/invites',{email,...params});const redeem=(id,token,name='Recipient')=>call(id,'/api/invites/redeem',{token,name});
+let checks=0;function ck(b,s){assert.equal(b.code,s,JSON.stringify(b));checks++;return b;}
+function err(b,s,e){ck(b,s);assert.equal(b.error,e);checks++;}const m=await call(owner,'/api/account/session');ck(m,200);
+err(await get(''),401,'unauthenticated');err(await get('new'),403,'forbidden');
+err(await call(owner,'/api/invites',{role:'driver',email:'crew@example.invalid'},'POST','owner@example.invalid',{Origin:'https://wrong.invalid'}),403,'origin_mismatch');
+err(await create('no-at'),400,'invalid_email');
+err(await create('wrong@example.invalid',{role:'No such role'}),400,'invalid_position');
+const a=ck(await create(' SAMPLE@EXAMPLE.INVALID ',{role:'bochur',name:'Suggested'}),201);
+assert.equal(a.invite.name,'Suggested');assert.equal(a.invite.email,'sample@example.invalid');assert.match(a.token,/^[\w-]{43}$/);
+const row=db.prepare('SELECT * FROM crew_invites where id=?').get(a.invite.id);assert.match(row.token_hash,/^[0-9a-f]{64}$/);assert.ok(!JSON.stringify(row).includes(a.token));
+err(await create('sample@example.invalid'),409,'pending_invite_exists');err(await redeem('mismatch',a.token),403,'wrong_account');
+ck(await call('sample','/api/account/request',{}),200);const b=ck(await redeem('sample',a.token),200);assert.equal(b.account.name,'Recipient');assert.equal(b.account.role,'bochur');assert.equal(b.account.positionId,'bochur');ck(await redeem('sample',a.token,'Altered'),200);assert.equal((await call('sample','/api/account/session')).account.name,'Recipient');
+err(await create('sample@example.invalid'),409,'already_active');const a2=ck(await create('revoked@example.invalid'),201);ck(await call(admin,'/api/invites/'+a2.invite.id+'/revoke',{}),200);err(await redeem('revoked',a2.token),410,'invite_revoked');
+const a3=ck(await create('expired@example.invalid'),201);db.prepare("UPDATE crew_invites SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(a3.invite.id);err(await redeem('expired',a3.token),410,'invite_expired');ck(await create('expired@example.invalid'),201);
+db.prepare("INSERT INTO account_positions(id,name,name_key,base_role,builtin) VALUES ('custom-driver','Coordinator','coordinator','driver',0)").run();
+const p=ck(await create('custom@example.invalid',{positionId:'custom-driver',role:'driver'}),201);const both=await Promise.all([redeem('custom',p.token,'Custom Person'),redeem('custom',p.token,'Custom Person')]);for(const z of both){ck(z,200);assert.equal(z.account.positionName,'Coordinator');assert.equal(z.account.name,'Custom Person')}
+const rev=ck(await call(admin,'/api/account/members',{id:both[0].account.id,status:'revoked',version:both[0].account.version},'PATCH'),200);err(await redeem('custom',p.token),403,'access_revoked');
+const doubles=await Promise.all([create('race@example.invalid'),create('race@example.invalid')]);assert.deepEqual(doubles.map(x=>x.code).sort(),[201,409]);const list=ck(await get(owner),200);assert.ok(list.invites.every(i=>!('token' in i)&&!('accepted_by' in i)));
+console.log('Passed',checks,'status/error checks plus profile, privacy, hash-only tokens, active+revoked protection, CAS duplicate creation, concurrent redemption and custom position.');
+const previews=ck(await create('preview@example.invalid',{role:'driver',name:'Eli Preview'}),201);
+const preview=(who,token)=>call(who,'/api/invites/preview',{token});
+err(await preview('',previews.token),401,'unauthenticated');
+const wrong=await preview('wrong-person',previews.token);
+err(wrong,403,'wrong_account');assert.ok(!JSON.stringify(wrong).includes('Eli Preview'));
+const firstPreview=ck(await preview('preview',previews.token),200);
+assert.deepEqual(firstPreview.invite,{name:'Eli Preview',email:'preview@example.invalid',role:'driver',positionId:'driver',positionName:'Driver'});
+assert.equal(db.prepare("select status from crew_invites where id=?").get(previews.invite.id).status,'pending');
+assert.equal(db.prepare("select count(*) AS c from account_members where subject=?").get('preview').c,0);
+ck(await redeem('preview',previews.token,'Eli Renamed'),200);
+assert.equal(ck(await preview('preview',previews.token),200).account.name,'Eli Renamed');
+const v=ck(await create('veto@example.invalid'),201);
+ck(await call(owner,'/api/invites/'+v.invite.id+'/revoke',{}),200);
+err(await preview('veto',v.token),410,'invite_revoked');
+const e=ck(await create('timedout@example.invalid'),201);
+db.prepare("update crew_invites set expires_at='2000-01-01' where id=?").run(e.invite.id);
+err(await preview('timedout',e.token),410,'invite_expired');
+console.log('Preview passed. Pending identity, suggested name, position, read-only database, no leaks on mismatch, consumed, revoked and expired.');

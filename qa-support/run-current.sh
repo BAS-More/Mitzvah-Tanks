@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+qa_dir="$(cd "$(dirname "$0")" && pwd)"
+source_dir="${MT_APP_ROOT:-$(git -C "$qa_dir" rev-parse --show-toplevel)}"
+cd "$source_dir"
+export MT_APP_ROOT="$PWD" PYTHONDONTWRITEBYTECODE=1
+python_bin="${PYTHON:-python3}"
+
+for script in accounts invites positions ui sw_check preview-safety; do
+  "$python_bin" "$qa_dir/accounts/$script.py"
+done
+node "$qa_dir/accounts/d1-adapter.mjs"
+for script in account-sqlite-smoke crew-invite-sql receipt-cas; do
+  node "$qa_dir/component/$script.mjs"
+done
+for script in invite-ui-smoke mobile-guide-tests; do
+  node "$qa_dir/component/$script.cjs"
+done
+for script in account-position-ui account-ui; do
+  "$python_bin" "$qa_dir/component/$script.py"
+done

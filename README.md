@@ -2,6 +2,12 @@
 
 Fieldbook for Mitzvah Tank Melbourne, including a guided walkthrough with practice data.
 
+## Project handover
+
+Start with the [3 December 2026 handover](docs/handover/HANDOVER.md) for the verified app, design and deployment checkpoints. The [project memory graphs](docs/graphs/README.md) map roles, custody, data and integrations. A [continuation prompt](docs/handover/CONTINUE.md) gives the next agent the starting point for the field pilot.
+
+The [canvas archive](docs/canvas/README.md) preserves the clickable dashboard. The [review index](docs/artifacts/README.md), [test evidence](docs/validation/EVIDENCE.md) and [historical source recovery instructions](docs/history/README.md) preserve the material behind the handover.
+
 ## Run locally
 
 Use Node.js 22.13 or later.

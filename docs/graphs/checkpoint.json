@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "asOf": "2026-12-03",
+  "timezone": "Australia/Melbourne",
+  "nodes": [
+    {
+      "id": "github-app",
+      "kind": "application-checkpoint",
+      "revision": "cb78f7b744b78325ac960810c38b44d65e4c56e2",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/cb78f7b744b78325ac960810c38b44d65e4c56e2"
+    },
+    {
+      "id": "sites-source",
+      "kind": "managed-source",
+      "revision": "e35e226c81f23054bdc39c5a05e6cf82bca66e97",
+      "evidence": "docs/history/sites-commit-map.csv"
+    },
+    {
+      "id": "melbourne-v33",
+      "kind": "verified-deployment",
+      "version": 33,
+      "status": "succeeded",
+      "url": "https://mitzvahtankmel.avi770771415.chatgpt.site"
+    },
+    {
+      "id": "canvas-v3",
+      "kind": "reviewed-design",
+      "evidence": "docs/canvas/README.md"
+    },
+    {
+      "id": "dispatch",
+      "kind": "application-module",
+      "evidence": "app/dispatch.js"
+    },
+    {
+      "id": "membership",
+      "kind": "application-module",
+      "evidence": "worker/members.mjs"
+    },
+    {
+      "id": "practice",
+      "kind": "admin-workspace",
+      "evidence": "worker/entry.js"
+    },
+    {
+      "id": "roles",
+      "kind": "account-homes",
+      "evidence": "app/account.html"
+    },
+    {
+      "id": "custody",
+      "kind": "practice-workflow",
+      "evidence": "app/driver.js"
+    },
+    {
+      "id": "storage",
+      "kind": "implemented-bindings",
+      "evidence": "docs/graphs/architecture.md"
+    },
+    {
+      "id": "local-evidence",
+      "kind": "local-browser-build-and-db-checks",
+      "evidence": "docs/validation/EVIDENCE.md"
+    },
+    {
+      "id": "device-pilot",
+      "kind": "outstanding-acceptance",
+      "evidence": "docs/handover/HANDOVER.md"
+    },
+    {
+      "id": "connector-review",
+      "kind": "research",
+      "evidence": "docs/artifacts/connector-review/Mitzvah_Tanks_WhatsApp_Connector_Review.pdf"
+    }
+  ],
+  "edges": [
+    {
+      "from": "github-app",
+      "relationship": "has_same_application_sources_as",
+      "to": "sites-source"
+    },
+    {
+      "from": "sites-source",
+      "relationship": "was_deployed_as",
+      "to": "melbourne-v33"
+    },
+    {
+      "from": "local-evidence",
+      "relationship": "tested",
+      "to": "github-app"
+    },
+    {
+      "from": "local-evidence",
+      "relationship": "tested",
+      "to": "sites-source"
+    },
+    {
+      "from": "canvas-v3",
+      "relationship": "offers_an_alternative_alert_order_for",
+      "to": "dispatch"
+    },
+    {
+      "from": "membership",
+      "relationship": "selects",
+      "to": "roles"
+    },
+    {
+      "from": "membership",
+      "relationship": "gates",
+      "to": "practice"
+    },
+    {
+      "from": "practice",
+      "relationship": "exposes",
+      "to": "dispatch"
+    },
+    {
+      "from": "practice",
+      "relationship": "exercises",
+      "to": "custody"
+    },
+    {
+      "from": "custody",
+      "relationship": "uses",
+      "to": "storage"
+    },
+    {
+      "from": "device-pilot",
+      "relationship": "must_validate",
+      "to": "custody"
+    },
+    {
+      "from": "connector-review",
+      "relationship": "informs",
+      "to": "device-pilot"
+    }
+  ]
+}

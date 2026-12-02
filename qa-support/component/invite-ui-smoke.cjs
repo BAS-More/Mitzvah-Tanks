@@ -1,0 +1,33 @@
+const fs=require('node:fs'), assert=require('node:assert/strict'), {JSDOM}=require('jsdom');
+const dir=(process.env.MT_APP_ROOT || process.cwd()) + '/';
+const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
+const interactive=(w,type,target)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));const pause=()=>new Promise(r=>setTimeout(r,10));
+(async()=>{
+const dom=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'});const w=dom.window;
+const options=[{id:'driver',name:'Driver',baseRole:'driver'},{id:'cust-1',name:'Stock lead',baseRole:'organiser'}], records=[],calls=[];
+w.fetch=async function(path,o){calls.push([path,o]);if(path==='/api/account/positions')return Response.json({positions:options});if(path==='/api/invites'&&o.method==='POST'){const b=JSON.parse(o.body),id='sample-'+records.length; const item={...b,id,status:'pending',expiresAt:'2026-12-31T22:00:00.000Z'};records.unshift(item);return Response.json({invite:item,token:(id==='sample-0'?'a':'b').repeat(43)}, {status:201})}if(path.endsWith('/revoke')){records.find(x=>x.id===path.split('/')[3]).status='revoked';return Response.json({invite:records[0]})}return Response.json({invites:[...records]})};
+w.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'}");await w.accountInviteAdmin();
+assert.equal(w.document.querySelectorAll('[data-invite-row]').length,1);
+w.document.querySelector('[data-add-invite-row]').click();let rows=w.document.querySelectorAll('[data-invite-row]');
+const record=(i,key,val)=>{const input=rows[i].querySelector('[name="'+key+'"]');input.value=val;interactive(w,'input',input)};
+record(0,'email','first@example.invalid');record(0,'name','First');record(0,'positionId','driver');record(1,'email','FIRST@example.invalid');record(1,'name','Second');record(1,'positionId','cust-1');
+await w.inviteCreateLinks(w.document.querySelector('#invite-create'));assert.equal(records.length,0);assert.match(w.document.querySelector('#invite-recipients').textContent,/more than once/);
+rows=w.document.querySelectorAll('[data-invite-row]');record(1,'email','second@example.invalid');
+await w.inviteCreateLinks(w.document.querySelector('#invite-create'));assert.equal(records.length,2);assert.equal(records[0].role,'organiser');assert.equal(records[0].name,'Second');assert.equal(records[1].positionId,'driver');
+const domRows=w.document.querySelectorAll('[data-invite-id]');let copy;Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async x=>copy=x}});
+await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-copy]'));assert.equal(copy,'https://example.test/join#invite='+'b'.repeat(43));let draft='';w.open=url=>draft=url;
+await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-whatsapp]'));assert.match(decodeURIComponent(draft),/second@example.invalid/);assert.doesNotMatch(decodeURIComponent(draft),/first@example.invalid/);
+w.confirm=()=>true;await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-revoke]'));assert.equal(records[0].status,'revoked');assert.equal(w.document.querySelectorAll('[data-invite-share]').length,0);assert.equal(w.document.querySelectorAll('[data-invite-copy]').length,1);w.close();
+const t='a'.repeat(43),join=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'});const j=join.window;
+j.accountInviteJoin(null);assert.equal(j.location.hash,'#invite='+t);assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);
+const signin=j.document.querySelector('a[href*="signin-with-chatgpt"]');assert.equal(signin.target,'_top');assert.doesNotMatch(signin.href,new RegExp(t));
+j.history.replaceState(null,'','/join');
+j.fetch=async(path,o)=>{assert.equal(path,'/api/invites/preview');assert.equal(JSON.parse(o.body).token,t);return Response.json({invite:{positionName:'Stock lead',name:'Invited Name',email:'other@example.invalid'}})};
+await j.accountInviteJoin({name:'Example',email:'other@example.invalid'});assert.match(j.document.querySelector('main').textContent,/Stock lead/);const f=j.document.querySelector('#invite-redeem');assert.ok(f);assert.equal(f.elements.name.value,'Example');assert.equal(f.querySelector('button[type=submit]').textContent,'Finish setup');
+let send;j.fetch=async(path,o)=>{send=JSON.parse(o.body);return Response.json({error:'wrong_account'},{status:403})};await j.inviteRedeem(f);assert.deepEqual(send,{token:t,name:'Example'});assert.match(j.document.querySelector('#invite-status').textContent,/different account/);
+assert.equal(j.document.querySelectorAll('select').length,0);
+await j.accountInviteJoin({name:'Wrong',email:'wrong@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem'),null);assert.match(j.document.querySelector('#invite-status').textContent,/different account/);
+j.fetch=async()=>Response.json({error:'invite_expired'},{status:410});await j.accountInviteJoin({name:'Any',email:'other@example.invalid'});assert.match(j.document.querySelector('#invite-status').textContent,/expired/);
+j.fetch=async()=>Response.json({invite:{positionName:'Driver',name:'Fictional Recipient',email:'other@example.invalid'}});
+await j.accountInviteJoin({name:'other@example.invalid',email:'other@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem').elements.name.value,'Fictional Recipient');j.close();console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
+})().catch(e=>{console.error(e);process.exitCode=1});

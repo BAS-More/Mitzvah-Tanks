@@ -1,0 +1,14 @@
+const {mainPage,assert,opened,server}=require('./harness.cjs');const {submit,nav,findBtn,clickRx}=require('./helpers.cjs');
+(async()=>{
+ const p=await mainPage();await p.settle();nav(p,'a1','Stock');
+ const card=(name)=>p.$$('#cb-stock article').find(el=>el.querySelector('strong')?.textContent===name);
+ const qty=id=>server().state.stock.find(x=>x.id===id).qty;
+ clickRx(p,/^Restock$/,card('Menorah kits'));submit(p,{qty:5,note:'Synthetic replenishment'});await p.settle();assert.equal(qty('i1'),27);
+ clickRx(p,/^Transfer$/,card('Menorah kits'));submit(p,{to:'t2',qty:28,note:'QA'});await p.settle();assert.equal(qty('i1'),27);assert.equal(qty('i4'),38);assert.ok(p.$('#dlg[open]'));submit(p,{to:'t2',qty:4,note:'QA'});await p.settle();assert.equal(qty('i1'),23);assert.equal(qty('i4'),42);
+ nav(p,'b1','Stock');assert.equal(findBtn(p,/^Transfer$/),undefined);clickRx(p,/^Count$/,card('Menorah kits'));submit(p,{qty:22,note:'Synthetic stock count'});await p.settle();assert.equal(qty('i1'),22);
+ const r=await mainPage();await r.settle();nav(r,'a2','Stock');assert.match(r.$('#cb-stock').textContent,/Synthetic stock count/);console.log('PASS restock; oversize transfer blocked; stock transfer conserves units; crew count visible to assistant across sessions');
+ nav(p,'b1','Roster');p.btn('Add availability');submit(p,{date:'2026-12-03',start:'08:00',end:'10:00'});await p.settle();assert.equal(server().state.availability.length,1);
+ p.btn('Add availability');submit(p,{date:'2026-12-03',start:'09:00',end:'11:00'});await p.settle();assert.equal(server().state.availability.length,1);clickRx(p,/^Close$/,p.$('#dlg'));
+ nav(p,'a1','Roster');assert.match(p.$('#roster-page').textContent,/Mendel Levy.*08:00–10:00/);p.btn('Add shift');submit(p,{tank:'t1',date:'2026-12-03',start:'10:00',end:'11:00',pickup:'Example depot',destination:'Example park',returnTo:'Example depot',driver:'d1'});await p.settle();assert.equal(server().state.shifts.length,4);assert.match(p.$('#toast').textContent,/already/);submit(p,{tank:'t1',date:'2026-12-03',start:'17:15',end:'18:30',pickup:'Example depot',destination:'Example park',returnTo:'Example depot',driver:'d1'});await p.settle();assert.equal(server().state.shifts.length,5);assert.match(p.$('#roster-page').textContent,/Example park/);const shift=server().state.shifts.find(s=>s.destination==='Example park');assert.equal(shift.driver,'d1');assert.equal(shift.driverAccepted,false);
+ nav(p,'d1','Roster');const newCard=p.$$('.roster-shift').find(n=>n.textContent.includes('Example park'));clickRx(p,/Shift details/,newCard);assert.match(p.$('#dlg').textContent,/Example depot/);console.log('PASS volunteer availability; overlapping availability rejected; organiser sees availability; overlapping tank shift rejected; new assignment visible to driver');
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>opened.forEach(w=>w.close()));

@@ -1,0 +1,10 @@
+{
+  "name": "fieldbook-qa-support",
+  "private": true,
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "jsdom": "^31.0.1",
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0"
+  }
+}
