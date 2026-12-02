@@ -80,7 +80,7 @@ function dispatchAlerts(week) {
     'Stock', item.name+' running low', tankName(item.tank)+' · '+item.qty+' '+(Number(item.qty)===1&&item.unit.endsWith('s')?item.unit.slice(0,-1):item.unit)+' remaining',
     'dashboardOpenStock('+rosterArg(item.tank)+')'
   ]);
-  const items = [...handovers, ...openings, ...stock];
+  const items = [...openings, ...handovers, ...stock];
   return '<section class="dispatch-panel dispatch-attention"><header class="dispatch-section-title"><h2>Needs attention</h2>'+
     '<span class="dispatch-count" aria-label="'+items.length+' items">'+items.length+'</span></header>'+
     (items.length ? '<div class="dispatch-alerts">'+items.map(([icon,title,detail,action]) =>

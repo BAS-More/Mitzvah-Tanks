@@ -1,0 +1,149 @@
+"""Fully synthetic relay tests: no network contact with WhatsApp, WAHA, the Worker or a real phone."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler,HTTPServer
+from unittest.mock import patch
+
+from relay import Client,HttpFailure,MACHINE_PATH,Relay,ledger
+from host import DIGESTS,SESSION_CONFIG,pair,up
+
+SENDER='15550100100'
+PHONE='15550100101'
+OTHER='15550100102'
+MID='true_15550100101@c.us_ABCD'
+LEASE='a'*32
+CONFIG={'businessNumber':SENDER,'approvedNumbers':[PHONE],'enableSends':True,'wahaKey':'dummy-private-'*4}
+
+
+class FakeLocal:
+    def __init__(self):
+        self.messages=[]
+        self.sent=[]
+        self.ack=2
+        self.lose_reply=False
+        self.info={'status':'WORKING','config':{'webhooks':[]}}
+    def request(self,path,data=None,accept='application/json'):
+        if path=='/api/sessions/default':return self.info
+        if path=='/api/sessions/default/me':return {'id':SENDER+'@c.us'}
+        if path.startswith('/api/default/lids/'):return {'lid':'555@lid','pn':PHONE+'@c.us'}
+        if path.startswith('/api/default/chats/') and '/messages?' in path:
+            assert 'downloadMedia=false' in path and PHONE in path and 'filter.timestamp' in path
+            return self.messages
+        if '/messages/' in path:
+            return {'id':MID,'fromMe':True,'ack':self.ack}
+        if path=='/api/sendText':
+            self.sent.append(data)
+            if self.lose_reply:raise TimeoutError()
+            return {'id':MID,'fromMe':True}
+        raise AssertionError(path)
+
+
+class FakeWorker:
+    def __init__(self):
+        self.job={'id':LEASE,'phone':PHONE,'text':'Synthetic pickup: 09:00','kind':'pickup'}
+        self.allowed=True;self.events=[];self.results=[];self.calls=[];self.drop=False
+    def request(self,path,data):
+        assert path==MACHINE_PATH
+        self.calls.append(data['action'])
+        action=data['action']
+        if action=='claim':
+            j=self.job;self.job=None
+            return {'job':j}
+        if action=='validate':return {'valid':self.allowed}
+        if action=='result':
+            self.results.append(data)
+            if self.drop:self.drop=False;raise TimeoutError()
+        if action=='events':
+            self.events+=data['events']
+            if any(m.get('body','').upper()=='STOP' for m in data['events']):self.allowed=False
+        return {'recorded':True}
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
+        self.local=FakeLocal();self.remote=FakeWorker();self.relay=Relay(CONFIG,self.db,self.local,self.remote)
+    def tearDown(self):self.db.close();self.temp.cleanup()
+    def test_send_and_reconcile(self):
+        job=dict(self.remote.job)
+        self.relay.tick(1700000000)
+        self.assertFalse(self.local.sent[0]['linkPreview']);self.assertEqual(self.local.sent[0]['chatId'],PHONE+'@c.us')
+        self.assertEqual(self.remote.results[-1]['providerId'],MID)
+        self.local.messages=[{'id':'msg1','from':'555@lid','fromMe':False,'timestamp':1700000010,
+                     'body':'ACK','replyTo':{'id':'ABCD'}}]
+        self.relay.tick(1700000015);self.relay.tick(1700000030)
+        self.assertEqual(len(self.remote.events),2)
+        self.assertEqual(self.remote.events[0]['replyTo'],MID)
+        self.assertEqual(self.remote.events[1]['ack'],2)
+        self.db.close();self.db=ledger(self.dir);self.relay=Relay(CONFIG,self.db,self.local,self.remote)
+        self.remote.job=job;self.relay.tick(1700000045)
+        self.assertEqual(len(self.local.sent),1)
+        self.assertFalse(self.db.execute('SELECT payload FROM events WHERE payload IS NOT NULL').fetchall())
+    def test_stop_before_send(self):
+        self.local.messages=[{'id':'s','timestamp':1700000000,'from':PHONE+'@c.us','fromMe':False,'body':'STOP'}]
+        self.relay.tick(1700000005)
+        self.assertEqual(self.local.sent,[]);self.assertLess(self.remote.calls.index('events'),self.remote.calls.index('validate'))
+    def test_disallowed(self):
+        self.remote.job['phone']=OTHER
+        self.local.messages=[{'id':'x','timestamp':1,'from':OTHER+'@c.us','fromMe':False,'body':'private'}]
+        self.relay.tick();self.assertEqual((self.local.sent,self.remote.events),([],[]))
+    def test_no_blind_retry(self):
+        j=dict(self.remote.job);self.local.lose_reply=True
+        self.relay.tick();self.assertEqual(self.remote.results[-1]['state'],'unknown')
+        self.local.lose_reply=False;self.remote.job=j
+        self.relay.tick();self.assertEqual(len(self.local.sent),1)
+    def test_result_loss(self):
+        self.remote.drop=True
+        with self.assertRaises(TimeoutError):self.relay.tick()
+        self.relay.tick();self.assertEqual(len(self.local.sent),1);self.assertEqual(self.remote.results[-1]['providerId'],MID)
+    def test_crash_unsettled(self):
+        j=dict(self.remote.job);self.remote.job=None
+        self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES(?,?,?,'sending')",(j['id'],'old',PHONE));self.db.commit()
+        self.relay.tick();self.assertEqual(self.remote.results[-1]['state'],'unknown');self.assertFalse(self.local.sent)
+    def test_forbidden_callback(self):
+        self.local.info['config']['webhooks']=[{'url':'https://untrusted.invalid'}]
+        with self.assertRaises(ValueError):self.relay.tick()
+        self.assertFalse(self.local.sent)
+    def test_container_defaults(self):
+        def missing(*args):return subprocess.CompletedProcess(args,1,'','')
+        with patch('host.engine',return_value='podman'),patch('host.capture',side_effect=missing),patch('host.subprocess.run') as run,patch('host.platform.machine',return_value='x86_64'),contextlib.redirect_stdout(io.StringIO()):
+            up(CONFIG)
+        args=run.call_args.args[0]
+        self.assertIn('127.0.0.1:3815:3000',args);self.assertIn('none',args)
+        self.assertIn('WAHA_PRINT_QR=False',args);self.assertIn('WAHA_API_DOWNLOAD_MEDIA=false',args)
+        self.assertIn(DIGESTS['x86_64'],args[-1]);self.assertNotIn(CONFIG['wahaKey'],' '.join(args))
+        self.assertEqual(SESSION_CONFIG['webhooks'],[])
+    def test_no_qr_if_already_linked(self):
+        with patch('host.waha',return_value=self.local),contextlib.redirect_stdout(io.StringIO()) as out:pair(CONFIG)
+        self.assertEqual(out.getvalue().strip(),'The intended sender is already linked.')
+    def test_tls_and_redirects(self):
+        calls=[]
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append(self.path)
+                self.send_response(302);self.send_header('Location','/token-redirect');self.end_headers()
+            def log_message(self,*args):pass
+        with HTTPServer(('127.0.0.1',0),Handler) as srv:
+            thr=threading.Thread(target=srv.handle_request);thr.start()
+            with self.assertRaises(HttpFailure):Client('http://127.0.0.1:'+str(srv.server_port),{'Authorization':'Bearer synthetic'}).request('/first')
+            thr.join();self.assertEqual(calls,['/first'])
+        cert,key=self.dir/'fixture-cert.pem',self.dir/'fixture-key.pem'
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=localhost','-days','1','-out',str(cert),'-keyout',str(key)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+        with HTTPServer(('127.0.0.1',0),Handler) as srv:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
+            srv.socket=ctx.wrap_socket(srv.socket,server_side=True);srv.timeout=2
+            thr=threading.Thread(target=srv.handle_request);thr.start()
+            with self.assertRaises(OSError):Client('https://127.0.0.1:'+str(srv.server_port),{}).request('/must-reject')
+            thr.join();self.assertEqual(calls,['/first'])
+
+
+if __name__=='__main__':unittest.main()

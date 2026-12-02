@@ -6,16 +6,28 @@ cd "$source_dir"
 export MT_APP_ROOT="$PWD" PYTHONDONTWRITEBYTECODE=1
 python_bin="${PYTHON:-python3}"
 
-for script in accounts invites positions ui sw_check preview-safety; do
+node scripts/build-visitor.mjs
+
+for script in accounts invites positions ui sw_check preview-safety field_fleet field_fleet_ui; do
   "$python_bin" "$qa_dir/accounts/$script.py"
 done
 node "$qa_dir/accounts/d1-adapter.mjs"
-for script in account-sqlite-smoke crew-invite-sql receipt-cas; do
+for script in account-sqlite-smoke crew-invite-sql receipt-cas practice-custody field-custody field-media visitor-origin; do
   node "$qa_dir/component/$script.mjs"
 done
 for script in invite-ui-smoke mobile-guide-tests; do
   node "$qa_dir/component/$script.cjs"
 done
-for script in account-position-ui account-ui; do
+for script in account-position-ui account-ui field-media-ui field-offline field-custody-ui field-custody-pilot; do
   "$python_bin" "$qa_dir/component/$script.py"
 done
+
+node docs/validation/field-status-delivery.mjs
+"$python_bin" docs/validation/field-status-two-profiles.py
+"$python_bin" docs/validation/community-backup.py
+outreach_args=(--browser)
+if [[ -n "${CHROMIUM_EXECUTABLE:-}" ]]; then
+  outreach_args+=(--chromium "$CHROMIUM_EXECUTABLE")
+fi
+"$python_bin" docs/validation/outreach.py "$source_dir" "${outreach_args[@]}"
+"$python_bin" ops/waha/test_relay.py

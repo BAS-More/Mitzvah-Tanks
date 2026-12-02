@@ -107,11 +107,12 @@ async function putWalkaround(env, id, handoverId, file) {
 }
 
 async function handoverVideo(request, env) {
-  if (!env.BUCKET || !env.DB) return json({error:"video_storage_unavailable"},503);
+  if (!env.DB) return json({error:"store_unavailable"},503);
   const row = await env.DB.prepare("SELECT version, payload FROM demo_workspace WHERE id = 1").first();
   if (!row) return json({error:"handover_not_found"},404);
   const state = JSON.parse(row.payload);
   if (request.method === "GET" || request.method === "HEAD") {
+    if (!env.BUCKET) return json({error:"video_storage_unavailable"},503);
     const id = new URL(request.url).searchParams.get("id") || "";
     if (!/^[0-9a-f-]{36}$/.test(id) || !state.handovers?.some(h => h.walkaround?.id === id)) {
       return json({error:"video_not_found"},404);
@@ -170,10 +171,11 @@ async function handoverVideo(request, env) {
   if (typeof attempt !== "string" || !/^[0-9a-f-]{36}$/.test(attempt)) return json({error:"invalid_attempt"},400);
   if (form.get("action") === "upload") {
     if (existing?.phase !== "released") return json({error:"handover_not_open"},409);
+    if (!env.BUCKET) return json({error:"video_storage_unavailable"},503);
     const result = await putWalkaround(env,attempt,handoverId,form.get("video"));
     return result.video ? json(result.video) : json({error:result.error},result.status);
   }
-  if (existing?.walkaround?.attempt === attempt) return json({version:row.version,state});
+  if (existing?.receiptAttempt === attempt || existing?.walkaround?.attempt === attempt) return json({version:row.version,state});
   if (row.version !== Number(form.get("version")) || existing?.phase !== "released") {
     return json({error:"conflict",version:row.version,state},409);
   }
@@ -183,13 +185,22 @@ async function handoverVideo(request, env) {
     proposed = JSON.parse(raw);
   } catch { return json({error:"invalid_demo_state"},400); }
   const receipt = proposed?.handovers?.find?.(h => h?.id === handoverId);
-  if (!isDemoState(proposed) || receipt?.phase !== "received" ||
+  if (!isDemoState(proposed) || receipt?.phase !== "received" || !["inspect","accept"].includes(receipt.mode) ||
       receipt.to !== existing.to || receipt.tank !== existing.tank) return json({error:"invalid_receipt"},400);
-  const id = form.get("uploadedId");
-  if (id !== attempt) return json({error:"video_required"},400);
-  const stored = await env.BUCKET.head("handover-video/" + id);
-  if (stored?.customMetadata?.handoverId !== handoverId) return json({error:"video_required"},400);
-  receipt.walkaround = {id,attempt,bytes:stored.size,uploadedAt:stored.uploaded.toISOString()};
+  receipt.condition = existing.condition;
+  receipt.receiptAttempt = attempt;
+  if (receipt.mode === "accept") {
+    if (!existing.condition || receipt.acceptedPriorBy !== existing.to) return json({error:"prior_acceptance_required"},400);
+    receipt.inspected = existing.condition;
+    delete receipt.walkaround;
+  } else {
+    const id = form.get("uploadedId");
+    if (id !== attempt) return json({error:"video_required"},400);
+    if (!env.BUCKET) return json({error:"video_storage_unavailable"},503);
+    const stored = await env.BUCKET.head("handover-video/" + id);
+    if (stored?.customMetadata?.handoverId !== handoverId) return json({error:"video_required"},400);
+    receipt.walkaround = {id,attempt,bytes:stored.size,uploadedAt:stored.uploaded.toISOString()};
+  }
   const saved = await env.DB.prepare("UPDATE demo_workspace SET payload=?, version=version+1 WHERE id=1 AND version=? RETURNING version")
     .bind(JSON.stringify(proposed),row.version).first();
   if (saved) return json({version:saved.version,state:proposed});

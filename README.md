@@ -1,5 +1,11 @@
 # Mitzvah-Tanks
 
+## Signed-in Melbourne field pilot
+
+[PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) connects the Organiser, Driver and Bochur to the same shift through their member accounts. Start on the organiser’s **Fleet → View tank → View shift**, then accept the driving and riding assignments in two independent signed-in sessions. The [Caulfield walkthrough and 25-item acceptance table](docs/validation/FIELD-PILOT.md) give the exact route, test commands and field checks. The [full to-do register](docs/handover/TODO.md) includes the practice-only checklist and workbook addenda.
+
+The branch runs on the existing Worker, D1 and private object storage. The historical deployed release below is version 33. Its phone comparison, practice workspace and guided tour have a separate fictional roster.
+
 Fieldbook for Mitzvah Tank Melbourne, including a guided walkthrough with practice data.
 
 ## Project handover

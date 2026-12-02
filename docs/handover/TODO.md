@@ -20,7 +20,7 @@ Avi approved an explicit signed-in acceptance of an existing condition report wi
 | 25 | Two-driver check-in and ETA | Show outbound and inbound status, ETA and last update to the counterpart and scoped organiser. |
 | 26 | GPS while on shift | Record consent, collect a position while on shift, refresh every 15 minutes, show stale positions and end sharing on handover. Exercise the intended phone when locked. |
 | 27 | Crew status | Quick crew status including Arrived, On the move and Need help; show the assigned organiser the update. |
-| 30 | WhatsApp | Configure the approved number with opt-in, signed callbacks, retry and deduplication. Verify sent, delivered and replied on consenting devices. |
+| 30 | WhatsApp | Pair the dedicated number with WAHA, verify opt-in, poll acknowledgements, and reconcile retries without duplicate sends. Verify sent, delivered and replied on consenting devices. |
 | 31 | Automatic reminders | Schedule against the active assignment. Cancel superseded reminders, record acknowledgement and escalate exceptions. |
 | 37 | Outreach totals | Calculate period totals, share a run summary and report first-time tefillin separately. |
 | 38 | Photos taken by bochrim | Preserve the uploaded original, author and scoped consent. Qualify the physical camera and authorised publication path. |
@@ -31,7 +31,7 @@ Avi approved an explicit signed-in acceptance of an existing condition report wi
 | 50 | Shared public product | Publish an architecture decision and stable versioned API for the existing product. A public rollout and any replacement hosting need separate acceptance. |
 | 51 | Worldwide access | Use one set of isolated bindings per community, local timezone, currency and cutoff, readiness monitoring and verified recovery. Qualify before onboarding a real community. |
 | 52 | Live pilot acceptance | After fixes run regression, restore and multi-client tests. Obtain physical evidence for GPS, QR, custody, uploads, notifications, expense camera and provider replies. |
-| 53 | Automatic WhatsApp pickup reminders | Connect a consented number and approved pickup template. Calculate leave-by from a current travel estimate. Supersede old assignments and verify delivery with the app closed. |
+| 53 | Automatic WhatsApp pickup reminders | Pair the designated linked-device session and verify recipient opt-in for pickup reminders. Calculate leave-by from a current travel estimate. Supersede old assignments and verify delivery with the app closed. |
 | 54 | Crew SOS | Deliver an SOS from an assigned member to an authorised organiser, track acknowledgement and verify the external alert on a separate device. |
 
 ## Practice capabilities requiring signed-in acceptance
@@ -87,6 +87,6 @@ A green practice test proves only the sample workflow. Confirm matching member a
 
 ## Field and provider prerequisites
 
-Use synthetic accounts for automation. Verify two physical fleet phones and a consenting recipient before recording delivery, background GPS, camera or closed-app notification acceptance. OneDrive qualification needs the approved folder and scoped app identity. WhatsApp qualification needs the approved business number, template, opt-in and webhook configuration. No live payment is part of the reimbursement workflow.
+Use synthetic accounts for automation. Verify two physical fleet phones and a consenting recipient before recording delivery, background GPS, camera or closed-app notification acceptance. OneDrive qualification needs the approved folder and scoped app identity. WhatsApp qualification needs the designated handset, a private WAHA relay on the approved host, participant opt-in and receipt verification. No live payment is part of the reimbursement workflow.
 
 The source [handover](HANDOVER.md), [workflow map](../graphs/workflows.md) and [evidence](../validation/EVIDENCE.md) preserve the previous checkpoint. Record results per item in the current validation report.

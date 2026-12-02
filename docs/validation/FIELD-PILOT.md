@@ -1,0 +1,74 @@
+# Melbourne signed-in field pilot
+
+[PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) carries the signed-in field work on `field/melbourne-signed-in-operations`. Its starting point is the GitHub handover at `6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a`. The last documented hosted deployment is Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
+
+## Reproduce one Melbourne shift
+
+Use Node 24, npm, Python 3 with Playwright, and Chromium. From the repository root, run the following. [QA environment setup](../../qa-support/README.md)
+
+```sh
+npm ci
+npm run build
+python3 qa-support/accounts/field_fleet_ui.py
+```
+
+The runner starts its own loopback preview and opens a separate browser context per account. Set `CHROMIUM_EXECUTABLE` to use an existing compatible Chromium. The fixture seeds staff membership through the account routes. Each person then uses the normal signed-in home at `/`. [Browser walkthrough source](../../qa-support/accounts/field_fleet_ui.py)
+
+| Step | Account and screen | What to look for |
+| --- | --- | --- |
+| 1 | **Ari, Organiser → Fleet → View tank → View shift** | After creating Tank 01 · Caulfield and scheduling Thursday 3 December 2026, open the same shift again from Fleet. It runs 09:00–14:00 from Caulfield Park to Carnegie and returns to Caulfield Park. Daniel is assigned to drive and Mendel to ride. |
+| 2 | **Daniel, Driver → My driving shifts → View shift** | Choose **Accept driving shift**. The shift records Daniel’s acceptance. |
+| 3 | **Mendel, Bochur → My outreach shifts → View shift → Accept crew assignment** | Mendel accepts riding. Ari sees these records on the same shift. |
+| 4 | **Ari → Driver cover**, then **Daniel → Release driving assignment** | Eli receives the replacement offer and accepts. Ari’s shift shows Eli. Daniel loses access through the released assignment. The same walkthrough exercises a ten-to-eight kit stocktake. |
+
+**Practice boundary.** The signed-in path above reads and writes the field roster. The boundary is opening **Admin → Practice** (`/practice`), the practice role selector, or the separate tour/phone review. Those screens use fictional people and a separate roster. A matching display name gives the practice person no access to a signed-in shift. The private review library contains the original Caulfield video (`Mitzvah_Tank_Melbourne_Caulfield_Shift.mp4`) and self-contained review package (`Mitzvah-Tank-Caulfield-Live-Review.zip`). Both show the earlier version-33 boundary. Reproduce the current branch with the walkthrough above. [Original review archive](../artifacts/README.md)
+
+## Status of all 25 unfinished checkpoint items
+
+The app register had 54 numbered items. Twenty-nine already had a working *practice* route. The following 25 were unfinished. The [full register](../handover/TODO.md) also lists the 29 practice capabilities and ten workbook addenda. A local result describes the named behaviour and environment. Use the final column when arranging field acceptance or resolving product scope.
+
+| ID | Feature | Present on this branch | Remaining acceptance or decision |
+| --- | --- | --- | --- |
+| 03 | Delegated responsibilities | Member, position, tank and assignment checks govern operational actions including stock, outreach and finance. | Verify the intended grants with the appointed staff on the private pilot. |
+| 06 | External organisations | Staff record hire agencies, suppliers, sponsors, booking dates and named approval evidence. | Avi decides external logins, donation receipts and sponsor accounting. [Decision record](../external-organisations-decision.md) |
+| 13 | Missing driver and cover | A missing driver takes priority over a pending handover. Eligible drivers can accept or decline cover. One acceptance wins, the roster changes and stale reminders are excluded. | Exercise a real cover change with the on-duty team when the private pilot opens. |
+| 15 | Offline card | Explicit passphrase-protected device save, last-sync time, queued actions, same-account replay and conflict handling. | Confirm offline unlock, reconnection and browser storage behaviour on fleet phones. |
+| 16 | Driver and hire approval | Private licence original, scoped review, expiry and tank hire eligibility gate assignment. | The named reviewer verifies genuine licence and agency approval. |
+| 19 | Disputed damage | A case identifies the report, reviewer, decision, timestamps, evidence and hold history. | Avi sets the process for determining financial liability. |
+| 20 | Walkaround | A first or changed inspection requires an original. The incoming driver may explicitly accept the previous report without a new clip. | Film, transfer custody and play the original back on the intended phones. |
+| 21 | Low-data OneDrive | The phone can defer on metered or unknown links and resume with its original file. The archive worker resumes completed walkarounds into a configured Graph folder and verifies downloaded bytes in fixtures. | Approve the Microsoft tenant, app, folder and transfer hosts. Provision the scheduler and interrupt a real upload. [Archive procedure](../field-media-archive.md) |
+| 23 | Fine or damage enquiry | Zoned timestamp lookup, immutable custody history, original digest verification, JSON and evidence ZIP export. | Owner supplies retention and storage lifecycle and qualifies the actual evidence store. [Custody evidence](CUSTODY.md) |
+| 25 | Two-driver ETA | Scoped counterpart and organiser views show handover status, ETA and update time. | Compare both drivers’ screens at a physical handover. |
+| 26 | Shift GPS | Consent, foreground refresh every 15 minutes, stale timestamps and release/end-sharing controls. | Record behaviour with permission denied, connection loss and phone locked. Background updates remain unverified. |
+| 27 | Crew status | Assigned crew can record their status or request help. The scoped organiser sees the update. | Confirm the real organiser sees a member’s status on a separate device. |
+| 30 | WhatsApp | WAHA host, private relay, recipient proof, opt-in, retries, receipts and reply reconciliation have local contracts. | Pair the designated handset, provision the relay, and record real sent, delivered and replied outcomes with consenting recipients. [Pilot procedure](WHATSAPP-PILOT.md) |
+| 31 | Automatic reminders | Assignment-aware scheduling, cancellation, acknowledgement and overdue/escalation handling. | Provision the scheduler and observe a timed reminder and its escalation. |
+| 37 | Outreach totals | Rostered staff can record activities and share a period summary. First-time tefillin is counted within the tefillin total. | The organiser can compare the summary with a pilot shift’s actual counts. |
+| 38 | Bochur photos | Private original, author, consent scope and withdrawal controls. | Qualify physical camera capture. Confirm the authorised publication workflow for an actual photo. |
+| 41 | Visitor QR | Two independent browser contexts exercise the QR/form/owner flow. A visitor-only origin exposes just invitation operations. | Set the approved visitor origin and verify an anonymous scan on a second physical phone under actual hosting rules. |
+| 44 | Contact privacy | Expiring, revocable, one-use invitations, explicit consent, optional private notes, scoped owner/reviewer access and reassignment. | Validate hosted staff identity and the visitor-only origin’s access policy. |
+| 46 | Receipts and repayment | A member submits an original receipt. Finance approves and records payment. The private repayment profile is restricted and a claim is counted once. | Test the phone camera. Finance confirms any actual bank payment independently. |
+| 49 | Central data and API | Versioned field APIs use membership, relational shift records, concurrency controls and private object references. Practice uses separate storage records. | Provision and validate migrations and bindings in the approved environment. |
+| 50 | Shared public product | The same Worker/D1 artifact serves a versioned API. The existing stack and alternative production stack are documented. | Avi decides public distribution, hosting changes or a Next.js/NestJS/PostgreSQL rewrite. [Deployment decision](../community-operations.md) |
+| 51 | Community isolation and recovery | Separate community bindings, local timezone/currency/cutoff, health, and a checked SQLite plus private-object restore. | Operator provisions each community, validates recovery on its real provider and accepts onboarding. [Recovery procedure](../community-operations.md) |
+| 52 | Pilot acceptance | Focused local checks exercise the account handoff, custody, offline, media, outreach, privacy and recovery. Reproduction commands are below. | Record the two-physical-phone exercise, real identity, provider delivery, cameras and recovery. |
+| 53 | WhatsApp pickup | Leave-by uses a current travel estimate. Changed assignments supersede jobs and late jobs are checked before send. | With opt-in and linked WAHA session, check the actual timed reminder on a recipient’s closed app. |
+| 54 | Crew SOS | An assigned member raises **Need help**. The scoped organiser can acknowledge it. Verified opted-in organisers can be queued for an external alert. | Exercise the private relay and delivery to a separate handset. Record the organiser’s acknowledgement. |
+
+## Reproduce the other checks
+
+Build the two additional artifacts before exercising their isolated entry points. Set up the QA dependencies with the [current QA instructions](../../qa-support/README.md). The commands below can be run from the repository root.
+
+```sh
+node scripts/build-visitor.mjs
+node scripts/build-wa-relay.mjs
+bash qa-support/run-current.sh
+python3 docs/validation/smoke.py .
+python3 docs/validation/outreach.py . --browser
+python3 docs/validation/community-backup.py
+node docs/validation/field-status-delivery.mjs
+python3 docs/validation/field-status-two-profiles.py
+python3 ops/waha/test_relay.py
+```
+
+The [custody walkthrough](CUSTODY.md) checks original bytes in a ZIP, release, prior-report acceptance, final return, discrepancy handling and a timestamp enquiry. The [community recovery drill](community-backup.py) reconstructs a synthetic database and objects from a bundle. The [WAHA procedure](WHATSAPP-PILOT.md) identifies the approved number, machine origin and host-side steps required for a delivery claim. Keep the signed-in site private and use the approved visitor-only origin for the field QR test.
