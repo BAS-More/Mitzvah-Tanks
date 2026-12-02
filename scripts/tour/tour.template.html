@@ -11,7 +11,7 @@
 <script>
 'use strict';
 const steps=JSON.parse(document.getElementById('lessons').textContent), get=id=>document.getElementById(id), frame=get('practice'), picker=get('pick');
-const who={a1:'Organiser · Levi',a2:'Assistant · Rachel',a3:'Assistant · Ari',d1:'Driver · Daniel',d2:'Driver · Eli',d3:'Driver · Noah',d4:'Driver · Sam',b1:'Bochur · Mendel',b2:'Bochur · Dovi',b3:'Bochur · Yossi'};
+const who={a1:'Admin · Levi',a2:'Organiser · Rachel',a3:'Organiser · Ari',d1:'Driver · Daniel',d2:'Driver · Eli',d3:'Driver · Noah',d4:'Driver · Sam',b1:'Bochur · Mendel',b2:'Bochur · Dovi',b3:'Bochur · Yossi'};
 let index=0,sequence=0,ready=false,visitor=false;
 function readStep(){
  const match=/^#step-([1-9]\d*)$/.exec(location.hash);

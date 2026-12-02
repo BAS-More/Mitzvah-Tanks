@@ -24,7 +24,7 @@ const iconPaths={Arrow:'M6 18 18 6 M8 6h10v10',Timeline:'M4 4v16M4 7h10v3H4 M4 1
 function ico(k){return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+iconPaths[k]+'"/></svg>'}
 iconPaths.Settings='M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1 M13 4v4m-6 2v4m8 2v4';
 const navMap={admin:['Overview','Roster','Handovers','Drivers','Stock','Equipment','Mivtzoim','Connections','Operations','Expenses','Messages','Architecture','Settings'],assistant:['Overview','Roster','Handovers','Drivers','Stock','Equipment','Connections','Operations','Expenses','Messages','Architecture'],driver:['Overview','Roster','Timeline','Handovers','Drivers','Stock','Operations','Expenses','Messages','Architecture'],bochur:['Overview','Roster','Timeline','Mivtzoim','Stock','Connections','Operations','Expenses','Messages','Architecture']};
-const short={Timeline:'Shift Timeline',Drivers:'Driver profiles',Roster:'Weekly roster',Connections:'Let’s connect',Stock:'Tank stock',Equipment:'Equipment inventory',Operations:'Tasks & issues',Handovers:'Tank handovers',Expenses:'Expenses',Architecture:'Build notes',Settings:'Settings',Mivtzoim:'Mivtzoim',Messages:'Crew messages',Overview:'Overview'};
+const short={Timeline:'Shift Timeline',Drivers:'Driver profiles',Roster:'Weekly roster',Connections:'Let’s connect',Stock:'Tank stock',Equipment:'Equipment inventory',Operations:'Tasks & issues',Handovers:'Tank handovers',Expenses:'Expenses',Architecture:'Build notes',Settings:'Settings',Mivtzoim:'Mivtzoim',Messages:'Crew messages',Overview:'Home'};
 function allowedTabs(){return navMap[role].filter(t=>t!=='Equipment'||eqManager());}
 function setSettingsAddress(){
   if(location.protocol==='about:'||location.hash.startsWith('#visit='))return;
@@ -35,8 +35,7 @@ function setSettingsAddress(){
   try{history.replaceState(history.state,'',url.href)}catch{}
 }
 function go(t){if(!allowedTabs().includes(t))return;tab=t;setSettingsAddress();closeDialog();render();window.scrollTo(0,0)}
-function workspaceStart(role){return role==='driver'||role==='bochur'?'Roster':'Overview'}
-function choosePerson(id){const p=S.people.find(v=>v.id===id);if(!p)return;const changed=id!==personId;if(changed&&tab==='Settings')closeDialog();personId=id;role=p.role;try{sessionStorage.setItem(whoKey,id)}catch{}const home=workspaceStart(role);if((changed&&home==='Roster')||!allowedTabs().includes(tab)||tab==='Overview')tab=home;setSettingsAddress();render();window.scrollTo(0,0)}
+function choosePerson(id){const p=S.people.find(v=>v.id===id);if(!p)return;closeDialog();personId=id;role=p.role;try{sessionStorage.setItem(whoKey,id)}catch{}tab='Overview';setSettingsAddress();render();window.scrollTo(0,0)}
 function fieldbookLogo(){return document.getElementById('fieldbook-logo')?.innerHTML||ico('bus')}
 function brand(){return '<div class="brand"><span class="brandmark">'+fieldbookLogo()+'</span><span>Mitzvah Tank<small>Melbourne</small></span></div>'}
 function linkBtn(label,t){return uiBtn(label,"go('"+t+"')")}
@@ -213,12 +212,12 @@ function appearancePicker() {
   return '<div class="appearance-picker"><label for="appearance">Appearance</label>'+
     '<select id="appearance" aria-label="Appearance" onchange="setAppearance(this.value)">'+options+'</select></div>';
 }
-function renderer(){return ({Overview:organiserDashboard,Timeline:dispatchTimeline,Roster:()=>viewRoster(),Handovers:()=>viewHandovers(),Drivers:()=>viewDrivers(),Stock:()=>viewStock(),Equipment:()=>viewEquipment(),Mivtzoim:()=>viewOutreach(),Connections:()=>viewConnections(),Operations:()=>viewOperations(),Expenses:()=>viewExpenses(),Messages:()=>viewMessages(),Architecture:()=>document.querySelector('#architecture').innerHTML,Settings:()=>role==='admin'?renderSettings():''})[tab]()}
+function renderer(){return ({Overview:roleHome,Timeline:dispatchTimeline,Roster:()=>viewRoster(),Handovers:()=>viewHandovers(),Drivers:()=>viewDrivers(),Stock:()=>viewStock(),Equipment:()=>viewEquipment(),Mivtzoim:()=>viewOutreach(),Connections:()=>viewConnections(),Operations:()=>viewOperations(),Expenses:()=>viewExpenses(),Messages:()=>viewMessages(),Architecture:()=>document.querySelector('#architecture').innerHTML,Settings:()=>role==='admin'?renderSettings():''})[tab]()}
 function render(){
 workspaceRedrawPending=false;
 const root=document.querySelector('#root');if(!loaded){root.innerHTML='<main class="visitor">'+brand()+'<p>Opening the sample workspace…</p></main>';return}
 if(location.hash.startsWith('#visit=')){let token=location.hash.slice(7);root.innerHTML='<main class="visitor">'+brand()+viewVisitor(token)+'<div class="footerline"><span>Prototype · sample details only</span>'+uiBtn('Return to workspace',"location.hash=''")+'</div></main>';return}
-const tabs=allowedTabs();if(!tabs.includes(tab))tab=workspaceStart(role);
+const tabs=allowedTabs();if(!tabs.includes(tab))tab='Overview';
 const groups=[
   ['Operations',['Overview','Roster','Timeline','Handovers','Drivers','Stock','Equipment']],
   ['Outreach',['Mivtzoim','Connections']],
@@ -231,7 +230,7 @@ const nav=groups.map(([label,keys])=>{
   return entries.length?'<div class="navGroup"><span class="navLabel">'+e(label)+'</span>'+entries.join('')+'</div>':'';
 }).join('');
 const opts=['admin','assistant','driver','bochur'].map(r=>'<optgroup label="'+roleNames[r]+'">'+S.people.filter(p=>p.role===r).map(p=>'<option '+(p.id===personId?'selected ':'')+'value="'+e(p.id)+'">'+e(roleNames[r]+' · '+p.name)+'</option>').join('')+'</optgroup>').join('');
-root.innerHTML='<a class="skip" href="#main">Skip to content</a><div class="shell"><aside class="side">'+brand()+'<nav class="nav" aria-label="Sections">'+nav+'</nav><div class="sidefoot">Melbourne · Victoria<br>Sample workspace</div></aside><div class="main"><header class="top"><div class="workspaceMark"><span class="brandmark compact-brandmark">'+fieldbookLogo()+'</span><span><b>Mitzvah Tank Melbourne</b><span class="saveState" id="saveLabel" role="status">'+e(savedLabel)+'</span></span></div><div class="header-controls">'+sosButton()+appearancePicker()+'<div class="identity"><label for="persona">Preview as</label><select id="persona" aria-label="Preview role and person" onchange="choosePerson(this.value)">'+opts+'</select></div></div></header><div class="mobileNav"><select aria-label="Choose section" onchange="go(this.value)">'+tabs.map(t=>'<option value="'+t+'" '+(t===tab?'selected':'')+'>'+e(short[t])+'</option>').join('')+'</select></div><main class="page" id="main"><div class="pageheader"><span class="kicker">'+e(roleNames[role])+' workspace</span><h1>'+e(tab==='Overview'?'Run dashboard':short[tab])+'</h1></div>'+sosBanner()+renderer()+'<div class="footerline"><span>Prototype · fictional sample data only</span>'+(location.protocol==='file:'?'':'<a href="/fieldbook.html" download>Download offline demo</a>')+uiBtn('Reset sample data','confirmReset()','linkbtn')+'</div></main></div></div>';
+root.innerHTML='<a class="skip" href="#main">Skip to content</a><div class="shell"><aside class="side">'+brand()+'<nav class="nav" aria-label="Sections">'+nav+'</nav><div class="sidefoot">Melbourne · Victoria<br>Sample workspace</div></aside><div class="main"><header class="top"><div class="workspaceMark"><span class="brandmark compact-brandmark">'+fieldbookLogo()+'</span><span><b>Mitzvah Tank Melbourne</b><span class="saveState" id="saveLabel" role="status">'+e(savedLabel)+'</span></span></div><div class="header-controls">'+sosButton()+appearancePicker()+'<div class="identity"><label for="persona">Preview as</label><select id="persona" aria-label="Preview role and person" onchange="choosePerson(this.value)">'+opts+'</select></div></div></header><div class="mobileNav"><select aria-label="Choose section" onchange="go(this.value)">'+tabs.map(t=>'<option value="'+t+'" '+(t===tab?'selected':'')+'>'+e(short[t])+'</option>').join('')+'</select></div><main class="page" id="main"><div class="pageheader"><span class="kicker">'+e(roleNames[role])+' workspace</span><h1>'+e(tab==='Overview'?(role==='admin'?'Run dashboard':roleNames[role]+' home'):short[tab])+'</h1></div>'+sosBanner()+renderer()+'<div class="footerline"><span>Prototype · fictional sample data only</span>'+(location.protocol==='file:'?'':'<a href="/fieldbook.html" download>Download offline demo</a>')+uiBtn('Reset sample data','confirmReset()','linkbtn')+'</div></main></div></div>';
 }
 function confirmReset(){dialog('Reset this sample workspace?','<p>This restores the original fictional roster and removes changes made in this demo.</p><div class="actions">'+uiBtn('Keep my changes','closeDialog()')+uiBtn('Reset demo','resetState()','danger')+'</div>')}
 function resetState(){S=sampleState();personId='a1';role='admin';tab='Overview';closeDialog();persist('Sample workspace reset.')}
@@ -245,7 +244,7 @@ async function boot(){let cached;try{cached=JSON.parse(localStorage.getItem(loca
 if(location.protocol==='file:'){if(validState(cached))S=cached;labelSave('Saved on this device')}
 else {try{const res=await fetch('/api/demo',{cache:'no-store'});if(!res.ok)throw Error();const result=await res.json();rev=result.version;remote=true;if(validState(result.state))S=result.state;else {const initial=await fetch('/api/demo',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:rev,state:S})});if(initial.status===409){const current=await(await fetch('/api/demo',{cache:'no-store'})).json();S=current.state;rev=current.version}else{if(!initial.ok)throw Error();rev=(await initial.json()).version}}labelSave('Shared demo connected')}catch{remote=false;if(validState(cached))S=cached;labelSave('Device-only demo · shared database unavailable')}}
 try{const remembered=S.people.find(p=>p.id===sessionStorage.getItem(whoKey));if(remembered){role=remembered.role;personId=remembered.id}}catch{}
-tab=location.hash==='#settings'&&allowedTabs().includes('Settings')?'Settings':workspaceStart(role);setSettingsAddress();cacheState(S);loaded=true;render()}
+tab=location.hash==='#settings'&&allowedTabs().includes('Settings')?'Settings':'Overview';setSettingsAddress();cacheState(S);loaded=true;render()}
 async function sharedWorkspaceSnapshot(){
   const response=await fetch('/api/demo',{cache:'no-store',signal:AbortSignal.timeout(6000)});
   if(!response.ok)throw Error('Workspace unavailable');
@@ -299,9 +298,9 @@ async function refreshWorkspace(){
 }
 addEventListener('hashchange',()=>{
   if(location.hash==='#settings'){
-    tab=allowedTabs().includes('Settings')?'Settings':workspaceStart(role);
+    tab=allowedTabs().includes('Settings')?'Settings':'Overview';
     setSettingsAddress();
-  }else if(tab==='Settings')tab=workspaceStart(role);
+  }else if(tab==='Settings')tab='Overview';
   closeDialog();render();scrollTo(0,0);
 });
 addEventListener('focus',refreshWorkspace);

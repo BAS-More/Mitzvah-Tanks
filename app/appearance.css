@@ -265,3 +265,10 @@ label.cm-choice > span { min-width:0; overflow-wrap:anywhere; }
 .cm-search-results[hidden] { display:none; }
 .cm-search-option { display:inline-flex; align-items:center; gap:.45rem; }
 .cm-search-option small { color:var(--muted); }
+
+.role-home-list{list-style:none;margin:0 0 .85rem;padding:0}
+.role-home-row{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.65rem 0;border-bottom:1px solid var(--line)}
+.role-home-row:first-child{padding-top:0}
+.role-home-row>div,.role-home-row>span{min-width:0;overflow-wrap:anywhere}
+.role-home-row button{flex:none}
+.role-home-actions{margin:0 0 1rem}
