@@ -25,6 +25,20 @@ function update(){
 function jump(i){visitor=false;index=i;update();}
 picker.onchange=()=>jump(Number(picker.value));get('prev').onclick=()=>jump(Math.max(0,index-1));get('next').onclick=()=>jump((index+1)%steps.length);get('focus').onclick=()=>{const active=document.body.classList.toggle('focus');get('focus').textContent=active?'Show guide':'Focus on app';get('focus').setAttribute('aria-pressed',String(active));if(active)get('focus').scrollIntoView({block:'nearest'});};
 const timer=setTimeout(()=>{if(!ready)get('error').hidden=false;},14000);
+// Remember fictional repayment preferences for each person on this device.
+addEventListener('message',event=>{
+ const m=event.data, port=event.ports[0];
+ if(event.source!==frame.contentWindow||m?.type!=='tour-practice-repayment'||!port||!Object.hasOwn(who,m.person))return;
+ const key='fieldbook-practice-repayment-v1-'+m.person;
+ try{
+   if(m.save&&['bank','cash','other'].includes(m.save.method)){
+     const value={method:m.save.method,practice:true,profileRef:'',accountLast4:m.save.method==='bank'?'0000':'',instructions:String(m.save.instructions||'').slice(0,600)};
+     localStorage.setItem(key,JSON.stringify(value));
+   }
+   port.postMessage(JSON.parse(localStorage.getItem(key)||'null'));
+ }catch{port.postMessage(null);}
+ port.close();
+});
 addEventListener('message',ev=>{if(ev.source!==frame.contentWindow||!ev.data)return;const m=ev.data;if(m.type==='tour-ready'){clearTimeout(timer);ready=true;update();return;}if(m.seq!==sequence)return;if(m.type==='tour-fault'){get('error').hidden=false;return;}if(m.type==='tour-view'){get('label').textContent=m.page;get('roleLabel').textContent=visitor?'Visitor · fictional practice form':m.role+' · '+m.identity;if(m.note){get('notice').textContent=m.note;get('notice').hidden=false;}}});
 update();
 const bytes=Uint8Array.from(atob(get('field').textContent.trim()),c=>c.codePointAt(0));frame.srcdoc=new TextDecoder().decode(bytes);

@@ -1,5 +1,6 @@
 export default {async fetch(req,env){
-const url=new URL(req.url);if(url.pathname.startsWith('/api/'))return handleApi(req,env);
+const url=new URL(req.url);if(url.pathname==='/api/reimbursement-profile')return reimbursementProfileRequest(req,env);
+if(url.pathname.startsWith('/api/'))return handleApi(req,env);
 if(req.method!=='GET'&&req.method!=='HEAD')return new Response('Method not allowed',{status:405});
 function asset(body,type,extras={}){return new Response(req.method==='HEAD'?null:body,{headers:{'Content-Type':type,'Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff',...extras}})}
 if(url.pathname==='/')return asset(HTML,'text/html; charset=utf-8',{'X-Fieldbook-Shell':'demo'});

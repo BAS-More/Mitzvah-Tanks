@@ -73,7 +73,7 @@ Use the name selector to try the organiser, assistants, drivers and bochrim. Sta
 ## Spending and receipts
 
 - [ ] **45 · Working · Expense requests.** A driver or bochur can request petrol or another expense, identifying the tank, amount, category and purpose. The organiser or finance assistant can pre-approve or decline it.
-- [ ] **46 · Partial · Receipts and reimbursement.** Attach a simulated merchant/receipt reference and actual total, review the difference from any pre-approved amount, approve and mark paid. The real receipt image, transfer of funds and accounting postings are outside the prototype.
+- [ ] **46 · Partial · Receipts and reimbursement.** All participant roles can attach multiple receipt photos to a claim with one total amount and purpose, reuse saved repayment details, and track the claim through review and recorded repayment. The walkthrough uses fictional bank details. Verify physical phone capture and provision authenticated participant and finance identities before live use.
 - [ ] **47 · Working · Finance overview.** Use the finance view to see who spent what, amounts awaiting review, approved amounts to pay and amounts marked paid.
 
 ## Architecture and public rollout

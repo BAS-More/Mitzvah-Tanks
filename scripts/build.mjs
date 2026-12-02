@@ -4,7 +4,7 @@ import {readFile,writeFile,mkdir,cp} from 'node:fs/promises';
 const read=(path)=>readFile(path,'utf8');
 const zipLicense=await read('node_modules/fflate/LICENSE');
 const zipRuntime=await read('node_modules/fflate/umd/index.js');
-const modules=['assets/qr','assets/melbourne-map','seed','core','dispatch','roster','driver','crew','equipment','sos','visitor-templates','follow-up-export','ops'];
+const modules=['assets/qr','assets/melbourne-map','seed','core','dispatch','roster','driver','crew','equipment','sos','visitor-templates','follow-up-export','reimbursement-profile','expense-media','ops'];
 const js=['/* fflate\n'+zipLicense+'\n*/',zipRuntime,...await Promise.all(modules.map(n=>read('app/'+n+'.js')))].join('\n;\n').replace(/<\/script/gi,'<\\/script');
 const arch=await read('app/architecture.html');
 const logo=(await readFile('app/assets/mitzva-tanks-office.webp')).toString('base64');
@@ -25,5 +25,5 @@ execFileSync(process.execPath,['scripts/tour/build.mjs','public/fieldbook.html',
 const checklist=reviewChecklist(await read('app/checklist.md'));
 await writeFile('public/checklist.html',checklist);
 const guides='\nconst TOUR='+JSON.stringify(await read('public/tour.html'))+';\nconst CHECKLIST='+JSON.stringify(checklist)+';\n';
-const worker=guides+await read('worker/api.mjs')+'\nconst HTML='+JSON.stringify(html)+';\nconst PORTABLE='+JSON.stringify(portable)+';\nconst ICONS='+JSON.stringify(icons)+';\nconst MANIFEST='+JSON.stringify(await read('app/assets/manifest.json'))+';\nconst LICENSE='+JSON.stringify(await read('app/assets/QR-LICENSE.txt'))+';\n'+'const SW='+JSON.stringify(await read('worker/sw.js'))+';\n'+await read('worker/entry.js');
+const worker=guides+await read('worker/reimbursement-profile.mjs')+'\n'+await read('worker/api.mjs')+'\nconst HTML='+JSON.stringify(html)+';\nconst PORTABLE='+JSON.stringify(portable)+';\nconst ICONS='+JSON.stringify(icons)+';\nconst MANIFEST='+JSON.stringify(await read('app/assets/manifest.json'))+';\nconst LICENSE='+JSON.stringify(await read('app/assets/QR-LICENSE.txt'))+';\n'+'const SW='+JSON.stringify(await read('worker/sw.js'))+';\n'+await read('worker/entry.js');
 await writeFile('dist/server/index.js',worker);await cp('.openai/hosting.json','dist/.openai/hosting.json');await cp('drizzle','dist/.openai/drizzle',{recursive:true});

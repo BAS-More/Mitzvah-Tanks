@@ -170,8 +170,12 @@ function opExpenseActions(x){
   const status=opExpenseStatus(x.status), own=x.who===personId, finance=opFinance();
   let html=opButton(finance?'Review claim':'View claim','opReviewClaim',x.id);
   if(opCanSetReimbursement(x))html+=opButton(x.reimbursement?'Edit reimbursement details':'Add reimbursement details','opReimbursementForm',x.id);
-  if(x.receipt)html+=opButton('View receipt','opSeeReceipt',x.id);
+  if(x.receipt){
+    const count=x.receipt.photos?.length||0;
+    html+=opButton(count>1?'View receipts ('+count+')':'View receipt','opSeeReceipt',x.id);
+  }
   if((own||finance)&&['Awaiting approval','Pre-approved'].includes(status))html+=opButton('Add receipt','opReceiptForm',x.id);
+  if((own||finance)&&status==='Receipt submitted')html+=opButton('Add receipt photos','opMoreReceipts',x.id);
   if(finance&&status==='Awaiting approval')html+=opButton('Pre-approve','opPreapprove',x.id,true)+opButton('Decline','opDecline',x.id);
   if(finance&&status==='Approved')html+=opButton('Mark paid','opPay',x.id,true);
   return html;
@@ -181,7 +185,7 @@ function viewExpenses(){
   const total=status=>opMoney(list.filter(x=>status.includes(opExpenseStatus(x.status))).reduce((n,x)=>n+Number(x.amount||0),0));
   const totals='<div class="row">'+[['For review',total(['Awaiting approval','Receipt submitted'])],['Approved to pay',total(['Approved'])],['Paid',total(['Paid'])]].map(([k,v])=>'<div class="card"><small class="muted">'+e(k)+'</small><h3>'+v+'</h3></div>').join('')+'</div>';
   const items=list.slice().reverse().map(x=>'<article class="card"><div class="row"><div><h3>'+e(x.category||'Expense')+' · '+opMoney(x.amount)+'</h3><p class="muted">'+e([personName(x.who),x.tank?tankName(x.tank):'Fleet'].join(' · '))+'</p></div>'+tag(opExpenseStatus(x.status))+'</div>'+(x.note?'<p>'+e(x.note)+'</p>':'')+(x.approvedLimit!=null?'<p class="muted">Pre-approved amount '+opMoney(x.approvedLimit)+'</p>':'')+'<div class="actions">'+opExpenseActions(x)+'</div></article>').join('');
-  return opPanel(finance?'Fleet expenses':'My expenses',opButton('Request expense','opExpenseNew','',true),'<div class="stack">'+totals+(items||empty('No expenses recorded.'))+'</div>');
+  return opPanel(finance?'Fleet expenses':'My expenses',opButton('Claim reimbursement','opNewClaim','',true)+opButton('My repayment details','opReimbursementForm')+opButton('Request pre-approval','opExpenseNew'),'<div class="stack">'+totals+(items||empty('No expenses recorded.'))+'</div>');
 }
 function opExpenseNew(){
   const fields=opField('Category',opSelect('category',opCategories.map(x=>[x,x]),'Petrol'))+opField('Tank',opSelect('tank',[['','Fleet-wide'],...opTanks()],''))+opField('Amount (AUD)','<input name="amount" type="number" step="0.01" min="0.01" max="1000000" required>')+opField('What is it for?','<input name="note" required maxlength="180">');
@@ -193,33 +197,78 @@ function opCreateExpense(form){
   S.expenses.push({id:uid(),who:personId,category:d.get('category'),tank:d.get('tank'),amount,note,status:'Awaiting approval',date:new Date().toISOString()});
   opFinish('Expense requested · '+opMoney(amount));
 }
-function opReimbursementForm(id){
-  const x=S.expenses.find(x=>x.id===id);if(!x||!opCanSetReimbursement(x))return;
-  const saved=x.reimbursement;
-  const fields=opField('Preferred reimbursement method',opSelect('method',[['','Choose method'],...opReimbursementMethods],saved?.method,'required onchange="opReimbursementFields(this.form)"'))+
-    '<fieldset class="op-assignment-fields" data-demo-bank '+(saved?.method==='bank'?'':'hidden disabled')+'><legend>Practice bank details</legend>'+
-    '<p class="muted">Use BSB 000-000 and account 00000000. Enter sample details only.</p>'+
-    opField('BSB','<input name="bsb" inputmode="numeric" required maxlength="7" value="'+(saved?.method==='bank'?'000-000':'')+'">')+
-    opField('Account number','<input name="account" inputmode="numeric" required maxlength="8" value="'+(saved?.method==='bank'?'00000000':'')+'">')+'</fieldset>'+
-    opField('Reimbursement instructions','<textarea name="instructions" rows="3" maxlength="600" '+(saved?.method==='other'?'required ':'')+'placeholder="For example, please arrange cash collection.">'+e(saved?.instructions||'')+'</textarea>');
-  dialog('Reimbursement details',opForm('opSaveReimbursement',fields,'Save reimbursement details',id));
+async function opNewClaim(){
+  const claimant=personId;
+  try{
+    const profile=await rbLoadProfile(claimant);
+    if(personId!==claimant)return;
+    const repayment=profile
+      ? '<p>Saved repayment method · '+e(opMethodName(profile.method))+(profile.accountLast4?' · ending '+e(profile.accountLast4):'')+'</p>'
+      : rbProfileFields(null);
+    const fields=repayment+expensePhotoFields()+
+      opField('Merchant or merchants','<input name="merchant" required maxlength="80">')+
+      opField('Total claim amount (AUD)','<input name="amount" type="number" step="0.01" min="0.01" max="1000000" required>')+
+      opField('What was it for?','<textarea name="note" rows="2" required maxlength="180"></textarea>')+
+      opField('Category',opSelect('category',opCategories.map(category=>[category,category]),'Petrol'))+
+      opField('Tank',opSelect('tank',[['','Fleet-wide'],...opTanks()],''));
+    dialog('Claim reimbursement',opForm('opSubmitClaim',fields,'Submit claim',uid()));
+    const form=document.querySelector('#dlg form');
+    form.claimant=claimant;
+    form.repaymentProfile=profile;
+  }catch(error){toast(error.message||'Could not open the claim.');}
 }
-function opReimbursementFields(form){
-  const bank=form.querySelector('[data-demo-bank]');
-  bank.hidden=bank.disabled=form.elements.method.value!=='bank';
-  form.elements.instructions.required=form.elements.method.value==='other';
+async function opSubmitClaim(form){
+  if(form.dataset.busy||form.claimant!==personId)return;
+  const data=new FormData(form), amount=Number(data.get('amount'));
+  const merchant=String(data.get('merchant')||'').trim(), note=String(data.get('note')||'').trim();
+  if(!merchant||!note||!Number.isFinite(amount)||amount<=0||amount>1000000)return toast('Enter the merchant, amount and purpose.');
+  const button=form.querySelector('button[type=submit]');
+  try{
+    const files=expensePhotoFile(form);
+    if(!files.length)return toast('Take or choose at least one receipt photo.');
+    form.dataset.busy='yes';button.disabled=true;
+    const profile=form.repaymentProfile||await rbSaveProfile(form,form.claimant);
+    if(form.claimant!==personId||!form.isConnected)return;
+    if(!form.repaymentProfile){
+      form.repaymentProfile=profile;
+      const fields=form.querySelector('[data-rb-fields]');
+      if(fields){
+        const label=document.createElement('p');
+        label.textContent='Saved repayment method · '+opMethodName(profile.method);
+        fields.replaceWith(label);
+      }
+    }
+    const now=new Date().toISOString();
+    const claim={id:form.dataset.opId,who:form.claimant,category:data.get('category'),tank:data.get('tank')||'',
+      note,amount,status:'Receipt submitted',date:now,reimbursement:rbProfileClaim(profile),
+      receipt:{merchant,amount,date:now,reference:''}};
+    await expenseSaveWithPhoto(claim,files);
+    if(form.isConnected){closeDialog();render();toast('Reimbursement claim submitted · '+opMoney(amount));}
+  }catch(error){toast(error.message||'Unable to submit this claim.');}
+  finally{delete form.dataset.busy;button.disabled=false;}
 }
-function opSaveReimbursement(form){
-  const x=S.expenses.find(x=>x.id===form.dataset.opId), data=new FormData(form);
-  if(!x||!opCanSetReimbursement(x))return;
-  const method=data.get('method'), instructions=String(data.get('instructions')||'').trim();
-  if(!opMethodName(method))return toast('Choose a reimbursement method.');
-  if(method==='other'&&!instructions)return toast('Add instructions for the other arrangement.');
-  if(method==='bank'&&(String(data.get('bsb')||'').replace(/[-\s]/g,'')!=='000000'||data.get('account')!=='00000000')){
-    return toast('Use the sample BSB and account number shown above.');
-  }
-  x.reimbursement={method,instructions};
-  opFinish('Reimbursement details saved');
+async function opReimbursementForm(id=''){
+  const claimant=personId, expense=id&&S.expenses.find(x=>x.id===id);
+  if(id&&(!expense||!opCanSetReimbursement(expense)))return;
+  try{
+    const saved=await rbLoadProfile(claimant);
+    if(claimant!==personId)return;
+    dialog('My repayment details',opForm('opSaveReimbursement',rbProfileFields(saved),'Save repayment details',id));
+    document.querySelector('#dlg form').claimant=claimant;
+  }catch(error){toast(error.message||'Could not load repayment details.');}
+}
+async function opSaveReimbursement(form){
+  const claimant=form.claimant, id=form.dataset.opId, expense=id&&S.expenses.find(x=>x.id===id);
+  if(form.dataset.busy||claimant!==personId||(id&&(!expense||!opCanSetReimbursement(expense))))return;
+  const button=form.querySelector('button[type=submit]');
+  try{
+    form.dataset.busy='yes';button.disabled=true;
+    const saved=await rbSaveProfile(form,claimant);
+    if(personId!==claimant||!form.isConnected)return;
+    if(expense){expense.reimbursement=rbProfileClaim(saved);opFinish('Repayment details saved');}
+    else{closeDialog();toast('Repayment details saved for future claims.');}
+  }catch(error){toast(error.message||'Could not save repayment details.');}
+  finally{delete form.dataset.busy;button.disabled=false;}
 }
 function opReviewClaim(id){
   const x=S.expenses.find(x=>x.id===id), finance=opFinance();
@@ -228,20 +277,22 @@ function opReviewClaim(id){
   const rows=[['Claimant',personName(x.who)],['Expense',x.category||'Expense'],['Tank',x.tank?tankName(x.tank):'Fleet'],['Claim amount',opMoney(x.amount)],['Status',status]];
   if(x.approvedLimit!=null)rows.push(['Pre-approved amount',opMoney(x.approvedLimit)]);
   if(x.approvedAmount!=null)rows.push(['Approved reimbursement',opMoney(x.approvedAmount)]);
-  if(receipt)rows.push(['Receipt',[receipt.merchant,receipt.reference,opMoney(receipt.amount??x.amount)].filter(Boolean).join(' · ')]);
+  if(receipt)rows.push(['Receipt details',[receipt.merchant,receipt.reference].filter(Boolean).join(' · ')]);
   rows.push(['Preferred reimbursement',opMethodName(details?.method)||'No preference recorded']);
-  if(details?.method==='bank')rows.push(['Practice bank account',personName(x.who)+' · BSB 000-000 · account ending 0000']);
+  if(details?.method==='bank')rows.push(['Bank account','Account ending '+(details.accountLast4||'0000')]);
   if(details?.instructions)rows.push(['Reimbursement instructions',details.instructions]);
   if(payment)rows.push(['Recorded reimbursement',[opMoney(payment.amount),opMethodName(payment.method),opDate(payment.at),payment.reference].filter(Boolean).join(' · ')]);
   const summary='<dl class="op-claim-details">'+rows.map(([label,value])=>'<div><dt>'+e(label)+'</dt><dd>'+e(value)+'</dd></div>').join('')+'</dl>';
   const notes=(x.claimNotes||[]).map(note=>'<li><strong>'+e(personName(note.by))+'</strong> <small class="muted">'+e(opDate(note.at))+'</small><p class="op-work-notes">'+e(note.text)+'</p></li>').join('');
-  const actions=(opCanSetReimbursement(x)?opButton('Reimbursement details','opReimbursementForm',id):'')+
+  const actions=(finance&&details?.profileRef&&!details.practice?uiBtn('View repayment details','rbOpenPaymentDetails(S.expenses.find(x=>x.id==='+rosterArg(id)+'))'):'')+
+    (opCanSetReimbursement(x)?opButton('Reimbursement details','opReimbursementForm',id):'')+
+    (status==='Receipt submitted'?opButton('Add receipt photos','opMoreReceipts',id):'')+
     (finance&&status==='Receipt submitted'?opButton('Approve expense','opApprove',id,true)+opButton('Decline','opDecline',id):'')+
     (finance&&status==='Approved'?opButton('Mark paid','opPay',id,true):'');
   const noteForm='<form class="stack" data-op-id="'+e(id)+'" onsubmit="event.preventDefault();opSaveClaimNote(this)">'+
     opField('Add a note','<textarea name="note" rows="2" maxlength="1000" required></textarea>')+
     '<div class="actions"><button type="submit" class="secondary">Save note</button></div></form>';
-  dialog('Reimbursement claim',summary+(x.note?'<p class="op-work-notes">'+e(x.note)+'</p>':'')+
+  dialog('Reimbursement claim',summary+expensePhotoPreview(x)+(x.note?'<p class="op-work-notes">'+e(x.note)+'</p>':'')+
     '<div class="actions">'+actions+'</div><section class="op-claim-notes"><h3>Claim notes</h3>'+(notes?'<ul>'+notes+'</ul>':'')+noteForm+'</section>');
 }
 function opSaveClaimNote(form){
@@ -252,19 +303,50 @@ function opSaveClaimNote(form){
 }
 function opReceiptForm(id){
   const x=S.expenses.find(x=>x.id===id);if(!x||(!opFinance()&&x.who!==personId)||!['Pre-approved','Awaiting approval'].includes(opExpenseStatus(x.status)))return;
-  const fields=opField('Merchant','<input name="merchant" value="Demo Service Station" required maxlength="80">')+opField('Receipt total (AUD)','<input name="amount" type="number" min="0.01" step="0.01" max="1000000" value="'+e(String(x.amount))+'" required>')+opField('Receipt reference','<input name="reference" required value="DEMO-001" maxlength="60">')+'<p class="muted">This prototype attaches a sample receipt using the details above.</p>';
-  dialog('Attach sample receipt',opForm('opSaveReceipt',fields,'Attach receipt',id));
+  const fields=expensePhotoFields()+opField('Merchant','<input name="merchant" value="Demo Service Station" required maxlength="80">')+opField('Receipt total (AUD)','<input name="amount" type="number" min="0.01" step="0.01" max="1000000" value="'+e(String(x.amount))+'" required>')+opField('Receipt reference','<input name="reference" required value="DEMO-001" maxlength="60">')+'<p class="muted">Use a photo or continue with the practice receipt details.</p>';
+  dialog('Attach receipt',opForm('opSaveReceipt',fields,'Attach receipt',id));
 }
-function opSaveReceipt(form){
+async function opSaveReceipt(form){
   const x=S.expenses.find(x=>x.id===form.dataset.opId), d=new FormData(form), amount=Number(d.get('amount'));
   if(!x||(!opFinance()&&x.who!==personId)||!['Pre-approved','Awaiting approval'].includes(opExpenseStatus(x.status))||!(amount>0)||!Number.isFinite(amount))return;
-  x.receipt={merchant:String(d.get('merchant')||'').trim(),reference:String(d.get('reference')||'').trim(),amount,date:new Date().toISOString()};
-  x.amount=amount;x.status='Receipt submitted';opFinish('Receipt submitted · '+opMoney(amount));
+  if(form.dataset.busy)return;
+  const receipt={merchant:String(d.get('merchant')||'').trim(),reference:String(d.get('reference')||'').trim(),amount,date:new Date().toISOString()};
+  try{
+    const files=expensePhotoFile(form);
+    if(files.length){
+      form.dataset.busy='yes';
+      await expenseSaveWithPhoto({...x,receipt,amount,status:'Receipt submitted'},files);
+      if(form.isConnected){closeDialog();render();toast('Receipt submitted · '+opMoney(amount));}
+    }else{
+      Object.assign(x,{receipt,amount,status:'Receipt submitted'});opFinish('Receipt submitted · '+opMoney(amount));
+    }
+  }catch(error){toast(error.message||'Could not save the receipt.');}
+  finally{delete form.dataset.busy;}
+
+}
+function opMoreReceipts(id){
+  const x=S.expenses.find(row=>row.id===id);
+  if(!x||(!opFinance()&&x.who!==personId)||opExpenseStatus(x.status)!=='Receipt submitted')return;
+  dialog('Add receipt photos','<p>'+e(x.category)+' · '+opMoney(x.amount)+'</p>'+
+    opForm('opAppendReceipts',expensePhotoFields(),'Attach photos',id));
+}
+async function opAppendReceipts(form){
+  const x=S.expenses.find(row=>row.id===form.dataset.opId);
+  if(!x||form.dataset.busy||(!opFinance()&&x.who!==personId)||opExpenseStatus(x.status)!=='Receipt submitted')return;
+  const files=expensePhotoFile(form);
+  if(!files.length)return toast('Take or choose at least one receipt photo.');
+  const button=form.querySelector('button[type=submit]');
+  try{
+    form.dataset.busy='yes';button.disabled=true;
+    await expenseSaveWithPhoto(x,files);
+    if(form.isConnected){closeDialog();render();toast('Receipt photos added.');}
+  }catch(error){toast(error.message||'Could not attach these photos.');}
+  finally{delete form.dataset.busy;button.disabled=false;}
 }
 function opSeeReceipt(id){
   const x=S.expenses.find(x=>x.id===id);if(!x||(!opFinance()&&x.who!==personId)||!x.receipt)return;
   const r=x.receipt;
-  dialog('Sample receipt','<div class="card"><h3>'+e(r.merchant||'Demo merchant')+'</h3><p>'+e(r.reference||'Sample')+'</p><p class="muted">'+e(opDate(r.date))+'</p><strong>'+opMoney(r.amount||x.amount)+'</strong></div>');
+  dialog(r.photos?.length||r.photo?'Receipt photos':'Sample receipt',expensePhotoPreview(x)+'<div class="card"><h3>'+e(r.merchant||'Demo merchant')+'</h3><p>'+e(r.reference||'Sample')+'</p><p class="muted">'+e(opDate(r.date))+'</p><strong>'+opMoney(r.amount||x.amount)+'</strong></div>');
 }
 function opAdvanceExpense(id,allowed,newStatus){
   const x=S.expenses.find(x=>x.id===id);if(!opFinance()||!x||!allowed.includes(opExpenseStatus(x.status)))return;

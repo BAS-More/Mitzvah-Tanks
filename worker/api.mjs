@@ -197,9 +197,147 @@ async function handoverVideo(request, env) {
   return json({error:"conflict",version:current.version,state:JSON.parse(current.payload)},409);
 }
 
+const MAX_RECEIPT_PHOTO=6*1024*1024;
+const RECEIPT_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CLAIM_ID=/^[a-z\d-]{1,64}$/i;
+function receiptPhotoList(receipt){return Array.isArray(receipt?.photos)?receipt.photos:receipt?.photo?[receipt.photo]:[];}
+
+async function expenseReceipt(request,env){
+  if(!['GET','HEAD','POST'].includes(request.method))return json({error:'method_not_allowed'},405,{Allow:'GET, HEAD, POST'});
+  if(crossOrigin(request))return json({error:'origin_mismatch'},403);
+  const user=request.headers.get('oai-authenticated-user-id');
+  const member=typeof rbMember==='function'?rbMember(request,env):null;
+  if(!user)return json({error:'sign_in_required'},401);
+  if(!env.BUCKET||!env.DB)return json({error:'receipt_storage_unavailable'},503);
+  const row=await env.DB.prepare('SELECT version, payload FROM demo_workspace WHERE id = 1').first();
+  if(!row)return json({error:'workspace_not_ready'},409);
+  const state=JSON.parse(row.payload);
+  if(request.method!=='POST'){
+    const query=new URL(request.url).searchParams,id=query.get('id'),claimId=query.get('claim');
+    const claim=state.expenses?.find(x=>x.id===claimId);
+    if(!CLAIM_ID.test(claimId||'')||!RECEIPT_ID.test(id||'')||!receiptPhotoList(claim?.receipt).some(photo=>photo.id===id))return json({error:'receipt_not_found'},404);
+    const key='expense-receipt/'+claimId+'/'+id;
+    const object=request.method==='HEAD'?await env.BUCKET.head(key):await env.BUCKET.get(key);
+    if(!object)return json({error:'receipt_not_found'},404);
+    const linked=object.customMetadata?.linkedPerson;
+    const mayReview=linked&&linked===claim.who&&(member?.finance===true||member?.personId===linked);
+    if(object.customMetadata?.owner!==user&&!mayReview)return json({error:'receipt_not_found'},404);
+    const headers={'Content-Type':'image/jpeg','Content-Length':String(object.size),'Cache-Control':'private, no-store',
+      'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'",'Cross-Origin-Resource-Policy':'same-origin'};
+    return new Response(request.method==='HEAD'?null:object.body,{headers});
+  }
+  if(!request.headers.get('Content-Type')?.startsWith('multipart/form-data;'))return json({error:'expected_photo_form'},415);
+  const limit=24*1024*1024+32768;
+  if(Number(request.headers.get('Content-Length'))>limit)return json({error:'photo_too_large'},413);
+  let bytes=0,form;
+  try{
+    const bounded=new TransformStream({transform(chunk,controller){
+      bytes+=chunk.length;
+      if(bytes>limit)throw new RangeError();
+      controller.enqueue(chunk);
+    }});
+    form=await new Response(request.body.pipeThrough(bounded),{headers:{'Content-Type':request.headers.get('Content-Type')}}).formData();
+  }catch{return json({error:bytes>limit?'photo_too_large':'invalid_form'},bytes>limit?413:400);}
+  const attempt=form.get('attempt'), files=form.getAll('photo'), raw=form.get('claim');
+  if(!RECEIPT_ID.test(attempt||'')||typeof raw!=='string'||raw.length>24576)return json({error:'invalid_claim'},400);
+  let claim;
+  try{claim=JSON.parse(raw);}catch{return json({error:'invalid_claim'},400);}
+  const receipt=claim?.receipt;
+  if(!CLAIM_ID.test(claim?.id||'')||!state.people.some(p=>p.id===claim.who)||!receipt||
+    !Number.isFinite(receipt.amount)||receipt.amount<=0||receipt.amount>1000000||claim.amount!==receipt.amount||
+    typeof receipt.merchant!=='string'||!receipt.merchant.trim()||receipt.merchant.length>160||
+    claim.status!=='Receipt submitted')return json({error:'invalid_claim'},400);
+  state.expenses||=[];
+  const existing=state.expenses.find(x=>x.id===claim.id);
+  const linkedClaimant=member?.personId===claim.who;
+  const financeAttachment=!!existing&&member?.finance===true&&Object.values(JSON.parse(env.REIMBURSEMENT_MEMBERS)).some(link=>link.personId===claim.who);
+  if((member||claim.reimbursement?.profileRef||existing?.reimbursement?.profileRef)&&!linkedClaimant&&!financeAttachment){
+    return json({error:'identity_mismatch'},403);
+  }
+  const priorPhotos=receiptPhotoList(existing?.receipt);
+  const repeat=priorPhotos.find(photo=>photo.attempt===attempt);
+  if(repeat){
+    const object=await env.BUCKET.head('expense-receipt/'+claim.id+'/'+repeat.id);
+    if(object?.customMetadata?.owner===user)return json({version:row.version,state});
+    return json({error:'receipt_conflict'},409);
+  }
+  if(Number(form.get('version'))!==row.version||(form.get('existing')==='yes')!==!!existing||
+    (existing&&(existing.who!==claim.who||!['Awaiting approval','Pre-approved','Receipt submitted'].includes(existing.status)))){
+    return json({error:'claim_changed',version:row.version,state},409);
+  }
+  const append=existing?.status==='Receipt submitted';
+  if(append&&existing.amount!==claim.amount)return json({error:'amount_changed'},409);
+  if(!files.length||files.length+priorPhotos.length>8)return json({error:'receipt_photo_count'},400);
+  if(!member&&priorPhotos.length){
+    const original=await env.BUCKET.head('expense-receipt/'+claim.id+'/'+priorPhotos[0].id);
+    if(original?.customMetadata?.owner!==user)return json({error:'identity_mismatch'},403);
+  }
+  const newImages=[];
+  let total=priorPhotos.reduce((sum,photo)=>sum+(photo.bytes||0),0);
+  for(const file of files){
+    if(!(file instanceof File)||file.size<4)return json({error:'photo_required'},400);
+    total+=file.size;
+    if(file.size>MAX_RECEIPT_PHOTO||total>24*1024*1024)return json({error:'photo_too_large'},413);
+    const content=await file.arrayBuffer(),photoBytes=new Uint8Array(content);
+    if(photoBytes[0]!==255||photoBytes[1]!==216||photoBytes[2]!==255||
+      photoBytes.at(-2)!==255||photoBytes.at(-1)!==217)return json({error:'expected_jpeg'},415);
+    newImages.push({content,photo:{id:crypto.randomUUID(),attempt,bytes:file.size}});
+  }
+  const photos=[...priorPhotos,...newImages.map(image=>image.photo)];
+  const cleanText=(v,max)=>typeof v==='string'?v.slice(0,max):'';
+  const savedReceipt={...(append?existing.receipt:{merchant:cleanText(receipt.merchant,160),reference:cleanText(receipt.reference,128),
+    amount:receipt.amount,date:cleanText(receipt.date,64)}),photos,photo:photos[0]};
+  if(existing){existing.receipt=savedReceipt;existing.status=claim.status;existing.amount=claim.amount;}
+  else {
+    const savedClaim={id:claim.id,who:claim.who,tank:cleanText(claim.tank,64),category:cleanText(claim.category,128),
+      note:cleanText(claim.note,1000),amount:claim.amount,status:'Receipt submitted',date:cleanText(claim.date,64),receipt:savedReceipt};
+    if(claim.reimbursement){
+      const pref=claim.reimbursement;
+      if(pref.profileRef){
+        if(!RECEIPT_ID.test(pref.profileRef))return json({error:'invalid_profile'},400);
+        const privateProfile=await env.BUCKET.get('private-repayments/'+claim.who+'/'+pref.profileRef);
+        if(!privateProfile)return json({error:'invalid_profile'},400);
+        savedClaim.reimbursement=rbPrivateSummary(await privateProfile.json());
+      }else savedClaim.reimbursement={method:cleanText(pref.method,32),profileRef:'',
+        accountLast4:pref.method==='bank'?'0000':'',practice:true,instructions:cleanText(pref.instructions,600)};
+    }
+    state.expenses.push(savedClaim);
+  }
+  const payload=JSON.stringify(state);
+  if(new TextEncoder().encode(payload).length>MAX_REQUEST_BYTES)return json({error:'workspace_full'},413);
+  const staged=[];
+  const discard=()=>Promise.all(staged.map(key=>env.BUCKET.delete(key)));
+  try{
+    for(const image of newImages){
+      const key='expense-receipt/'+claim.id+'/'+image.photo.id;
+      staged.push(key);
+      await env.BUCKET.put(key,image.content,{httpMetadata:{contentType:'image/jpeg'},customMetadata:{owner:user,...(linkedClaimant||financeAttachment?{linkedPerson:claim.who}:{})}});
+    }
+  }catch(error){await discard();throw error;}
+  let updated;
+  try{
+    updated=await env.DB.prepare('UPDATE demo_workspace SET payload=?, version=version+1 WHERE id=1 AND version=? RETURNING version')
+      .bind(payload,row.version).first();
+  }catch{
+    // The database may have committed even if its response was interrupted.
+    // Read back before discarding any blob that might now belong to the claim.
+  }
+  if(updated)return json({version:updated.version,state});
+  const current=await env.DB.prepare('SELECT version, payload FROM demo_workspace WHERE id = 1').first();
+  const fresh=JSON.parse(current.payload);
+  const committed=receiptPhotoList(fresh.expenses?.find(x=>x.id===claim.id)?.receipt);
+  if(!committed.some(p=>p.id===newImages[0].photo.id))await discard();
+  if(committed.some(p=>p.attempt===attempt))return json({version:current.version,state:fresh});
+  return json({error:'claim_changed',version:current.version,state:fresh},409);
+}
+
 // Shared fictional data in an owner-private Site. Role switching is a UI demonstration.
 export async function handleApi(request, env) {
   const url = new URL(request.url);
+  if (url.pathname === "/api/expense-receipt") {
+    try { return await expenseReceipt(request,env); }
+    catch { return json({error:"receipt_storage_unavailable"},503); }
+  }
   if (url.pathname === "/api/sos") {
     try { return await saveSos(request,env); }
     catch { return json({error:"store_unavailable"},503); }
