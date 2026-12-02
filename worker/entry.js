@@ -1,14 +1,53 @@
-export default {async fetch(req,env){
-const url=new URL(req.url);if(url.pathname==='/api/reimbursement-profile')return reimbursementProfileRequest(req,env);
-if(url.pathname.startsWith('/api/'))return handleApi(req,env);
-if(req.method!=='GET'&&req.method!=='HEAD')return new Response('Method not allowed',{status:405});
-function asset(body,type,extras={}){return new Response(req.method==='HEAD'?null:body,{headers:{'Content-Type':type,'Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff',...extras}})}
-if(url.pathname==='/')return asset(HTML,'text/html; charset=utf-8',{'X-Fieldbook-Shell':'demo'});
-if(url.pathname==='/tour'||url.pathname==='/tour/')return asset(TOUR,'text/html; charset=utf-8');
-if(url.pathname==='/checklist'||url.pathname==='/checklist/')return asset(CHECKLIST,'text/html; charset=utf-8');
-if(url.pathname==='/fieldbook.html')return asset(PORTABLE,'text/html; charset=utf-8',{'Content-Disposition':'attachment; filename="Mitzvah-Tank-Fieldbook.html"'});
-if(url.pathname==='/sw.js')return asset(SW,'application/javascript; charset=utf-8',{'Service-Worker-Allowed':'/'});
-if(url.pathname==='/manifest.json')return asset(MANIFEST,'application/manifest+json');
-if(url.pathname==='/QR-LICENSE.txt')return asset(LICENSE,'text/plain; charset=utf-8');
-if(ICONS[url.pathname])return asset(Uint8Array.from(atob(ICONS[url.pathname]),x=>x.charCodeAt(0)),'image/png');
-return new Response('Page not found',{status:404})}};
+const samplePages = new Set(['/practice', '/phones', '/tour', '/checklist', '/fieldbook.html']);
+
+function sendSiteAsset(req, body, type, extra = {}) {
+  return new Response(req.method === 'HEAD' ? null : body, {
+    headers: {'Content-Type':type, 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff', 'Referrer-Policy':'no-referrer', ...extra}
+  });
+}
+function accountRedirect(path) {
+  return new Response(null, {status:303, headers:{Location:path, 'Cache-Control':'private, no-store', 'Referrer-Policy':'no-referrer'}});
+}
+
+export default {async fetch(req, env) {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/$/,'') || '/';
+  try {
+    if (path === '/api/account/positions' || path.startsWith('/api/account/positions/')) return await positionsRequest(req,env);
+    if (path === '/api/account' || path.startsWith('/api/account/')) return await accountRequest(req,env);
+    if (path === '/api/invites' || path.startsWith('/api/invites/')) return await memberInviteRequest(req,env);
+
+    if (path.startsWith('/api/')) {
+      const member = await currentAccount(req,env);
+      if (!member) return json({error:'sign_in_required'},401);
+      if (member.status !== 'active') return json({error:'access_denied'},403);
+      if (path === '/api/reimbursement-profile') return await reimbursementProfileRequest(req,env);
+      if (member.role !== 'admin') return json({error:'access_denied'},403);
+      return await handleApi(req,env);
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed',{status:405, headers:{Allow:'GET, HEAD'}});
+    if (path === '/sw.js') return sendSiteAsset(req,SW,'application/javascript',{'Service-Worker-Allowed':'/'});
+    if (path === '/manifest.json') return sendSiteAsset(req,MANIFEST,'application/manifest+json');
+    if (path === '/QR-LICENSE.txt') return sendSiteAsset(req,LICENSE,'text/plain; charset=utf-8');
+    if (Object.hasOwn(ICONS,path)) return sendSiteAsset(req,Uint8Array.from(atob(ICONS[path]),x=>x.charCodeAt(0)),'image/png');
+    if (path === '/join') return sendSiteAsset(req,ACCOUNT_HTML,'text/html; charset=utf-8');
+
+    if (path === '/' || path === '/account' || path.startsWith('/home/')) {
+      const member = await currentAccount(req,env);
+      const home = member?.status === 'active' ? '/home/'+member.role : '/';
+      if (path !== home) return accountRedirect(home);
+      return sendSiteAsset(req,ACCOUNT_HTML,'text/html; charset=utf-8');
+    }
+    if (samplePages.has(path)) {
+      const member = await currentAccount(req,env);
+      if (member?.status !== 'active' || member.role !== 'admin') return accountRedirect('/');
+      if (path === '/fieldbook.html') return sendSiteAsset(req,PORTABLE,'text/html; charset=utf-8',{'Content-Disposition':'attachment; filename="Mitzvah-Tank-Fieldbook.html"'});
+      const page = path === '/practice' ? HTML : path === '/phones' ? PHONES : path === '/tour' ? TOUR : CHECKLIST;
+      return sendSiteAsset(req,page,'text/html; charset=utf-8');
+    }
+    return new Response('Page not found',{status:404});
+  } catch {
+    return json({error:'workspace_unavailable'},503);
+  }
+}};

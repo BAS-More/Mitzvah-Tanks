@@ -8,6 +8,27 @@
       "when": 1796186831923,
       "tag": "0000_private_demo",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796191231923,
+      "tag": "0001_account_members",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796191231924,
+      "tag": "0002_crew_invites",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796191232924,
+      "tag": "0003_positions",
+      "breakpoints": true
     }
   ]
 }
