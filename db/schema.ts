@@ -56,3 +56,11 @@ export const crewInvites = sqliteTable("crew_invites", {
   uniqueIndex("crew_invites_pending_idx").on(table.email).where(sql`status='pending'`),
   check("crew_invites_state", sql`status IN ('pending','accepted','revoked','expired')`)
 ]);
+
+export * from "./field-roster";
+export * from "./field-custody";
+export * from "./field-status";
+export * from "./field-whatsapp";
+export * from "./field-media";
+export * from "./field-outreach";
+export * from "./field-fleet";

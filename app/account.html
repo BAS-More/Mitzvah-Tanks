@@ -16,7 +16,7 @@ dialog{border:1px solid var(--line);border-radius:12px;padding:1.25rem;width:min
 @media(max-width:700px){.member{grid-template-columns:minmax(0,1fr) minmax(108px,145px)}.member .actions{grid-column:1/-1}.lead{align-items:start}.bar{min-height:62px}.actions>*{min-height:44px}}
 .account-sections{display:flex;gap:1.2rem;align-items:center;flex-wrap:wrap;margin:0 0 1.4rem}.account-sections a{font-weight:650}.position-fields,.position-toolbar{display:flex;align-items:flex-end;gap:.85rem;flex-wrap:wrap;margin:1rem 0}.position-fields label,.position-toolbar label{display:grid;gap:.25rem;font-weight:600}.position-fields label{flex:1 1 180px;min-width:0}.position-fields input,.position-fields select{width:100%;min-width:0}.grant-group{margin:.8rem 0;border:1px solid var(--line);border-radius:7px;padding:.65rem .8rem}.grant-group summary{padding:.2rem}.grant-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(6rem,9rem) minmax(8rem,11rem);gap:.55rem;align-items:center;border-top:1px solid var(--line);padding:.55rem 0}.grant-row select{width:100%;min-width:0}.grant-row.fixed span:last-child{font-size:.87rem;color:var(--muted)}.grant-row span{overflow-wrap:anywhere}#position-editor{margin-top:1.4rem}
 @media(max-width:570px){.grant-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.grant-row span:first-child{grid-column:1/-1}.grant-row.fixed span:first-child{grid-column:auto}.position-toolbar{align-items:stretch}}
-</style>
+.field-home h2,.field-home h3{margin-block:.8rem .3rem}.field-home .shift-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem;border-top:1px solid var(--line);padding:.65rem 0}.field-home form{margin-block:.7rem}.field-home .field-form{padding-block:.55rem;border-top:1px solid var(--line)}.field-form label{display:grid;gap:.2rem;margin:.5rem 0;max-width:30rem}.field-home details.card,.field-home section.card{margin-top:1rem}.field-home .account-data{overflow-wrap:anywhere}.field-home textarea{max-width:100%}</style>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>
@@ -37,6 +37,7 @@ function dialog(title,html){
 /*__MOBILE_INSTALL__*/
 /*__ACCOUNT_POSITIONS__*/
 /*__ACCOUNT_INVITES__*/
+/*__FIELD_MODULES__*/
 async function api(path,options={}){
   const headers=options.body?{'Content-Type':'application/json'}:{};
   const response=await fetch('/api/account/'+path,{cache:'no-store',credentials:'same-origin',...options,headers});
@@ -125,11 +126,6 @@ async function updateMember(button,revoke){
     await loadMembers();notice(notices[err.message]||'Access could not be updated. Check the current details and try again.');
   }finally{for(const control of row.querySelectorAll('button,select'))control.disabled=false}
 }
-const roleWork={
-  organiser:['My coordination work','Roster coordination and delegated tasks are currently in the practice walkthrough.'],
-  driver:['My driving shifts','Driving shifts and tank handovers are currently in the practice walkthrough.'],
-  bochur:['My outreach shifts','Joining shifts and recording outreach are currently in the practice walkthrough.']
-};
 function renderHome(){
   const r=account.role;
   const canonical='/home/'+r;
@@ -140,10 +136,11 @@ function renderHome(){
   if(r==='admin'&&location.hash==='#invite-people'){accountInviteAdmin();return}
   const position=account.positionName||roles[r];
   main.innerHTML=(r==='admin'?adminSectionNav():'')+'<div class="lead"><div><h1>'+roles[r]+' home</h1><p>'+e(account.name||account.email)+'</p></div><span class="role">'+e(position)+'</span></div>'+
-    (r==='admin'?card('Messaging','<div class="actions"><a class="button primary" href="/home/admin#invite-people">Invite people</a></div>')+
+    "<section class='card feature field-home' id='field-home' aria-label='Field roster'><p role='status'>Loading your roster…</p></section>"+(r==='admin'?card('Messaging','<div class="actions"><a class="button primary" href="/home/admin#invite-people">Invite people</a></div>')+
       card('Settings','<div class="actions"><a class="button" href="/home/admin#positions">Manage positions</a><a class="button" href="/phones">Phone previews</a></div>')+adminArea()+card('Practice workspace','<p>Review the walkthrough using sample people and shifts.</p><div class="settings-links"><a class="button" href="/practice">Open practice workspace</a></div>'):
-      card(roleWork[r][0],'<p>'+e(roleWork[r][1])+'</p>','feature'))+
-    profile()+'<div class="actions">'+mobileInstallButton()+'</div>';
+      '')+
+    profile()+'<div class="actions"><a class="button" href="/offline-shift">Saved shift cards</a>'+mobileInstallButton()+'</div>';
+  loadFieldHome();
   if(r==='admin'){loadMembers();if(location.hash==='#members')document.getElementById('members-heading')?.scrollIntoView()}
 }
 async function loadSession(onlyChanges=false){
@@ -152,6 +149,7 @@ async function loadSession(onlyChanges=false){
     const result=await api('session');if(key!==sessionRead)return;
     const previous=account;
     account=result.account;
+    if(previous&&(previous.id!==account?.id||account?.status!=='active'||previous.role!==account?.role))fieldOfflineLock();
     if(onlyChanges&&previous&&account&&['id','subject','name','email','status','role','version','positionId','positionName'].every(key=>previous[key]===account[key]))return;
     if(previous&&(previous.subject!==account?.subject||(previous.role==='admin'&&(account?.role!=='admin'||account.status!=='active')))){forgetAccountPositions();accountInviteForgetAdmin()}
     if(location.pathname.replace(/\/$/,'')==='/join'){signout(!!account);accountInviteJoin(account);return}
@@ -159,7 +157,7 @@ async function loadSession(onlyChanges=false){
     if(account?.status==='active'&&Object.hasOwn(roles,account.role))renderHome();else renderAccess();
   }catch(err){
     if(key!==sessionRead)return;
-    members=[];membersRead++;account=null;forgetAccountPositions();accountInviteForgetAdmin();
+    fieldOfflineLock();members=[];membersRead++;account=null;forgetAccountPositions();accountInviteForgetAdmin();
     if(err.status===401&&location.pathname.replace(/\/$/,'')==='/join'){signout(false);accountInviteJoin(null)}
     else if(err.status===401)renderAccess();else renderFailure();
   }

@@ -1,11 +1,8 @@
 import os
-from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
-import json
-root=Path(os.environ.get('MT_APP_ROOT', '.')).resolve() / 'app'
-html=(root/'account.html').read_text()
-for k,f in {'MOBILE_INSTALL':'mobile-install','ACCOUNT_POSITIONS':'account-positions','ACCOUNT_INVITES':'account-invites'}.items():
- html=html.replace(f'/*__{k}__*/',(root/f'{f}.js').read_text())
+from account_page_fixture import built_account_page, fulfill_shared_account_request
+
+html=built_account_page()
 base='https://mt-account.test'
 with sync_playwright() as pw:
  b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),headless=True,args=['--no-sandbox','--single-process','--disable-gpu'])
@@ -19,6 +16,7 @@ with sync_playwright() as pw:
  p.on('pageerror',lambda e:errors.append(str(e)))
  def route(r):
   uri=r.request.url[len(base):]
+  if fulfill_shared_account_request(r,uri):return
   if uri=='/api/account/session':r.fulfill(json={'account':dict(mine)});return
   if uri=='/api/account/positions':
    if r.request.method=='GET':r.fulfill(json={'positions':positions,'features':features});return
@@ -47,9 +45,6 @@ with sync_playwright() as pw:
  expect(p.get_by_text('Position saved.')).to_be_visible()
  p.locator('nav').get_by_role('link',name='Members').click()
  row=p.locator('[data-member-id="bon"]');row.get_by_role('combobox').select_option('custom-id');row.get_by_role('button',name='Save position').click()
- p.wait_for_timeout(360);print('Status',p.locator('#account-notice').inner_text(),member,errors,flush=True)
- print(p.locator('#account-notice').evaluate('n=>[getComputedStyle(n).display,getComputedStyle(n).visibility,n.getBoundingClientRect().toJSON(),n.innerHTML]'),flush=True)
- print(p.locator('#account-notice').evaluate('n=>{const r=[];for(;n;n=n.parentElement)r.push([n.tagName,n.className,n.getBoundingClientRect().width,getComputedStyle(n).display,getComputedStyle(n).width]);return r}'),flush=True)
  expect(p.get_by_text('Access updated for Ben.')).to_be_visible()
  assert not errors,errors
  print('PASS Admin-only Phones link, position creation with tank+scoped grants, edit version, assignment/readback, mobile layout')

@@ -28,19 +28,19 @@ const accountFeatureGroups = {
     ['checklists', 'Equipment setup and pack-down', 'write:assigned', 'write:assigned', 'write:assigned']
   ],
   'Outreach and visitors': [
-    ['activities', 'Outreach activity and shift debriefs', 'none', 'none', 'write:assigned'],
+    ['activities', 'Outreach activity and shift debriefs', 'read:assigned', 'none', 'write:assigned'],
     ['photos', 'Shift photos and captions', 'none', 'none', 'write:assigned'],
     ['invites', 'Personal invitations and QR codes', 'none', 'none', 'write:own'],
     ['templates', 'Visitor page templates', 'none', 'none', 'none'],
     ['followup', 'Visitor follow-up records', 'write:assigned', 'none', 'write:assigned'],
-    ['reassignFollowup', 'Reassign a visitor follow-up', 'none', 'none', 'none'],
+    ['reassignFollowup', 'Reassign a visitor follow-up', 'write:assigned', 'none', 'none'],
     ['export', 'Export and share a follow-up', 'write:assigned', 'none', 'write:assigned']
   ],
   'Team and safety': [
     ['tasks', 'To-do list, assignments and issues', 'write:assigned', 'write:assigned', 'write:assigned'],
     ['messages', 'Crew messages and group conversations', 'write:own', 'write:own', 'write:own'],
     ['sos', 'Raise an SOS', 'none', 'write:own', 'write:own'],
-    ['sosReview', 'Review and resolve SOS incidents', 'none', 'none', 'none']
+    ['sosReview', 'Review and resolve SOS incidents', 'write:assigned', 'none', 'none']
   ],
   'Expenses and administration': [
     ['claims', 'Expense claims and receipt photos', 'write:own', 'write:own', 'write:own'],

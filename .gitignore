@@ -3,3 +3,6 @@
 /public/checklist.html
 /public/fieldbook.html
 /public/tour.html
+
+__pycache__/
+*.pyc

@@ -83,7 +83,7 @@ function dashboard(){
     <div class="metrics">${metrics}</div>
     <div class="grid2 dashboard-panels"><section class="panel"><h2>${operator?'Tank assignments':'My assignments'}</h2>
     ${assignments||empty('No assignments yet. Use the roster to see openings.')}</section>
-    <section class="panel"><h2>Needs attention</h2>${stockAlerts+keyAlerts||empty('No stock or handover alerts.')}</section></div>
+    ${operator ? dispatchAlerts(dispatchWeek()) : '<section class="panel"><h2>Needs attention</h2>'+ (keyAlerts+stockAlerts||empty('No stock or handover alerts.'))+'</section>'}</div>
     ${intro()}${document.getElementById('hosted-review')?.innerHTML||''}
     ${role==='admin'?fieldbookCutoffPanel():''}${updates}`;
 }

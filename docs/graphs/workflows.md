@@ -1,5 +1,27 @@
 # Melbourne roles and field workflows
 
+## Signed-in workflows on PR #1
+
+One field shift links actual member IDs for the appointed organiser, driver and bochur. The [Caulfield fixture](../../qa-support/accounts/field_fleet_ui.py) uses separate account contexts for Ari, Daniel and Mendel. The organiser follows **Fleet → View tank → View shift**. Both participants open **View shift** from their own homes. Their acceptance changes the record on the organiser’s screen. [Walkthrough and acceptance register](../validation/FIELD-PILOT.md)
+
+```mermaid
+flowchart TD
+    Fleet["Organiser schedules shift and assigns crew"] --> Driver["Driver accepts driving shift"]
+    Fleet --> Bochur["Bochur accepts riding assignment"]
+    Driver --> Custody["Inspect or accept prior report and receive keys"]
+    Driver --> Cover["Release assignment and request eligible cover"]
+    Cover --> Replace["Replacement accepts"]
+    Bochur --> Outreach["Issue a single-use visitor invitation"]
+    Outreach --> Consent["Visitor chooses contact and gives consent"]
+    Consent --> Follow["Assigned owner handles follow-up"]
+```
+
+- A qualified driver can record an inspection, accept the displayed prior condition and complete a dated release or final return. New inspections retain an original recording. The organiser can resolve a stock discrepancy or review disputed damage. [Custody and evidence](../validation/CUSTODY.md)
+- The organiser sees a member’s **Need help** status and can acknowledge it. A real WAHA alert also needs a linked phone, approved host, verified recipient and opt-in. [Delivery qualification](../validation/WHATSAPP-PILOT.md)
+- Opening **Admin → Practice** or the guided tour switches to its separate fictional people and shift records. The diagrams below preserve that earlier workspace.
+
+## Historical version-33 workflows
+
 These maps describe the application source at `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Use them to decide which account, route and test records a change affects. The field workflows below run in an Admin’s practice workspace using sample people. A real signed-in member has a separate account home.
 
 ## From account to workspace

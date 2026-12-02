@@ -1,5 +1,32 @@
 # Runtime, storage and integration memory
 
+## Signed-in field architecture on PR #1
+
+The staff home resolves membership and position grants, then serves relational field records for the tank and shift. `/api/v1/field/` is the versioned surface. `/api/v1/community` exposes public community settings and `/api/v1/health` reports readiness. A community has its own staff identity boundary, D1 database and private object bucket. [Community configuration and recovery](../community-operations.md) · [Implementation and acceptance register](../validation/FIELD-PILOT.md)
+
+```mermaid
+flowchart TD
+    Staff["Signed-in staff home"] --> API["Field API and member grants"]
+    API --> DB["Community D1"]
+    API --> Objects["Private receipt, licence, photo and video originals"]
+    Guest["Visitor-only Worker"] --> DB
+    DB --> Archive["Scheduled walkaround archive"]
+    Objects --> Archive
+    Archive --> Graph["Authorised OneDrive folder"]
+    Relay["Private WAHA relay and paired host"] --> Jobs["Validated delivery jobs and receipts"]
+    Jobs --> DB
+```
+
+| Surface | Source and boundary |
+| --- | --- |
+| Roster, custody, shift status, stock, outreach, finance | Staff actions resolve the signed-in member, role grants and allowed tank/assignment. Writes use field tables. [Roster](../../worker/field-roster.mjs) · [Custody](../../worker/field-custody.mjs) · [Status](../../worker/field-status.mjs) · [Fleet](../../worker/field-fleet.mjs) · [Outreach](../../worker/field-outreach.mjs) · [Media and finance](../../worker/field-media.mjs) |
+| Anonymous visitor | A separate deployable entry serves the opaque invitation form and submission. It shares the relevant community database and exposes no staff routes. [Visitor Worker](../../worker/field-visitor.mjs) |
+| Offline shift cards | The volunteer explicitly saves a minimal encrypted device copy. Reconnect authenticates the member before replay. [Offline client](../../app/field-offline.js) |
+| Provider jobs | The scheduler can advance a verified-original walkaround archive. The private WAHA machine relay checks the recipient, assignment and delivery state. The approved operator provisions and qualifies both. [OneDrive](../field-media-archive.md) · [WAHA](../validation/WHATSAPP-PILOT.md) |
+| Practice and historical packaging | The Admin sample workspace and earlier self-contained review package use a separate fictional roster. The proposed Next.js/NestJS/PostgreSQL stack remains a separate architectural decision. [Historical artifacts](../artifacts/README.md) · [Proposal](../Mitzvah_Tank_Architecture.md) |
+
+## Historical version-33 runtime
+
 Source checkpoint `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Each solid edge below represents a path in the checked-in source. The table below distinguishes the current implementation from proposed production services. Runtime checks and deployment evidence belong to the handover for the revision being reviewed.
 
 ```mermaid

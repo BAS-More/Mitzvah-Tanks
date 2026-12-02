@@ -96,11 +96,11 @@ function dvInspect(id){
  const c=h.condition||{};
  dvForm('Receive keys · '+tankName(h.tank),'dvReceive',dvHidden('id',id)+dvCondition(h.condition)+
  field('Condition review','<select name="mode" onchange="dvMode(this)"><option value="inspect">Record a walkaround</option>'+(h.condition?'<option value="accept">Accept the recorded condition</option>':'')+'</select>')+
- '<div class="stack" data-inspect>'+field('Odometer (km)','<input type="number" step="1" min="'+Math.max(0,Number(c.km)||0)+'" name="km" value="'+e(String(c.km||''))+'" required>')+
+ '<fieldset class="handover-stock" data-inspect><legend>New inspection</legend><div class="stack">'+field('Odometer (km)','<input type="number" step="1" min="'+Math.max(0,Number(c.km)||0)+'" name="km" value="'+e(String(c.km??''))+'" required>')+
  field('Fuel reading','<select name="fuel">'+dvOptions(['Empty','¼','½','¾','Full'].map(x=>[x,x]),c.fuel||'½')+'</select>')+
- field('Condition and existing or new damage','<textarea name="note" maxlength="500" required placeholder="Record each side of the tank">'+e(c.note||'')+'</textarea>')+'</div>'+
- '<div class="muted" data-accept hidden>I accept the recorded condition shown above and take responsibility for the vehicle’s care from key receipt.</div>'+
- '<fieldset class="handover-stock"><legend>Walkaround video required</legend>'+
+ field('Condition and existing or new damage','<textarea name="note" maxlength="500" required placeholder="Record each side of the tank">'+e(c.note||'')+'</textarea>')+'</div></fieldset>'+
+ '<div data-accept hidden><label><input type="checkbox" name="acceptPrior" disabled> I have reviewed and accept the recorded condition shown above.</label></div>'+
+ '<fieldset class="handover-stock" data-inspect-video><legend>Walkaround video required for a new inspection</legend>'+
  '<p>Use your phone to film one full lap of the tank. Show all four sides and take a close-up of any damage.</p>'+
  field('Record with your phone camera','<input name="recordedVideo" type="file" accept="video/*" capture="environment" onchange="dvChooseVideo(this)">')+
  field('Or choose a saved video','<input name="savedVideo" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" onchange="dvChooseVideo(this)">')+
@@ -121,8 +121,11 @@ function dvStocktake(h) {
 }
 function dvMode(el){
  const form=el.form,inspect=el.value==='inspect';
- form.querySelector('[data-inspect]').hidden=!inspect;form.querySelector('[data-accept]').hidden=inspect;
- form.elements.note.required=inspect;form.elements.km.required=inspect;
+ for(const section of form.querySelectorAll('[data-inspect],[data-inspect-video]'))section.hidden=section.disabled=!inspect;
+ form.querySelector('[data-accept]').hidden=inspect;
+ form.elements.acceptPrior.disabled=inspect;
+ form.elements.acceptPrior.required=!inspect;
+ if(inspect)form.elements.acceptPrior.checked=false;
 }
 function dvChooseVideo(input){
  dvUploadedVideos.delete(input.form);
@@ -132,7 +135,7 @@ function dvChooseVideo(input){
  input.form.elements[other].value='';
 }
 async function dvUploadWalkaround(form){
- if(form.dataset.uploading)return;
+ if(form.dataset.uploading||form.elements.mode.value!=='inspect')return;
  const h=dvH(dvValue(form,'id'));
  if(!h||h.phase!=='released'||!dvDriver(h.to))return;
  const recorded=form.elements.recordedVideo, saved=form.elements.savedVideo;
@@ -184,6 +187,7 @@ function dvRecordReceipt(h,mode,form,stock,counts){
  if(stock.length&&shift?.tank===h.tank)shift.stocktake={at:cbStamp(),by:personId,items:h.stocktake};
  stock.forEach((item,i)=>cbRecordCount(item,counts[i],'At key receipt'));
  h.mode=mode;
+ if(mode==='accept')h.acceptedPriorBy=personId;
  h.inspected=mode==='accept'?{...h.condition}:{km:Number(dvValue(form,'km')),fuel:dvValue(form,'fuel'),note:dvValue(form,'note')};
  delete h.mediaStage;
  h.phase='received';
@@ -196,19 +200,22 @@ async function dvReceive(form){
  const mode=dvValue(form,'mode'), data=new FormData(form), stock=cbStockFor(h.tank);
  if(!data.has('receipt')||!['inspect','accept'].includes(mode))return;
  if(mode==='accept'&&!h.condition){toast('A first inspection is required because there is no prior record.');return}
+ if(mode==='accept'&&!data.has('acceptPrior'))return toast('Confirm you have reviewed and accept the recorded condition.');
  const counts=stock.map(item=>{
    const value=data.get('stock:'+item.id);
    return typeof value==='string'&&value.trim()!==''?cbQty(value):null;
  });
  if(stock.length&&(!data.has('confirmedStock')||counts.includes(null)))return toast('Count and confirm all stock on board.');
- const uploaded=dvUploadedVideos.get(form);
- if(!uploaded)return toast('Use Upload video before confirming key receipt.');
+ const uploaded=mode==='inspect'?dvUploadedVideos.get(form):null;
+ if(mode==='inspect'&&!uploaded)return toast('Use Upload video before confirming key receipt.');
  const message=dvName(h.to)+' received keys for '+tankName(h.tank);
  if(!remote){
    dvRecordReceipt(h,mode,form,stock,counts);
-   const previous=dvLocalVideos.get(h.id);
-   if(previous)URL.revokeObjectURL(previous);
-   dvLocalVideos.set(h.id,URL.createObjectURL(uploaded.file));
+   if(uploaded){
+     const previous=dvLocalVideos.get(h.id);
+     if(previous)URL.revokeObjectURL(previous);
+     dvLocalVideos.set(h.id,URL.createObjectURL(uploaded.file));
+   }
    closeDialog();persist(message);
    return;
  }
@@ -229,7 +236,12 @@ async function dvReceive(form){
    const receipt=new FormData();
    receipt.set('state',JSON.stringify(proposed));
    receipt.set('handover',h.id);receipt.set('version',String(rev));
-   receipt.set('attempt',uploaded.id);receipt.set('uploadedId',uploaded.id);
+   if(uploaded){
+     receipt.set('attempt',uploaded.id);receipt.set('uploadedId',uploaded.id);
+   }else{
+     form.dataset.acceptAttempt ||= crypto.randomUUID();
+     receipt.set('attempt',form.dataset.acceptAttempt);
+   }
    const response=await fetch('/api/handover-video',{method:'POST',body:receipt});
    const saved=await response.json();
    if(response.status===409&&validState(saved.state)){
@@ -244,7 +256,7 @@ async function dvReceive(form){
    }
    if(!response.ok||!validState(saved.state))throw new Error('The receipt did not save. Try confirming it again.');
    S=saved.state;rev=saved.version;cacheState(S);closeDialog();labelSave('Saved to shared demo');render();
-   toast(message+' · walkaround video saved');
+   toast(message+(uploaded?' · walkaround video saved':' · recorded condition accepted'));
  }catch(error){toast(error instanceof TypeError?'Saving was interrupted. Try confirming the receipt again.':error.message);}
  finally{
    pending--;

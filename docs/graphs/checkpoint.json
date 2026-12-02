@@ -71,6 +71,44 @@
       "id": "connector-review",
       "kind": "research",
       "evidence": "docs/artifacts/connector-review/Mitzvah_Tanks_WhatsApp_Connector_Review.pdf"
+    },
+    {
+      "id": "github-handover",
+      "kind": "historical-handover",
+      "revision": "6ee66809bfe4b4518a02a4ebd8c1d2ab6d766d0a",
+      "evidence": "docs/handover/HANDOVER.md"
+    },
+    {
+      "id": "field-pr-1",
+      "kind": "implementation-branch",
+      "branch": "field/melbourne-signed-in-operations",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/1",
+      "evidence": "docs/validation/FIELD-PILOT.md"
+    },
+    {
+      "id": "field-accounts",
+      "kind": "same-shift-browser-walkthrough",
+      "evidence": "qa-support/accounts/field_fleet_ui.py"
+    },
+    {
+      "id": "field-services",
+      "kind": "grant-scoped-versioned-worker-api",
+      "evidence": "docs/graphs/architecture.md"
+    },
+    {
+      "id": "pilot-register",
+      "kind": "25-implementation-and-acceptance-items",
+      "evidence": "docs/validation/FIELD-PILOT.md"
+    },
+    {
+      "id": "waha-pilot",
+      "kind": "device-and-provider-qualification",
+      "evidence": "docs/validation/WHATSAPP-PILOT.md"
+    },
+    {
+      "id": "community-operations",
+      "kind": "isolated-deployment-and-recovery",
+      "evidence": "docs/community-operations.md"
     }
   ],
   "edges": [
@@ -133,6 +171,51 @@
       "from": "connector-review",
       "relationship": "informs",
       "to": "device-pilot"
+    },
+    {
+      "from": "github-handover",
+      "relationship": "preserves",
+      "to": "github-app"
+    },
+    {
+      "from": "field-pr-1",
+      "relationship": "builds_on",
+      "to": "github-handover"
+    },
+    {
+      "from": "field-pr-1",
+      "relationship": "introduces",
+      "to": "field-services"
+    },
+    {
+      "from": "field-accounts",
+      "relationship": "exercises",
+      "to": "field-services"
+    },
+    {
+      "from": "field-services",
+      "relationship": "uses_membership_from",
+      "to": "membership"
+    },
+    {
+      "from": "field-pr-1",
+      "relationship": "tracks_acceptance_in",
+      "to": "pilot-register"
+    },
+    {
+      "from": "pilot-register",
+      "relationship": "requires_field_delivery_via",
+      "to": "waha-pilot"
+    },
+    {
+      "from": "connector-review",
+      "relationship": "informs",
+      "to": "waha-pilot"
+    },
+    {
+      "from": "field-services",
+      "relationship": "configured_per_community_by",
+      "to": "community-operations"
     }
   ]
 }

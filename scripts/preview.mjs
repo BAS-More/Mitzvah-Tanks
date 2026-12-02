@@ -107,6 +107,10 @@ const port = Number(option('--port', process.env.PORT || 5173));
 if (localAdmin && !loopback.has(host)) throw new Error('--local-admin-fixture requires a loopback host');
 const env = localAdmin ? { DB, FIELD_INITIAL_ADMIN_ID: 'local-preview-admin' } : { DB };
 
+// Public configuration only. Provider credentials never flow into a local fixture.
+for (const key of ['FIELD_COMMUNITY_NAME','FIELD_TIME_ZONE','FIELD_CURRENCY','FIELD_LOCALE','FIELD_RETURN_CUTOFF','FIELD_VISITOR_ORIGIN']){
+  if(process.env[key])env[key]=process.env[key];
+}
 const server = http.createServer(async (req, res) => {
   try {
     const headers = new Headers(req.headers);

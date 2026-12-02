@@ -9,10 +9,24 @@ function accountRedirect(path) {
   return new Response(null, {status:303, headers:{Location:path, 'Cache-Control':'private, no-store', 'Referrer-Policy':'no-referrer'}});
 }
 
-export default {async fetch(req, env) {
+export default {
+async scheduled(event,env,ctx) {
+  ctx.waitUntil(fieldRunJobs(env).then(jobs=>{
+    if(Object.values(jobs).includes('failed'))throw Error('Field job failed: '+Object.keys(jobs).filter(name=>jobs[name]==='failed').join(', '));
+  }));
+},
+async fetch(req, env) {
   const url = new URL(req.url);
+  if(url.pathname.startsWith('/api/v1/field/')){
+    url.pathname=url.pathname.replace('/api/v1/field/','/api/field/');
+    req=new Request(url,req);
+  }
   const path = url.pathname.replace(/\/$/,'') || '/';
   try {
+    if (path === '/api/v1/jobs/tick') return await fieldJobRequest(req,env);
+    if (path === '/api/linked-device/relay') return await fieldWARelayRequest(req,env);
+    if (path === '/api/v1/health' || path === '/api/v1/community') return fieldCommunityRequest(req,env);
+    if (path.startsWith('/visit/')) return fieldVisitorRequest(req,env);
     if (path === '/api/account/positions' || path.startsWith('/api/account/positions/')) return await positionsRequest(req,env);
     if (path === '/api/account' || path.startsWith('/api/account/')) return await accountRequest(req,env);
     if (path === '/api/invites' || path.startsWith('/api/invites/')) return await memberInviteRequest(req,env);
@@ -21,12 +35,22 @@ export default {async fetch(req, env) {
       const member = await currentAccount(req,env);
       if (!member) return json({error:'sign_in_required'},401);
       if (member.status !== 'active') return json({error:'access_denied'},403);
-      if (path === '/api/reimbursement-profile') return await reimbursementProfileRequest(req,env);
+      if(path.startsWith('/api/field/')){
+        fieldCommunity(env);
+        if(!['GET','HEAD'].includes(req.method) && crossOrigin(req))return json({error:'origin_mismatch'},403);
+        const section=path.split('/')[3];
+        const handlers={roster:fieldRosterRequest,custody:fieldCustodyRequest,status:fieldStatusRequest,
+          reminders:fieldStatusRequest,whatsapp:fieldWhatsAppRequest,outreach:fieldOutreachRequest,
+          media:fieldMediaRequest,fleet:fieldFleetRequest,cover:fieldFleetRequest};
+        return Object.hasOwn(handlers,section)?await handlers[section](req,env,member):json({error:'not_found'},404);
+      }
+      if (path === '/api/reimbursement-profile') return await fieldReimbursementRequest(req,env,member);
       if (member.role !== 'admin') return json({error:'access_denied'},403);
       return await handleApi(req,env);
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed',{status:405, headers:{Allow:'GET, HEAD'}});
+    if (path === '/offline-shift') return sendSiteAsset(req,FIELD_OFFLINE_HTML,'text/html; charset=utf-8');
     if (path === '/sw.js') return sendSiteAsset(req,SW,'application/javascript',{'Service-Worker-Allowed':'/'});
     if (path === '/manifest.json') return sendSiteAsset(req,MANIFEST,'application/manifest+json');
     if (path === '/QR-LICENSE.txt') return sendSiteAsset(req,LICENSE,'text/plain; charset=utf-8');
