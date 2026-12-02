@@ -1,6 +1,6 @@
 # Mitzvah Tank Melbourne — feature and acceptance register
 
-**Melbourne review · 3 December 2026 · signed-in branch `field/melbourne-signed-in-operations`**
+**Melbourne review · 3 December 2026 · signed-in branch `main`**
 
 For the signed-in review, start at Organiser home and select Fleet → View tank → View shift. Open the assigned Driver and Bochur accounts to see that same shift. Local tests use sample accounts. The last documented hosted release is private Sites version 33. Branch rollout and real handset acceptance remain open. The repository’s `docs/validation/FIELD-PILOT.md` records the signed-in results.
 

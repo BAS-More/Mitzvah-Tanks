@@ -2,7 +2,7 @@
 
 ## Signed-in workflows
 
-The first implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). This map includes the follow-up in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) as tested at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125).
+The first implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). This map includes the follow-up merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), as tested at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125).
 
 One field shift links actual member IDs for the appointed organiser, driver and bochur. The [Caulfield fixture](../../qa-support/accounts/field_fleet_ui.py) uses separate account contexts for Ari, Daniel and Mendel. The organiser follows **Fleet → View tank → View shift**. Both participants open **View shift** from their own homes. Their acceptance changes the record on the organiser’s screen. [Video and interactive kit](../artifacts/signed-in-shift/README.md) · [Walkthrough and acceptance register](../validation/FIELD-PILOT.md)
 

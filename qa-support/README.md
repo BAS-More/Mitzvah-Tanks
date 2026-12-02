@@ -1,6 +1,6 @@
 # Mitzvah Tank test harnesses
 
-The release-review branch `field/melbourne-signed-in-operations` adds signed-in field tests to the original practice and account suites. The numbered practice checks and archived release suites keep their original fixtures. [Branch and acceptance evidence, 3 December 2026 Melbourne time](../docs/validation/FIELD-PILOT.md)
+Release-review work merged into `main` through PR #1 and PR #2 adds signed-in field tests to the original practice and account suites. The numbered practice checks and archived release suites keep their original fixtures. [Branch and acceptance evidence, 3 December 2026 Melbourne time](../docs/validation/FIELD-PILOT.md)
 
 ## Run the current checks
 

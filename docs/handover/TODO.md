@@ -6,13 +6,13 @@ Avi approved an explicit signed-in acceptance of an existing condition report wi
 
 ## Current branch disposition
 
-The original 25 items below are preserved in checklist order. The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). Follow-up fixes, tests and operator evidence are in [draft PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2), with the tested source at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted deployment is private version 33.
+The original 25 items below are preserved in checklist order. The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). Follow-up fixes, tests and operator evidence merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), with the tested source at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The last verified hosted deployment is private version 33.
 
 | Disposition | Count | Source IDs |
 | --- | ---: | --- |
 | Meets the functional criterion with local synthetic accounts | 7 | 03, 13, 25, 27, 37, 44, 49 |
 | Device, identity, provider, scheduler or rollout qualification remains | 14 | 15, 16, 20, 21, 26, 30, 31, 38, 41, 46, 51, 52, 53, 54 |
-| Product, policy or distribution decision remains | 4 | 06, 19, 23, 50 |
+| Owner direction recorded; 23 and 50 have follow-up before rollout | 4 | 06, 19, 23, 50 |
 
 Each of the 25 has a [branch result and remaining acceptance criterion](../validation/FIELD-PILOT.md). The [handover](HANDOVER.md) lists exactly what each operator and owner must provide. The WAHA relay, heartbeat and recovery run end to end against a simulated WAHA service. Actual delivery to opted-in handsets is pending. [WhatsApp pilot](../validation/WHATSAPP-PILOT.md)
 
@@ -21,14 +21,14 @@ Each of the 25 has a [branch result and remaining acceptance criterion](../valid
 | ID | Area | Completion condition |
 |---|---|---|
 | 03 | Delegated responsibilities | Apply the signed-in position and tank restrictions to each field operation, including finance and stock. |
-| 06 | External organisations and supporters | Manage external organisations and linked eligibility evidence. Decide whether partners need logins, donation receipts and sponsor accounting. |
+| 06 | External organisations and supporters | Manage external organisations and linked eligibility evidence. Decided: none of partner logins, donation receipts or sponsor accounting for the pilot. [Owner decisions](../owner-decisions.md) |
 | 13 | Driver replacement | Offer cover, accept or decline, prevent simultaneous acceptance, update handover and supersede obsolete reminders. |
 | 15 | Offline shift card | Show last sync. Save a minimal card by explicit choice, protect it offline, and replay queued actions for the same active member with conflict handling. |
 | 16 | Driver registration and approval | Restrict licence originals and reviewer access. Record eligibility and expiry. Confirm actual licence and hire-agency approval outside the fixture. |
-| 19 | Responsibility and disputed damage | Track disputed damage, evidence, named reviewer, timing and resolution. Owner must define financial liability. |
+| 19 | Responsibility and disputed damage | Track disputed damage, evidence, named reviewer, timing and resolution. Decided: liability is determined outside the app. [Owner decisions](../owner-decisions.md) |
 | 20 | Walkaround video | Link the preserved original to a new inspection. Accept the prior report with explicit signed-in confirmation and no new clip. Exercise camera and playback on fleet handsets. |
 | 21 | Low-data OneDrive upload | Defer transfers on metered links when requested. Resume an interrupted original, verify its digest, and qualify Graph/OneDrive against an authorised drive. |
-| 23 | Fine or damage enquiry | Look up the person holding a tank at a timestamp; export evidence and preserve its audit trail. Obtain the required retention term. |
+| 23 | Fine or damage enquiry | Look up the person holding a tank at a timestamp; export evidence and preserve its audit trail. Decided: 12 months, subject to confirmation and operator storage setup. [Owner decisions](../owner-decisions.md) |
 | 25 | Two-driver check-in and ETA | Show outbound and inbound status, ETA and last update to the counterpart and scoped organiser. |
 | 26 | GPS while on shift | Record consent, collect a position while on shift, refresh every 15 minutes, show stale positions and end sharing on handover. Exercise the intended phone when locked. |
 | 27 | Crew status | Quick crew status including Arrived, On the move and Need help; show the assigned organiser the update. |
@@ -40,7 +40,7 @@ Each of the 25 has a [branch result and remaining acceptance criterion](../valid
 | 44 | Public contacts and staff access | Enforce role and community access; expire and revoke one-use invitations; restrict visitor contact details and private notes. |
 | 46 | Receipts and reimbursement | Use member and finance identities for original receipts and private repayment profiles. Preserve one claim total and recorded repayment. Qualify handset camera; a bank transfer is external. |
 | 49 | Central data and API | Put shifts, participants and grants in scoped operational storage, independent of practice; handle duplicate and concurrent writes. |
-| 50 | Shared public product | Publish an architecture decision and stable versioned API for the existing product. A public rollout and any replacement hosting need separate acceptance. |
+| 50 | Shared public product | Publish an architecture decision and stable versioned API for the existing product. Decided direction: public, on the existing stack. The public rollout still needs its own acceptance. [Owner decisions](../owner-decisions.md) |
 | 51 | Worldwide access | Use one set of isolated bindings per community, local timezone, currency and cutoff, readiness monitoring and verified recovery. Qualify before onboarding a real community. |
 | 52 | Live pilot acceptance | After fixes run regression, restore and multi-client tests. Obtain physical evidence for GPS, QR, custody, uploads, notifications, expense camera and provider replies. |
 | 53 | Automatic WhatsApp pickup reminders | Pair the designated linked-device session and verify recipient opt-in for pickup reminders. Calculate leave-by from a current travel estimate. Supersede old assignments and verify delivery with the app closed. |

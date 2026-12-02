@@ -127,13 +127,13 @@
         "53",
         "54"
       ],
-      "ownerDecisionPending": [
+      "productionSignoffs": 0,
+      "ownerDirectionRecorded": [
         "06",
         "19",
         "23",
         "50"
-      ],
-      "productionSignoffs": 0
+      ]
     },
     {
       "id": "waha-pilot",
@@ -203,11 +203,13 @@
     },
     {
       "id": "field-pr-2",
-      "kind": "follow-up-pull-request",
-      "status": "open-draft",
+      "kind": "merged-follow-up",
+      "status": "merged",
       "branch": "field/melbourne-signed-in-operations",
       "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/2",
-      "evidence": "docs/handover/CONTINUE.md"
+      "evidence": "docs/handover/CONTINUE.md",
+      "lastHeadRevision": "aa0264961f0688e7fd872a44e7f63ee305d1d751",
+      "mergedMainRevision": "02fd3de17e6be4e282a98698a5e2670c61d68574"
     },
     {
       "id": "field-tested-handover",
@@ -215,6 +217,30 @@
       "revision": "999475a554261a181baf0e12d31af7f30c17b125",
       "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125",
       "evidence": "docs/validation/field-smoke-results.txt"
+    },
+    {
+      "id": "main-after-field-follow-up",
+      "kind": "main-merge-checkpoint",
+      "revision": "02fd3de17e6be4e282a98698a5e2670c61d68574",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574"
+    },
+    {
+      "id": "owner-decisions",
+      "kind": "owner-direction",
+      "evidence": "docs/owner-decisions.md",
+      "followUpBeforeRollout": [
+        "23",
+        "50"
+      ]
+    },
+    {
+      "id": "qa-rerun",
+      "kind": "local-regression-rerun",
+      "baseRevision": "02fd3de17e6be4e282a98698a5e2670c61d68574",
+      "branch": "fix/qa-portability",
+      "checksPassed": 31,
+      "checksTotal": 31,
+      "evidence": "docs/validation/EVIDENCE.md"
     }
   ],
   "edges": [
@@ -402,6 +428,21 @@
       "from": "field-tested-handover",
       "relationship": "includes_verified_integration",
       "to": "waha-loopback"
+    },
+    {
+      "from": "field-pr-2",
+      "relationship": "merged_at",
+      "to": "main-after-field-follow-up"
+    },
+    {
+      "from": "owner-decisions",
+      "relationship": "records_direction_for",
+      "to": "pilot-register"
+    },
+    {
+      "from": "qa-rerun",
+      "relationship": "tested_with_two_fixes_on",
+      "to": "main-after-field-follow-up"
     }
   ]
 }
