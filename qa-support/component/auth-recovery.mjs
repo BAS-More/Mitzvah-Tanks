@@ -930,7 +930,8 @@ await t('both code sends use the existing limits: 60 seconds, five an hour, thre
   h.sql.exec('UPDATE account_challenges SET used_at=1'); for (let i = 0; i < 6; i++) { clock += 61_000; await b.call(R + '/code', {kind: 'phone'}); h.sql.exec('UPDATE account_challenges SET used_at=1'); } assert.equal(n(), 5, 'five an hour'); assert.equal(expect(await b.call(R + '/code', {kind: 'phone'}), 429).json.retryAt, new Date(T0 + HOUR).toISOString());
   clock = T0; const g = makeHost(), c = await opened(g); clock = DUE; await proof(c);
   const m = () => g.n("SELECT count(*) n FROM account_challenges WHERE purpose='recovery_new'"); expect(await c.call(R + '/new-code', {}), 202); assert.equal(expect(await c.call(R + '/new-code', {}), 429, 'too_many_requests').json.retryAt, new Date(DUE + MIN).toISOString()); assert.equal(m(), 1);
-  for (let i = 0; i < 8; i++) { clock += 61_000; await c.call(R + '/new-code', {}); g.sql.exec("UPDATE account_challenges SET used_at=1 WHERE purpose='recovery_new'"); } assert.equal(m(), 5, 'five an hour on the new contact');
+  for (let i = 0; i < 8; i++) { clock += 211_000; await c.call(R + '/new-code', {}); // 3.5 minutes apart: a member's own requests count for the whole ten minutes, used or not
+    g.sql.exec("UPDATE account_challenges SET used_at=1 WHERE purpose='recovery_new'"); } assert.equal(m(), 5, 'five an hour on the new contact');
   clock = T0; mail = []; const k = makeHost(), d = await k.as('ava'); k.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES('site:all','hour',?,60,1,?)").run(Math.floor(T0 / HOUR) * HOUR, END);
   assert.equal(expect(await d.call(R + '/code', {kind: 'phone'}), 429, 'too_many_requests').json.retryAt, new Date(T0 + HOUR).toISOString()); assert.equal(mail.length, 0, 'site cap');
   // The new contact held by someone else by now, or its holder asking for codes: the same answers as a free one.

@@ -518,7 +518,7 @@ await t('check, own-contact and link sends move every counter and stop at every 
     const capped = (r, at) => { if (name === 'link') { expect(r, 202); assert.equal(r.text, ok.text, label); return; } expect(r, 429, 'too_many_requests'); assert.deepEqual(r.json, {error: 'too_many_requests', retryAt: new Date(at).toISOString()}, label); assert.equal(r.cookies.length, 0, label); };
     const end = window => { const w = window === 'hour' ? HOUR : DAY; return Math.floor(clock / w) * w + w; };
     let f = await fresh(); const ok = expect(await f.start(ip), 202); assert.equal(f.out(), 1, label);
-    const want = {'contact hour': 1, 'contact day': 1, 'addr hour': 1, 'site:all hour': 1, 'site:all day': 1, ...(kind === 'email' ? {'site:email day': 1} : {}), ...(name === 'contact' ? {'member hour': 1, 'member day': 1} : {})};
+    const want = {'contact hour': 1, 'contact day': 1, 'addr hour': 1, 'site:all hour': 1, 'site:all day': 1, ...(kind === 'email' ? {'site:email day': 1} : {}), ...(name === 'contact' ? {'member minute': 1, 'member hour': 1, 'member day': 1} : {})};
     assert.deepEqual(f.counts(), want, label);
     const first = f.b.challenge; capped(await f.start(ip), MID + 60_000); assert.equal(f.out(), 1, label + ' 60 s'); assert.deepEqual(f.counts(), want, label + ' 60 s'); assert.equal(f.b.challenge, first, 'the live challenge is kept');
     clock += 60_000; expect(await f.start(ip), 202); clock += 60_000; expect(await f.start(ip), 202); assert.equal(f.out(), 3, label);
@@ -528,7 +528,11 @@ await t('check, own-contact and link sends move every counter and stop at every 
       f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = await f.start(ip);
       // A new contact's own counts may be another person's doing: only this member's own codes can be told (tested below).
       if (!through && !(name === 'contact' && which === 'scope')) capped(r, end(window)); else { expect(r, 202); assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); }
-      assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) assert.deepEqual(f.counts(), before, label);
+      assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) {
+        // The shared counters do not move. A signed-in own-contact request is still recorded as the member's own (their answers depend on their own requests alone).
+        const shared = c => Object.fromEntries(Object.entries(c).filter(([k]) => !k.startsWith('member ')));
+        assert.deepEqual(shared(f.counts()), shared(before), label); assert.equal(Object.keys(f.counts()).some(k => k.startsWith('member ')), name === 'contact', label);
+      }
     }
     // site caps: the challenge and its per-contact counters exist, but nothing is delivered or counted site-wide
     for (const [scope, window, cap] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ...(kind === 'email' ? [['site:email', 'day', 90]] : [])]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
@@ -543,13 +547,14 @@ await t('a refused own-contact send says the same for a value someone else holds
   const HOUR = 36e5, MID = Math.floor(T0 / DAY) * DAY + 12.5 * HOUR, fill = (h, scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET count=excluded.count').run(scope, window, bucket, n, clock, bucket + 2 * w); };
   const run = async (value, script) => {
     clock = MID; sent.length = 0; const h = makeHost(), b = await h.as('dana'); h.person('holder', 'driver', {email: 'held@example.com'}); const out = [];
-    const ask = async (wait = 0) => { clock += wait; const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text, r.cookies.length]); };
+    const ask = async (wait = 0) => { clock += wait; h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text, r.cookies.length]); };
     await script({h, ask, value}); return JSON.stringify(out);
   };
   const same = async (label, script, statuses) => { const held = await run('held@example.com', script), free = await run('free@example.com', script); assert.equal(held, free, label); assert.deepEqual(JSON.parse(held).map(x => x[0]), statuses, label + held); };
   await same('60 s', async ({ask}) => { await ask(); await ask(); await ask(30_000); await ask(30_000); }, [202, 429, 429, 202]);
   await same('three live', async ({ask}) => { for (let i = 0; i < 5; i++) await ask(i && 61_000); }, [202, 202, 202, 429, 429]);
-  await same('five an hour', async ({h, ask}) => { for (let i = 0; i < 6; i++) { await ask(i && 61_000); h.sql.exec('UPDATE account_challenges SET used_at=1'); } }, [202, 202, 202, 202, 202, 429]);
+  await same('five an hour', async ({h, ask}) => { for (let i = 0; i < 6; i++) { await ask(i && 210_000); // 3.5 minutes apart: never three inside one code lifetime
+     h.sql.exec('UPDATE account_challenges SET used_at=1'); } }, [202, 202, 202, 202, 202, 429]);
   for (const [scope, window, n] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ['site:email', 'day', 90]]) await same(scope + window, async ({h, ask}) => { fill(h, scope, window, n); await ask(); await ask(61_000); }, [429, 429]);
   // The holder signs in with it: a free value, which nobody can sign in with, has no such history. The answers must still agree.
   const active = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); await ask(); };
@@ -586,6 +591,35 @@ await t('a signed-in member who spaced own-contact requests past the code lifeti
   clock = Math.floor(T0 / HOUR) * HOUR + MIN; sent.length = 0; const h = makeHost(), b = await h.as('dana'), other = await h.as('admin');
   for (let i = 0; i < 5; i++) { clock += 11 * MIN; if (clock >= Math.floor(T0 / HOUR) * HOUR + HOUR) break; h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); expect(await other.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}), 202); }
   await W.authCleanup(h.env); h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); expect(await b.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}), 202);
+});
+// What a signed-in member is told about their own contact request depends only on their own earlier requests for it: not on whether
+// someone holds the value, nor on anyone else having asked (anonymously, as the holder, or as a stranger), nor on housekeeping.
+await t('own-contact answers (status, body, retry time) are the same whoever else asked for the value, at 2, 6 and 12 asks', async () => {
+  const HOUR = 36e5, MID = Math.floor(T0 / DAY) * DAY + 12.5 * HOUR;
+  const run = async (n, spacing, value, others, start = MID) => {
+    clock = start; sent.length = 0; const h = makeHost(), b = await h.as('dana'); h.person('holder', 'driver', {email: 'held@example.com'}); const out = [];
+    for (let i = 0; i < n; i++) {
+      if (i) clock += spacing;
+      if (others) await new Browser(h).call('/api/auth/start', {contact: value}); // the holder, or a stranger, asks just before
+      await W.authCleanup(h.env); h.sql.exec('UPDATE account_sessions SET checked_at=' + clock);
+      const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text]); // status and body, which carries the retry time
+    }
+    return out;
+  };
+  for (const [n, spacing, start] of [[2, 1000, MID], [6, 10.5 * MIN, MID - 30 * MIN + MIN], [12, 16 * MIN, MID]]) { // six asks start at the top of an hour, so they share its bucket
+    const base = await run(n, spacing, 'free@example.com', false, start);
+    assert.ok(base.some(x => x[0] === 429) && base[0][0] === 202, n + ' asks: the baseline is accepted, then refused: ' + JSON.stringify(base.map(x => x[0])));
+    if (n === 2) assert.deepEqual(base.map(x => x[0]), [202, 429], 'the 60 s rule');
+    for (const [label, value, others] of [['held', 'held@example.com', false], ['holder asked just before', 'held@example.com', true], ['stranger asked just before', 'free@example.com', true]])
+      assert.deepEqual(await run(n, spacing, value, others, start), base, n + ' asks, ' + label);
+  }
+  // simultaneous asks by one member: one is accepted, the rest are told the time, and one request is recorded
+  for (const value of ['free@example.com', 'held@example.com']) {
+    clock = MID; sent.length = 0; const h = makeHost(), b = await h.as('dana'); h.person('holder', 'driver', {email: 'held@example.com'}); h.yield = true;
+    const rs = await Promise.all([0, 1, 2, 3].map(() => b.call('/api/account/contacts', {kind: 'email', value})));
+    assert.deepEqual(rs.map(r => r.status).sort(), [202, 429, 429, 429], value + ' ' + rs.map(r => r.text).join(' '));
+    assert.equal(h.n("SELECT sum(count) n FROM account_send_counts WHERE scope LIKE 'member:%' AND window='minute'"), 1, 'one attempt recorded');
+  }
 });
 await t('anonymous starts keep one identical reply at every cap', async () => {
   const h = makeHost(), texts = [];
