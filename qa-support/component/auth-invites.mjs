@@ -308,6 +308,27 @@ await t('Admin replacement: not for oneself, not by others, not onto a held cont
   expect(await replace(h, 'new@example.com', 'email', 'admin2'), 201); expect(await replace(h, '0412345678', 'phone'), 201);
   assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE member_id=? AND verified_at IS NOT NULL", h.ids.dana), 1);
 });
+await t('every second step needs an unexpired challenge, in the write itself (cleanup deletes it at its expiry)', async () => {
+  const flows = {
+    invite: async h => { const a = await invite(h, {email: 'n@example.com'}), b = await proved(h, a.token, 'n@example.com'); return () => redeem(b, a.token); },
+    link: async h => { const {token} = expect(await replace(h), 201).json, b = await linkBrowser(h, token, 'dana2@example.com'); return () => b.call('/api/auth/contact-link/redeem', {token, code: mailed('dana2@example.com')}); },
+    contact: async h => { const b = await h.as('dana'); await b.call('/api/account/contacts', {kind: 'email', value: 'dana2@example.com'}); return () => b.call('/api/account/contacts/verify', {kind: 'email', value: 'dana2@example.com', code: mailed('dana2@example.com')}); },
+    check: async h => { const b = await h.as('dana', {checkedAt: null, signedInKind: 'email'}); await b.call('/api/auth/check/start', {}); return () => b.call('/api/auth/check/verify', {code: mailed('dana@example.com')}); }
+  };
+  const state = h => JSON.stringify(['account_members', 'account_contacts', 'account_sessions', 'crew_invites'].map(x => h.sql.prepare('SELECT * FROM ' + x).all()));
+  for (const [name, flow] of Object.entries(flows)) for (const [what, change, want] of [
+    ['just inside', () => { clock = T0 + 10 * MIN - 1; }, 200], ['at expiry', () => { clock = T0 + 10 * MIN; }, 401],
+    ['expired under the read', h => { h.beforeBatch = () => h.sql.prepare('UPDATE account_challenges SET expires_at=?').run(clock); }, 401],
+    ['cleaned up under the read', h => { h.beforeBatch = () => h.sql.prepare('DELETE FROM account_challenges').run(); }, 401]
+  ]) {
+    clock = T0; sent.length = 0; const h = makeHost(), go = await flow(h); change(h); const before = state(h), r = await go();
+    assert.equal(r.status, want, name + ' ' + what + ' ' + r.text); if (want === 401) assert.equal(state(h), before, name + ' ' + what);
+  }
+  // a link that expires while its code is still live
+  clock = T0; const h = makeHost(), {token} = expect(await replace(h), 201).json; clock = T0 + 7 * DAY - MIN; sent.length = 0;
+  const b = await linkBrowser(h, token, 'dana2@example.com'), code = mailed('dana2@example.com'); clock = T0 + 7 * DAY;
+  expect(await b.call('/api/auth/contact-link/redeem', {token, code}), 401);
+});
 await t('revoking deletes the member\'s sessions, so restoring access does not revive an old cookie', async () => {
   const h = makeHost(), d = await h.as('dana'), admin = await h.as('admin'), p = '/api/account/members/' + h.ids.dana;
   expect(await admin.call(p, {version: 9, status: 'revoked'}, 'PATCH'), 409, 'stale_version'); expect(await d.call('/api/account/session'), 200);
