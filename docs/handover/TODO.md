@@ -28,7 +28,7 @@ Each of the 25 has a [branch result and remaining acceptance criterion](../valid
 | 19 | Responsibility and disputed damage | Track disputed damage, evidence, named reviewer, timing and resolution. Decided: liability is determined outside the app. [Owner decisions](../owner-decisions.md) |
 | 20 | Walkaround video | Link the preserved original to a new inspection. Accept the prior report with explicit signed-in confirmation and no new clip. Exercise camera and playback on fleet handsets. |
 | 21 | Low-data OneDrive upload | Defer transfers on metered links when requested. Resume an interrupted original, verify its digest, and qualify Graph/OneDrive against an authorised drive. |
-| 23 | Fine or damage enquiry | Look up the person holding a tank at a timestamp; export evidence and preserve its audit trail. Decided: 12 months, subject to confirmation and operator storage setup. [Owner decisions](../owner-decisions.md) |
+| 23 | Fine or damage enquiry | Look up the person holding a tank at a timestamp; export evidence and preserve its audit trail. Decided: 12 months, subject to operator storage setup. [Owner decisions](../owner-decisions.md) |
 | 25 | Two-driver check-in and ETA | Show outbound and inbound status, ETA and last update to the counterpart and scoped organiser. |
 | 26 | GPS while on shift | Record consent, collect a position while on shift, refresh every 15 minutes, show stale positions and end sharing on handover. Exercise the intended phone when locked. |
 | 27 | Crew status | Quick crew status including Arrived, On the move and Need help; show the assigned organiser the update. |
