@@ -1,6 +1,6 @@
 # Host proof for sign-in (Task 0 gate)
 
-Status: **run on a throwaway public ChatGPT Site on 2026-12-03.** All required checks passed; the host decision is still Avi's. The run proves `ctx.waitUntil` exists, not that background work completes.
+Status: **run on a throwaway public ChatGPT Site on 2026-12-03.** All required checks passed, and Avi chose to stay on ChatGPT Sites. The run proves `ctx.waitUntil` exists, not that background work completes.
 
 ## What it checks
 
@@ -53,4 +53,4 @@ Fit: Cloudflare: 17,280 requests per day is about 17% of the Free daily cap and 
 
 ## Decision
 
-Decision: pending
+Decision: **ChatGPT Sites** (Avi, 2026-12-03). Check hosting usage in the app in January 2027, before charges start on 2027-02-01.
