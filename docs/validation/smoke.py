@@ -5,6 +5,10 @@ import re
 import os
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -17,8 +21,9 @@ from session_fixture import fixture, member, members_env  # the one shared sessi
 
 @contextmanager
 def preview(root, members=()):
-    """Local preview with the fixture flag; `members` are seeded as real members with real sessions."""
-    cmd = ["node", "scripts/preview.mjs", "--host", "127.0.0.1", "--port", "0", "--local-admin-fixture"]
+    """Local preview with the fixture flag; `members` are seeded as real members with real sessions.
+    --real-sign-in: a browser sending no x-preview-member header is anonymous and signs in with a real emailed code."""
+    cmd = ["node", "scripts/preview.mjs", "--host", "127.0.0.1", "--port", "0", "--local-admin-fixture", "--real-sign-in"]
     process = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, text=True, env={**os.environ, **members_env(members)})
     try:
         startup = process.stdout.readline()
@@ -29,6 +34,17 @@ def preview(root, members=()):
     finally:
         process.terminate()
         process.wait(timeout=10)
+
+
+def emailed_code(origin, address):
+    """The six-digit code the preview's captured email provider got for this address."""
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(origin + "/__preview/mail?to=" + urllib.parse.quote(address)) as reply:
+                return json.loads(reply.read())["code"]
+        except urllib.error.HTTPError:
+            time.sleep(0.1)
+    raise AssertionError("no code was emailed to " + address)
 
 
 PENDING = [member(role, None, "pending") for role in ("organiser", "driver", "bochur")]
@@ -73,7 +89,24 @@ def verify(origin, browser):
     fallback = invitation.locator("[data-invite-link] input")
     link = fallback.input_value() if fallback.is_visible() else owner.evaluate("navigator.clipboard.readText()")
     assert link.startswith(origin + "/join#invite=")
-    print("PASS one local invitation link created for its intended recipient (redemption returns with the invite task)")
+    print("PASS one local invitation link created for its intended recipient")
+
+    # The invited person has no ChatGPT and no header: they sign in with the emailed code and finish setup.
+    newcomer_context = browser.new_context()
+    newcomer_context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
+    newcomer = newcomer_context.new_page()
+    newcomer.on("pageerror", lambda error: errors.append(str(error)))
+    newcomer.goto(link)
+    newcomer.get_by_label("Phone number or email").fill("new-member@example.invalid")
+    newcomer.get_by_role("button", name="Send code").click()
+    newcomer.get_by_label("6-digit code").fill(emailed_code(origin, "new-member@example.invalid"))
+    newcomer.get_by_role("button", name="Sign in", exact=True).click()
+    newcomer.get_by_label("Your display name").fill("New Member")
+    newcomer.get_by_role("button", name="Finish setup").click()
+    expect(newcomer.locator("h1")).to_have_text("Driver home")
+    owner.reload()
+    expect(owner.locator("#invite-history [data-invite-id]").filter(has_text="new-member@example.invalid")).to_contain_text("Accepted")
+    print("PASS the invitation was accepted through the real sign-in: emailed code, Finish setup, driver home, Admin history shows Accepted")
 
     owner.goto(origin + "/practice")
     expect(owner.locator("#persona")).to_be_visible()
