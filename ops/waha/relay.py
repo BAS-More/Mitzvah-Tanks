@@ -450,13 +450,11 @@ class Relay:
         except RELAY_ERRORS as err:self.note_code_problem('Code step failed ('+failure_name(err)+')')
     def tick_codes(self):
         if self.cfg.get('enableCodes') is not True:return 'off'
-        self.keepalive()
         self.settle_codes()
         if self.connection()!='paired':return 'unavailable'
         self.code_pass()
         return 'ready'
     def tick(self,now=None):
-        self.keepalive()
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
         self.report()
@@ -470,7 +468,6 @@ class Relay:
         self.receipts()
         self.flush()
         if self.cfg['enableSends']:
-            self.keepalive()
             job=self.worker(action='claim').get('job')
             if job:self.send(job)
         return 'ready'
