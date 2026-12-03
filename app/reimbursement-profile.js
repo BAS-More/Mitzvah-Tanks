@@ -114,14 +114,14 @@ function rbCheckPrompt(){
     const reason=async reply=>{let error='';try{error=(await reply.json()).error}catch{}return error};
     watch.observe(body,{childList:true});
     d.addEventListener('close',onClose);
-    form.querySelector('[data-rb-check-cancel]').addEventListener('click',()=>{if(form.isConnected)d.close();else finish(false)});
+    form.querySelector('[data-rb-check-cancel]').addEventListener('click',()=>{const here=form.isConnected;finish(false);if(here)d.close()}); // cancelled before the dialog closes, so a late answer cannot change it
     form.addEventListener('submit',async event=>{
       event.preventDefault();
       const button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
       const here=document.activeElement;
       try{
         const reply=await post('verify',{code:form.elements.code.value.trim()});form.elements.code.value='';
-        if(reply.ok){confirmed=true;if(form.isConnected)d.close();else finish(false);return}
+        if(reply.ok){if(!finished&&d.open&&form.isConnected){confirmed=true;d.close()}else finish(false);return}
         const error=await reason(reply);
         status.textContent=rbCheckText(error||(reply.status===401?'wrong_or_expired_code':''))||'Could not confirm the code. Try again later.';
       }catch{status.textContent='Could not reach the workspace. Check your connection and try again.'}

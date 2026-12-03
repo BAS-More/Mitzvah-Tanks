@@ -174,10 +174,19 @@ async function accountInviteAdmin(refresh = false) {
   try {
     const [positionResult,inviteResult]=await Promise.all([api('positions'),accountInviteApi()]);
     if (revision!==inviteAdminRevision || !isInviteAdminPage()) return;
+    // A refresh leaves the recipient fields alone unless the positions they offer have changed.
+    const redraw=!inviteRows.length || JSON.stringify(positionResult.positions)!==JSON.stringify(invitePositionOptions);
     invitePositionOptions=positionResult.positions;
     inviteHistory=inviteResult.invites;
     if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
-    if (inPlace) { inviteRenderRows(); inviteRenderHistory(); }
+    if (inPlace) {
+      if (redraw) {
+        const at=document.activeElement,key=at?.closest('[data-invite-row]')?.dataset.inviteRow,name=at?.name;
+        inviteRenderRows();
+        if (key && name) document.querySelector('[data-invite-row="'+key+'"] [name="'+name+'"]')?.focus();
+      }
+      inviteRenderHistory();
+    }
     else { inviteRenderAdminPage(); pageShown('Invite people'); }
   } catch(err) {
     if (revision!==inviteAdminRevision || !isInviteAdminPage()) return;

@@ -90,6 +90,16 @@ const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
  assert.equal(a.document.querySelectorAll('[data-invite-email]').length,0,'no email draft for a phone-only invitation');
  let wa='';a.open=u=>wa=u;await a.inviteHistoryAction(a.document.querySelector('[data-invite-whatsapp]'));assert.match(wa,/^https:\/\/wa\.me\/61412345678\?text=/);assert.doesNotMatch(decodeURIComponent(wa),/null/);assert.match(decodeURIComponent(wa),/\+61412345678/);
  assert.match(a.accountInviteError({message:'both_contacts_required'}),/both/);assert.match(a.accountInviteError({message:'invalid_phone'}),/phone/);await shut(a);}
+// A history refresh leaves the recipient form alone while the positions are unchanged; a changed list keeps the place and the value.
+{const q=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;let opts=[{id:'driver',name:'Driver',baseRole:'driver'}];
+ q.fetch=async path=>path==='/api/account/positions'?Response.json({positions:opts}):Response.json({invites:[]});
+ q.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'}");await q.accountInviteAdmin();
+ const field=()=>q.document.querySelector('[data-invite-row] [name="name"]'),type=v=>{const i=field();i.focus();i.value=v;interactive(q,'input',i)};
+ const before=field(),first=q.accountInviteAdmin(true);type('Half');await first;
+ assert.equal(field(),before,'the same field is still there');assert.equal(q.document.activeElement,before);assert.equal(field().value,'Half');
+ opts=[...opts,{id:'cust-1',name:'Stock lead',baseRole:'organiser'}];const second=q.accountInviteAdmin(true);type('Half typed');await second;
+ assert.equal(q.document.querySelectorAll('[data-invite-row] option[value="cust-1"]').length,1,'the new position is offered');
+ assert.equal(q.document.activeElement,field(),'focus is kept on the same field');assert.equal(field().value,'Half typed');await shut(q);}
 // Item 5: a 401 from the preview is not always an ended session. A member who is still signed in is told so and can switch account.
 {const mk=()=>new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
  const fetcher=live=>async path=>path==='/api/invites/preview'?Response.json({error:'unauthenticated'},{status:401}):live?Response.json({account:{id:'m',status:'active',role:'driver',name:'Dana Driver',email:'dana@example.invalid'}}):Response.json({error:'unauthenticated'},{status:401});

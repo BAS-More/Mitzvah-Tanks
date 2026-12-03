@@ -180,7 +180,10 @@ with sync_playwright() as pw:
   st['whatsapp']=False;messages=[]
   pg.reload();expect(pg.get_by_text('WhatsApp is unavailable. Use email instead.')).to_be_visible()  # shown before anything is typed
   for number in('0412 345 678','0499 888 777'):
-   pg.get_by_label('Phone number or email').fill(number);pg.get_by_role('button',name='Send code').click()
+   # the message from the page load is cleared first, so it cannot stand in for the answer to this submission
+   pg.evaluate("document.getElementById('signin-status').textContent=''");pg.get_by_label('Phone number or email').fill(number)
+   with pg.expect_response('**/api/auth/start') as asked:pg.get_by_role('button',name='Send code').click()
+   assert asked.value.status==503
    note=pg.get_by_text('WhatsApp is unavailable. Use email instead.');expect(note).to_be_visible();messages.append(note.inner_text());assert pg.get_by_label('6-digit code').count()==0
   assert messages[0]==messages[1];shot('5-whatsapp-unavailable')
   pg.get_by_label('Phone number or email').fill('name@example.com');pg.get_by_role('button',name='Send code').click();expect(pg.get_by_label('6-digit code')).to_be_visible()
@@ -395,12 +398,15 @@ with sync_playwright() as pw:
   row=pg.locator('[data-member-id="p2"]')
   ck('M8 member buttons name the person',row.get_by_role('button',name='Save position for Rachel').count()==1 and row.get_by_role('button',name='Revoke access for Rachel').count()==1 and row.get_by_role('button',name='Replace contact for Rachel').count()==1,[x.get_attribute('aria-label') for x in row.get_by_role('button').all()])
   ck('M8 pending member names the person',pg.locator('[data-member-id="p3"]').get_by_role('button',name='Approve access for Sam').count()==1)
-  pg.keyboard.press('Shift');pg.locator('#signout').focus()
+  drawn=lambda sel:pg.evaluate("s=>{const c=getComputedStyle(document.querySelector(s));return c.outlineStyle!=='none'&&parseFloat(c.outlineWidth)>0}",sel)
+  pg.locator('a.brand').focus();pg.keyboard.press('Tab')
+  ck('M7 focus ring on the dark header is drawn',act().startswith('button#signout') and drawn('#signout'),act())
   lum=lambda c:pg.evaluate("""c=>{const m=c.match(/[\\d.]+/g).map(Number),f=v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4},l=(0.2126*f(m[0])+0.7152*f(m[1])+0.0722*f(m[2]));return l}""",c)
   ratio=lambda a,bg:(max(lum(a),lum(bg))+.05)/(min(lum(a),lum(bg))+.05)
   ring=pg.evaluate("getComputedStyle(document.getElementById('signout')).outlineColor")
   ck('M7 focus ring on the dark header is at least 3:1',ratio(ring,'rgb(18, 37, 65)')>=3,(ring,ratio(ring,'rgb(18, 37, 65)')))
-  pg.keyboard.press('Tab');pg.locator('#member-search').focus()
+  pg.locator('[data-reload-members]').focus();pg.keyboard.press('Tab')
+  ck('M7 focus ring on a white card is drawn',act().startswith('input#member-search') and drawn('#member-search'),act())
   ring=pg.evaluate("getComputedStyle(document.getElementById('member-search')).outlineColor")
   ck('M7 focus ring on a white card is at least 3:1',ratio(ring,'rgb(255, 255, 255)')>=3 and ratio(ring,'rgb(245, 247, 250)')>=3,(ring,ratio(ring,'rgb(255, 255, 255)'),ratio(ring,'rgb(245, 247, 250)')))
   edge=pg.evaluate("getComputedStyle(document.getElementById('member-search')).borderTopColor")
@@ -437,7 +443,8 @@ with sync_playwright() as pw:
       if held:break
       pg.wait_for_timeout(20)
   submit_held();ck('M3 the replacement is on its way',len(held)==1,len(held))
-  box.locator('[data-replace-close]').dispatch_event('click');pg.keyboard.press('Escape');pg.keyboard.press('Escape');pg.keyboard.press('Escape')
+  box.locator('[data-replace-close]').dispatch_event('click');ck('M3 Cancel does not close it while the link is made',box.evaluate('d=>d.open'))
+  pg.keyboard.press('Escape');ck('M3 nor does Escape',box.evaluate('d=>d.open'));pg.keyboard.press('Escape');pg.keyboard.press('Escape')
   if held:held.pop().fulfill(status=201,json={'token':'U'*43})
   try:expect(pg.get_by_label('One-time link')).to_be_visible(timeout=3000);shown=True
   except AssertionError:shown=False
@@ -457,7 +464,40 @@ with sync_playwright() as pw:
   # a failure leaves the dialog closable
   submit_held()
   if held:held.pop().fulfill(status=400,json={'error':'invalid_contact'})
-  expect(box.locator('[data-replace-status]')).not_to_be_empty();pg.keyboard.press('Escape');expect(box).to_have_count(0)
+  expect(box.locator('[data-replace-status]')).not_to_be_empty();ck('M3 the dialog stays open with the message',box.evaluate('d=>d.open'))
+  pg.keyboard.press('Escape');expect(box).to_have_count(0)
+  # no answer at all: after the time limit the dialog can be closed, and nothing is claimed about the replacement
+  submit_held();pg.clock.fast_forward(31000);expect(box.locator('[data-replace-status]')).to_contain_text('not known whether')
+  ck('A timeout never says nothing happened','nothing' not in box.inner_text().lower(),box.inner_text());ck('A timeout: Cancel and Create link work again',box.locator('[data-replace-close]').is_enabled() and box.get_by_role('button',name='Create link').is_enabled())
+  pg.keyboard.press('Escape');expect(box).to_have_count(0);held.clear()
+  # the browser closed the dialog and the answer comes before the queued close event
+  FORCED="""async([status,body])=>{const f=window.fetch;let answer;window.fetch=(u,o)=>/members\/.*\/contact$/.test(String(u))?new Promise(r=>answer=r):f(u,o);
+   document.querySelector('[data-member-id="p2"] [data-replace-contact]').click();const d=document.getElementById('replace-dialog'),form=d.querySelector('form');
+   form.elements.kind.value='email';form.elements.value.value='z@example.invalid';form.requestSubmit();window.fetch=f;
+   d.close();answer({ok:status<300,status,clone(){return this},json:async()=>body});await new Promise(r=>d.addEventListener('close',r,{once:true}));await 0}"""
+  for status,body,sel in((201,{'token':'X'*43},'[name=link]'),(400,{'error':'invalid_contact'},'[data-replace-status]:not(:empty)')):
+   pg.evaluate(FORCED,[status,body]);ck('A forced close: the %d answer is still shown'%status,box.count()==1 and box.evaluate('d=>d.open') and box.locator(sel).count()==1,box.count())
+   if box.count():
+    ck('A forced close: focus is in the dialog',pg.evaluate("!!document.activeElement.closest('#replace-dialog')"),act());box.locator('[data-replace-close]').click();expect(box).to_have_count(0)
+  # (e) the session really ended: no link over the sign-in screen. A read that only failed keeps it; another person never sees it.
+  def again(**kw):
+   st.update(kw);pg.evaluate('loadSession()')
+  def back():
+   again(session=True,sessionFail=None);expect(row).to_be_visible()
+  def made(letter):
+   with pg.expect_response('**/api/account/members/*/contact'):held.pop().fulfill(status=201,json={'token':letter*43})
+   pg.evaluate('new Promise(r=>{const c=new MessageChannel();c.port1.onmessage=r;c.port2.postMessage(0)})')
+  signin=pg.get_by_role('heading',name='Sign in to your workspace')
+  submit_held();again(session=None);expect(signin).to_be_attached();made('Y');ck('E an ended session: no link over the sign-in screen',box.count()==0 and pg.content().count('Y'*43)==0,box.count())
+  if box.count():pg.evaluate("document.getElementById('replace-dialog').remove()")
+  back();submit_held();again(sessionFail=503);expect(pg.get_by_role('heading',name='Workspace unavailable')).to_be_attached();made('Z');ck('E a failed read keeps the link',pg.get_by_label('One-time link').count()==1)
+  again(sessionFail=None);expect(row).to_be_attached();ck('E and it stays when the same person is read again',pg.get_by_label('One-time link').count()==1);again(session=None);expect(signin).to_be_attached()
+  ck('E a link on screen goes when the session ends',box.count()==0)
+  if box.count():pg.evaluate("document.getElementById('replace-dialog').remove()")
+  back();submit_held();made('Q');again(sessionFail=503);expect(pg.get_by_role('heading',name='Workspace unavailable')).to_be_attached()
+  admin['id']='b9';again(sessionFail=None);expect(pg.get_by_role('heading',name='Admin home')).to_be_attached();ck('E a link on screen goes when another person is read after a failed read',box.count()==0)
+  if box.count():pg.evaluate("document.getElementById('replace-dialog').remove()")
+  admin['id']='a1';back()
   pg.unroute('**/api/account/members/*/contact')
   # -- Revoke keeps keyboard place
   pg.on('dialog',lambda d:d.accept())
@@ -543,10 +583,79 @@ with sync_playwright() as pw:
   ck('no script errors',not errs,errs)
   cx.close()
   return fails
+ # ---- answers that come late, or not at all ----
+ def late_scenario():
+  st={'session':None,'start':[],'confirm':[]};held=[]
+  admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'admin@example.invalid','name':'Admin Person','positionId':'admin','positionName':'Admin'}
+  cx=b.new_context(service_workers='block',base_url=base);pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
+  pg.on('pageerror',lambda err:errs.append(str(err)));pg.clock.install(time=datetime(2026,12,3,12,0,0))
+  def handle(r):
+   uri=r.request.url[len(base):];method=r.request.method
+   if fulfill_shared_account_request(r,uri):return
+   if uri=='/api/account/session':
+    r.fulfill(json={'account':dict(admin)}) if st['session'] else r.fulfill(status=401,json={'error':'unauthenticated'});return
+   if uri=='/api/auth/options':r.fulfill(json={'whatsapp':True});return
+   if uri=='/api/auth/start':
+    if st['start']:held.append(r) if st['start'].pop(0)=='hold' else None;return
+    r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/auth/check/start':r.abort();return
+   if uri=='/api/account/contacts' and method=='GET':r.fulfill(json={'contacts':[{'kind':'phone','value':'61412345678','verified':True}],'checkedAt':None,'checkRecent':False});return
+   if uri=='/api/account/contacts':r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/account/contacts/verify':r.fulfill(status=403,json={'error':'check_required'});return
+   if uri=='/api/account/positions':r.fulfill(json={'features':[],'positions':[]});return
+   if uri=='/api/account/members':r.fulfill(json={'members':[dict(admin)]});return
+   r.fulfill(body=html if uri.startswith('/home/') or uri=='/' else '',content_type='text/html')
+  cx.route(base+'/**',handle)
+  fails=[]
+  def ck(name,ok,detail=''):
+   if not ok:fails.append(name+' -> '+str(detail));print('  RED:',name,detail)
+  def waiting():
+   for _ in range(150):
+    if held:return
+    pg.wait_for_timeout(20)
+   raise AssertionError('the request was not made')
+  def turn():pg.evaluate('new Promise(r=>{const c=new MessageChannel();c.port1.onmessage=r;c.port2.postMessage(0)})')
+  # a resend answered after the person chose another way to sign in
+  for status,body in((202,{'sent':True}),(503,{'error':'sign_in_unavailable'})):
+   pg.goto(base+'/');pg.get_by_label('Phone number or email').fill('0412 345 678');pg.get_by_role('button',name='Send code').click();expect(pg.get_by_label('6-digit code')).to_be_visible()
+   pg.clock.run_for(61000);st['start']=['hold'];pg.get_by_role('button',name='Send code again').click();waiting()
+   pg.locator('[data-signin-other]').click();expect(pg.locator('#signin-start')).to_be_visible();before=pg.locator('#signin-status').text_content()
+   with pg.expect_response('**/api/auth/start'):held.pop().fulfill(status=status,json=body)
+   turn();ck('a late resend answer (%d) leaves the new form alone'%status,pg.locator('#signin-status').text_content()==before and not errs,(pg.locator('#signin-status').text_content(),errs));errs.clear()
+  # a code request that never answers
+  pg.goto(base+'/');pg.get_by_label('Phone number or email').fill('0412 345 678');st['start']=['hold'];pg.get_by_role('button',name='Send code').click();waiting();pg.clock.fast_forward(31000)
+  try:expect(pg.locator('#signin-status')).to_contain_text('not known whether a code was sent');ck('the form works again after the time limit',pg.get_by_role('button',name='Send code').is_enabled())
+  except AssertionError:ck('a hung code request ends with a message',False,pg.locator('#signin-status').text_content())
+  held.clear()
+  # the extra check is cancelled while a contact is confirmed: the step stays, and nothing is claimed about the code
+  st['session']=True;pg.goto(base+'/');expect(pg.get_by_role('heading',name='Admin home')).to_be_visible();pg.get_by_text('My account').click()
+  cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
+  pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
+  dlg=pg.locator('#check-dialog');expect(dlg).to_contain_text('Could not reach');dlg.get_by_role('button',name='Cancel').click();expect(dlg).to_have_count(0)
+  try:expect(pg.locator('[data-contact-verify] [data-contact-status]')).to_contain_text('not completed')
+  except AssertionError:ck('a cancelled check keeps the contact step',False,pg.locator('[data-account-contacts]').inner_text())
+  ck('it does not say the code was replaced for certain',pg.get_by_text('The extra check replaced your code.').count()==0)
+  ck('the step works again',pg.locator('[data-contact-verify]').count()==1 and pg.get_by_role('button',name='Verify contact').is_enabled())
+  # Cancel, then the verification of the check arrives before the queued close event: it stays cancelled
+  late=pg.evaluate("""async()=>{const f=window.fetch;let answer;window.fetch=async(u,o)=>String(u).endsWith('/check/verify')?new Promise(r=>answer=r):String(u).endsWith('/check/start')?new Response('{"sent":true}',{status:202}):f(u,o);
+   const done=accountSignInCheckPrompt(),d=document.getElementById('check-dialog'),form=d.querySelector('form');form.elements.code.value='654321';form.requestSubmit();
+   await Promise.resolve();d.querySelector('[data-check-cancel]').click();answer({ok:true,status:200,json:async()=>({checked:true})});const value=await done;window.fetch=f;return value}""")
+  ck('a late check answer does not undo Cancel',late is False,late)
+  # the same for the repayment details prompt, which runs on another page with a shared dialog
+  source=open(os.path.join(os.environ.get('MT_APP_ROOT',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..')),'app','reimbursement-profile.js'),encoding='utf-8').read()
+  q=cx.new_page();q.set_content('<dialog id="dlg"><div class="modalBody"></div></dialog>')
+  q.add_script_tag(content="function dialog(t,h){const d=document.getElementById('dlg');d.querySelector('.modalBody').innerHTML=h;if(!d.open)d.showModal()}\n"+source)
+  late=q.evaluate("""async()=>{let answer;window.fetch=async u=>String(u).endsWith('/verify')?new Promise(r=>answer=r):new Response('{}',{status:202});
+   const done=rbCheckPrompt(),d=document.getElementById('dlg');d.querySelector('form').elements.code.value='654321';d.querySelector('form').requestSubmit();
+   await Promise.resolve();d.querySelector('[data-rb-check-cancel]').click();answer({ok:true,status:200,json:async()=>({})});return await done}""")
+  ck('a late answer does not undo Cancel of the repayment check',late is False,late)
+  ck('no script errors',not errs,errs);cx.close()
+  return fails
  for w,h in((375,740),):
-  bad=a11y_scenario(w,h)
+  bad=late_scenario()+a11y_scenario(w,h)
  assert not bad,'accessibility checks failed:\n  '+'\n  '.join(bad)
  print('PASS accessibility: focus after re-renders, page titles and headings, live regions, names for repeated buttons, focus and border contrast, invite draft asks phone invitees to save the sender (375 px)')
  assert not errors,errors
+ print('PASS late and missing answers: resend, code request, contact step, extra checks, one-time link')
  print('PASS four canonical homes, active Admin-only sample, install controls, approve, revoke and restore, settings redirect')
  b.close()

@@ -46,6 +46,40 @@ with sync_playwright() as pw:
  p.locator('nav').get_by_role('link',name='Members').click()
  row=p.locator('[data-member-id="bon"]');row.get_by_role('combobox').select_option('custom-id');row.get_by_role('button',name='Save position').click()
  expect(p.get_by_text('Access updated for Ben.')).to_be_visible()
+ # a stale save whose fresh list arrives while another position is being edited
+ other=dict(id='other-id',name='Other Crew',baseRole='organiser',version=1,builtin=False,tank='',grants={});positions.append(other)
+ p.locator('nav').get_by_role('link',name='Settings').click();p.get_by_label('Position to edit').select_option('custom-id')
+ saves=[];lists=[]
+ p.route('**/api/account/positions/*',lambda r:(saves.append(r.request.post_data_json),r.fulfill(status=409,json={'error':'stale_version'})))
+ p.route('**/api/account/positions',lambda r:lists.append(r))
+ p.get_by_role('button',name='Save position').click()
+ for _ in range(100):
+  if lists:break
+  p.wait_for_timeout(20)
+ p.get_by_label('Position to edit').select_option('other-id');p.get_by_label('Position name',exact=True).fill('Half typed')
+ other['version']=2
+ lists.pop().fulfill(json={'positions':positions,'features':features});p.wait_for_function("accountPositions.find(x=>x.id==='other-id')?.version===2")
+ expect(p.get_by_label('Position name',exact=True)).to_have_value('Half typed');expect(p.locator('#position-feedback')).not_to_contain_text('latest settings are shown')
+ p.get_by_role('button',name='Save position').click()
+ for _ in range(100):
+  if len(saves)==2:break
+  p.wait_for_timeout(20)
+ assert saves[1]['version']==1 and saves[1]['name']=='Half typed','a draft is sent with the version it was made from, not the newer one'
+ for _ in range(100):
+  if lists:break
+  p.wait_for_timeout(20)
+ # the same position, not left: the latest settings are shown
+ lists.pop().fulfill(json={'positions':positions,'features':features});expect(p.locator('#position-feedback')).to_contain_text('latest settings are shown')
+ expect(p.get_by_label('Position name',exact=True)).to_have_value('Other Crew')
+ # a list that cannot be read is announced by the live line; Try again stays with the content
+ p.locator('nav').get_by_role('link',name='Members').click();p.locator('nav').get_by_role('link',name='Settings').click()
+ for _ in range(100):
+  if len(lists)>=2:break
+  p.wait_for_timeout(20)
+ for r in lists:r.fulfill(status=503,json={'error':'unavailable'})
+ expect(p.locator('#position-feedback')).to_have_text('Positions could not be loaded.');expect(p.locator('#positions-content').get_by_role('button',name='Try again')).to_be_visible()
+ expect(p.locator('#positions-content')).not_to_contain_text('could not be loaded')
+ p.unroute('**/api/account/positions');p.get_by_role('button',name='Try again').click();expect(p.get_by_label('Position to edit')).to_be_visible();expect(p.locator('#position-feedback')).to_have_text('')
  assert not errors,errors
  print('PASS Admin-only Phones link, position creation with tank+scoped grants, edit version, assignment/readback, mobile layout')
  b.close()

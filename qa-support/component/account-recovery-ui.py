@@ -232,6 +232,16 @@ def until(w, what, ms=10000):
     return what()
 
 
+def settled(w):
+    # A request made now is handled after every request the page has already made, so a check that nothing was sent can follow it.
+    w.pg.evaluate("fetch('/api/auth/options',{method:'POST'}).then(r=>r.json()).then(()=>0)")
+
+
+def count_answers(w):
+    # window.__answers goes up once the page has had an answer to a recovery request AND a whole turn to act on it.
+    w.pg.evaluate("window.__answers=0;(()=>{const call=accountRecoveryCall;accountRecoveryCall=async(...a)=>{const v=await call(...a);const c=new MessageChannel();c.port1.onmessage=()=>{window.__answers++};c.port2.postMessage(0);return v}})()")
+
+
 def lost_button(w, kind):
     return w.pg.get_by_role('button', name=re.compile('^I have lost this contact: ' + kind))
 
@@ -271,8 +281,9 @@ with sync_playwright() as pw:
         for tag, kw in [('a driver', dict(role='driver')), ('an Admin with one contact', dict(contacts=('phone',))), ('an Admin with one contact (email)', dict(contacts=('email',)))]:
             w = World(b, **kw).home().account()
             expect(w.pg.locator('[data-account-contacts]')).to_contain_text('Verified' if 'phone' in kw.get('contacts', ('phone',)) else 'Not added')
-            w.pg.wait_for_timeout(300)
-            ck('not shown to ' + tag, w.pg.get_by_text('I have lost this contact').count() == 0 and w.pg.locator('[data-account-recovery-start]').inner_text().strip() == '' if w.pg.locator('[data-account-recovery-start]').count() else True, w.text())
+            settled(w)  # the buttons are painted in the same turn as the contacts above
+            ck('not shown to ' + tag, w.pg.get_by_text('I have lost this contact').count() == 0, w.text())
+            ck('the place for it is empty for ' + tag, all(x.strip() == '' for x in w.pg.locator('[data-account-recovery-start]').all_inner_texts()))
             ck('nothing is asked of the recovery routes for ' + tag, not [c for c in w.calls if c[1].startswith('/')], w.calls)
             w.close()
         # an Admin whose contact is not verified
@@ -377,7 +388,7 @@ with sync_playwright() as pw:
         expect(w.pg.locator('[data-recovery-status]')).to_contain_text('Starting')
         ck('while starting the button is off', w.pg.get_by_role('button', name='Start replacement').is_disabled())
         w.pg.get_by_role('button', name='Start replacement').click(force=True)
-        w.pg.wait_for_timeout(150)
+        settled(w)
         ck('one start request, whatever the clicks', [c for c in w.calls if c[1] == '/' and c[0] == 'POST'] == [('POST', '/', {'kind': 'phone', 'value': '0400 000 099'})], w.calls)
         w.recovery = {'kind': 'phone', 'value': '61400000099', **w.times()}
         w.release('', 201, {'recovery': w.recovery})
@@ -407,7 +418,7 @@ with sync_playwright() as pw:
         (429, 'too_many_requests', 'Try again after', 'new'),
         (403, 'recovery_code_required', 'Send a new code', 'send'),
         (409, 'request_cancelled', 'cancelled while it was being set up', 'send'),
-        (503, 'email_unavailable', 'not started', 'send'),
+        (503, 'email_unavailable', 'not started', 'new'),
         (409, 'two_contacts_required', 'verified', 'ended'),
         (403, 'forbidden', 'only available to Admins', 'ended'),
         (409, 'request_open', 'already have', 'open'),
@@ -473,6 +484,18 @@ with sync_playwright() as pw:
             if tag == '409 request_cancelled':
                 w.shot('6-cancelled-while-starting')
             w.close()
+        # email back up: the same form, with the same code, starts the request (the server kept the code); a code that was used up is asked for again
+        w = World(b)
+        w.home()
+        to_new_step(w)
+        w.pg.locator('[data-recovery-form=start] [name=value]').fill('0400 000 099')
+        w.script[''] = [(503, {'error': 'email_unavailable'})]
+        w.pg.get_by_role('button', name='Start replacement').click()
+        expect(w.pg.locator('[data-recovery-status]')).to_contain_text('not started')
+        w.pg.get_by_role('button', name='Start replacement').click()
+        expect(w.pg.get_by_role('heading', name='Contact replacement in progress')).to_be_visible()
+        ck('an email outage needs no second code when the first is still good', w.paths('POST').count('/code') == 1, w.paths('POST'))
+        w.close()
         # the outcome of a start that could not be confirmed is read back: here the request did start
         for how in ['abort', (503, {'error': 'account_store_unavailable'})]:
             w = World(b)
@@ -540,11 +563,12 @@ with sync_playwright() as pw:
         ck('My account points to the open request instead of the buttons', 'open request' in w.text('[data-account-recovery-start]').lower(), w.text('[data-account-recovery-start]'))
         w.tick(DAY - 5000, jump=True)
         ck('just before it is ready: still waiting', w.pg.get_by_role('button', name=re.compile('^Complete')).count() == 0)
+        w.pg.locator('#member-search').focus()
         w.tick(6000, jump=True)
         expect(w.pg.get_by_role('button', name=re.compile('^Complete'))).to_be_visible()
         t = w.text('[data-account-recovery-banner]')
         ck('ready: says it can be completed now and until when', 'now' in t and '11 Dec 2026' in t, t)
-        ck('ready: the page did not move focus on its own', (w.focus() or {}).get('tag') != 'button' or True)
+        ck('ready: the page did not move focus on its own', (w.focus() or {}).get('id') == 'member-search', w.focus())
         w.no_overflow('ready')
         w.shot('7-ready')
         # expired: the server no longer shows it
@@ -553,10 +577,10 @@ with sync_playwright() as pw:
         note = w.pg.locator('#account-recovery-note')
         expect(note).to_be_visible()
         t = w.text('#account-recovery-note')
-        ck('expired: says it ran out of time and how to go on', 'ran out of time' in t and 'start' in t.lower(), t)
+        ck('expired: does not claim why it closed, and says where to look', 'no longer open' in t and 'completed' in t and 'Nothing was changed' not in t and 'Check My account' in t, t)
         ck('expired: no Complete or Cancel left', w.pg.get_by_role('button', name=re.compile('^Complete|^Cancel the request')).count() == 0)
         ck('expired: the page did not take focus from the person', (w.focus() or {}).get('id') != 'account-recovery-note', w.focus())
-        ck('expired: announced once, by the status line', 'ran out of time' in w.text('[data-account-recovery-live]'), w.text('[data-account-recovery-live]'))
+        ck('expired: announced once, by the status line', 'no longer open' in w.text('[data-account-recovery-live]'), w.text('[data-account-recovery-live]'))
         w.shot('8-expired')
         w.pg.get_by_role('button', name='OK', exact=True).click()
         expect(note).to_have_count(0)
@@ -708,7 +732,21 @@ with sync_playwright() as pw:
         w = World(b, recovery=open_request()).home()
         w.recovery = None
         w.pg.get_by_role('button', name='Cancel the request to replace your lost phone').click()
-        expect(w.pg.locator('#account-recovery-note')).to_contain_text('already')
+        expect(w.pg.locator('#account-recovery-note')).to_contain_text('no longer open')
+        t = w.text('#account-recovery-note')
+        ck('cancel of a closed request: does not say why it closed or that nothing changed', 'completed' in t and 'nothing' not in t.lower(), t)
+        w.close()
+        # it was completed in another tab: the contacts on screen are read again, and what was being typed stays
+        w = World(b, recovery=open_request()).home().account()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('+61412345678')
+        w.pg.locator('[data-contact-form] [name=value]').fill('half typed')
+        w.recovery = None
+        w.contacts[0]['value'] = '61400000099'
+        w.pg.get_by_role('button', name='Cancel the request to replace your lost phone').click()
+        expect(w.pg.locator('#account-recovery-note')).to_be_visible()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('+61400000099')
+        ck('and the old contact is gone', '61412345678' not in w.text('[data-account-contacts]'), w.text('[data-account-contacts]'))
+        ck('and a half typed contact is kept', w.pg.locator('[data-contact-form] [name=value]').input_value() == 'half typed')
         w.close()
         # cancel fails: the request stays and there is a way on
         for how, text in [((503, {'error': 'account_store_unavailable'}), 'unavailable'), ('abort', 'connection')]:
@@ -745,9 +783,10 @@ with sync_playwright() as pw:
     def member_list():
         name = '<img src=x onerror="window.__pwn=1">Rachel'
         rec = {'kind': 'phone', **{k: v for k, v in open_request().items() if k.endswith('At')}}
-        w = World(b, members=[{'id': 'r2', 'status': 'active', 'role': 'admin', 'positionId': 'admin', 'version': 1, 'email': 'rachel@example.org', 'name': name, 'recovery': rec},
+        w = World(b, recovery=open_request(), members=[{'id': 'r2', 'status': 'active', 'role': 'admin', 'positionId': 'admin', 'version': 1, 'email': 'rachel@example.org', 'name': name, 'recovery': rec},
                               {'id': 'd3', 'status': 'active', 'role': 'driver', 'positionId': 'driver', 'version': 1, 'email': 'dan@example.org', 'name': 'Dan Cohen'}])
         w.pg.on('dialog', lambda d: d.accept())
+        w.admin['recovery'] = rec
         w.home()
         row = w.pg.locator('[data-member-id="r2"]')
         expect(row).to_be_visible()
@@ -758,6 +797,7 @@ with sync_playwright() as pw:
         ck('the name is text, not markup', w.pg.evaluate('window.__pwn') is None and w.pg.locator('[data-member-id="r2"] img').count() == 0 and '<img' in t)
         ck('a button names the request and the person', w.pg.get_by_role('button', name='Cancel contact replacement for ' + name).count() == 1, [x.get_attribute('aria-label') for x in row.locator('button').all()])
         ck('no cancel button on a member without a request', w.pg.locator('[data-member-id="d3"]').get_by_role('button', name=re.compile('^Cancel contact replacement')).count() == 0)
+        ck('your own row shows your open request', 'Contact replacement open' in squash(w.pg.locator('[data-member-id="a1"]').inner_text()), w.pg.locator('[data-member-id="a1"]').inner_text())
         ck('your own row has no cancel button for a request', w.pg.locator('[data-member-id="a1"]').get_by_role('button', name=re.compile('^Cancel contact replacement')).count() == 0)
         w.no_overflow('member list')
         w.shot('12-member-list')
@@ -766,9 +806,12 @@ with sync_playwright() as pw:
         dlg = w.pg.locator('#check-dialog')
         expect(dlg).to_be_visible()
         ck('the extra check is asked for', 'Confirm it is you' in dlg.inner_text())
+        asked = [c for c in w.calls if c[1].startswith('admin-cancel')]
         dlg.get_by_role('button', name='Cancel').click()
         expect(w.pg.locator('#account-notice')).to_contain_text('The extra check was not completed. Nothing changed.')
-        ck('a skipped check cancelled nothing', all(not c[1].startswith('admin-cancel') or True for c in w.calls) and row.get_by_text('Contact replacement open').count() == 1)
+        settled(w)
+        ck('a skipped check sends no cancellation', len(asked) == 1 and [c for c in w.calls if c[1].startswith('admin-cancel')] == asked, w.calls)
+        ck('a skipped check leaves the request open', row.get_by_text('Contact replacement open').count() == 1)
         row.get_by_role('button', name=re.compile('^Cancel contact replacement')).click()
         dlg = w.pg.locator('#check-dialog')
         expect(dlg).to_be_visible()
@@ -798,7 +841,7 @@ with sync_playwright() as pw:
         w.home()
         w.cx.route(base + '/api/account/members/r2/recovery/cancel', lambda r: r.abort())
         w.pg.locator('[data-member-id="r2"]').get_by_role('button', name=re.compile('^Cancel contact replacement')).click()
-        expect(w.pg.locator('#account-notice')).to_contain_text('could not be cancelled')
+        expect(w.pg.locator('#account-notice')).to_contain_text('could not confirm whether the request was cancelled')
         w.close()
     scenario(member_list)
 
@@ -995,7 +1038,8 @@ with sync_playwright() as pw:
         w.pg.get_by_role('button', name='Complete replacement').click()
         ck('completion is on its way', until(w, lambda: '/complete' in w.held))
         w.pg.evaluate(press)
-        w.pg.wait_for_timeout(100)
+        settled(w)
+        expect(w.pg.locator('[data-recovery-status]').first).to_contain_text('being completed')
         ck('Cancel sends nothing while completion is on its way', '/cancel' not in w.paths('POST'), w.paths('POST'))
         w.release('/complete', 503, {'error': 'account_store_unavailable'})
         expect(w.pg.locator('[data-recovery-status]').first).to_contain_text('unavailable')
@@ -1007,7 +1051,8 @@ with sync_playwright() as pw:
         w.pg.evaluate(press)
         ck('cancel is on its way', until(w, lambda: '/cancel' in w.held))
         w.pg.get_by_role('button', name='Complete replacement').click()
-        w.pg.wait_for_timeout(100)
+        settled(w)
+        expect(w.pg.locator('[data-recovery-status]').first).to_contain_text('being cancelled')
         ck('Complete sends nothing while cancel is on its way', '/complete' not in w.paths('POST'), w.paths('POST'))
         w.release('/cancel', 200, {'cancelled': True})
         expect(w.pg.locator('#account-recovery-note')).to_contain_text('cancelled')
@@ -1015,13 +1060,14 @@ with sync_playwright() as pw:
         # the person changes while a cancel is on its way: its answer says nothing to the next person
         w = ready()
         w.script['/cancel'] = ['hold']
+        count_answers(w)
         w.pg.evaluate(press)
         ck('cancel is on its way (2)', until(w, lambda: '/cancel' in w.held))
         w.recovery = open_request('email', 'bee-new@example.invalid')
         switch_to_bee(w)
         expect(banner(w)).to_contain_text('bee-new@example.invalid')
         w.release('/cancel', 200, {'cancelled': True})
-        w.pg.wait_for_timeout(200)
+        ck('the late answer was acted on', until(w, lambda: w.pg.evaluate('window.__answers') == 1))
         ck("A's cancel answer does not hide B's request", 'bee-new@example.invalid' in w.text('[data-account-recovery-banner]'), w.text('[data-account-recovery-banner]'))
         ck('and B is not told it was cancelled', w.pg.locator('#account-recovery-note').count() == 0)
         w.close()
@@ -1048,6 +1094,158 @@ with sync_playwright() as pw:
         expect(w.pg.locator('[data-account-contacts]')).to_contain_text('+61400000099')
         w.close()
     scenario(after_completion)
+
+    # ===================================================================== what the server's clock says
+    def early_answer():
+        for tag, date in [('no Date', None), ('a Date', 300)]:
+            w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+            w.tick(1000)
+            w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+            w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+            w.pg.get_by_label('6-digit code').fill('111111')
+            w.script['/new-code'] = ['hold']
+            w.pg.get_by_role('button', name='Check code').click()
+            ck('the new code is asked for', until(w, lambda: '/new-code' in w.held))
+            ready = datetime.fromtimestamp((MS0 - 1000) / 1000, tz=timezone.utc)
+            head = {'Date': (ready - timedelta(seconds=date)).strftime('%a, %d %b %Y %H:%M:%S GMT')} if date else {}
+            w.held.pop('/new-code').fulfill(status=409, json={'error': 'too_early'}, headers=head)
+            expect(w.pg.locator('#account-recovery-note')).to_contain_text('not time yet')
+            complete = w.pg.get_by_role('button', name=re.compile('^Complete'))
+            ck(tag + ': Complete is not offered again at once', complete.count() == 0)
+            ck(tag + ': the request is read again', until(w, lambda: ('GET', '/', None) in w.calls), w.calls)
+            w.tick(40_000, jump=False)
+            ck(tag + ': Complete still waits', complete.count() == 0)
+            w.tick(25_000, jump=False)
+            if date:
+                ck(tag + ': Complete waits as long as the server does', complete.count() == 0)
+                w.tick(300_000)
+            expect(complete).to_be_visible()
+            w.close()
+    scenario(early_answer)
+
+    def expiry_retry():
+        w = World(b, recovery=open_request()).home()
+        w.script[''] = ['abort', (503, {}), (200, {'recovery': None})]
+        reads = lambda: len([c for c in w.calls if c[:2] == ('GET', '/')])
+        w.tick(8 * DAY + 60)
+        ck('the end of the 7 days is read', until(w, lambda: reads() == 1), reads())
+        settled(w)
+        for _ in range(40):  # under 30 seconds, before the page's own poll of the session
+            if reads() == 3:
+                break
+            w.tick(500, jump=False)
+            settled(w)
+        ck('a failed read is tried again, with a delay', reads() == 3, reads())
+        expect(w.pg.locator('#account-recovery-note')).to_contain_text('no longer open')
+        w.close()
+        w = World(b, recovery=open_request()).home()
+        w.script[''] = ['abort']
+        w.tick(8 * DAY + 60)
+        ck('the end is read (2)', until(w, lambda: reads() == 1), reads())
+        w.recovery = None
+        switch_to_bee(w)
+        expect(w.pg.locator('[data-account-recovery-banner]')).to_have_text('')
+        w.account()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('61411111111')
+        before = reads()
+        w.tick(20_000, jump=False)
+        settled(w)
+        ck('the retry stops when the person changes', reads() == before, (before, reads()))
+        w.close()
+    scenario(expiry_retry)
+
+    # ===================================================================== what is said about the code for the new contact
+    def unsent():
+        for how, want, sure in [((503, {'error': 'email_unavailable'}), 'has not been sent', True), ((503, {'error': 'whatsapp_unavailable'}), 'has not been sent', True),
+                                ('abort', 'not known whether', False), ((503, {'error': 'account_store_unavailable'}), 'not known whether', False)]:
+            w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+            w.tick(1000)
+            w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+            w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+            w.pg.get_by_label('6-digit code').fill('111111')
+            w.script['/new-code'] = ['hold', how]
+            w.pg.get_by_role('button', name='Check code').click()
+            ck('asked', until(w, lambda: '/new-code' in w.held))
+            ck('nothing is claimed before the answer', 'is being sent' not in w.text('#account-recovery-intro'), w.text('#account-recovery-intro'))
+            w.pg.get_by_label('6-digit code from the new phone number').fill('222')
+            r = w.held.pop('/new-code')
+            r.abort() if how == 'abort' else w.say(r, *how)
+            expect(w.pg.locator('#account-recovery-intro')).to_contain_text(want)
+            t = w.text('#account-recovery-intro')
+            ck(str(how) + ': no claim that a code is on its way', 'is being sent' not in t, t)
+            ck(str(how) + ': known refusals and unknown outcomes are told apart', ('not known' not in t) if sure else ('has not been sent' not in t), t)
+            ck(str(how) + ': what was typed is kept, Send code again works', w.pg.get_by_label('6-digit code from the new phone number').input_value() == '222' and w.pg.locator('[data-recovery-resend]').is_enabled())
+            w.script['/new-code'] = [(202, {'sent': True})]
+            w.pg.locator('[data-recovery-resend]').click()
+            expect(w.pg.get_by_text('A code is being sent to the new phone number')).to_be_visible()
+            expect(w.pg.get_by_text('Resend in 60 s')).to_be_visible()
+            w.close()
+    scenario(unsent)
+
+    # ===================================================================== a request that never answers
+    def hung():
+        def world(**kw):
+            return World(b, **kw).home()
+        def no_answer(w, path):
+            ck('asked ' + path, until(w, lambda: path in w.held))
+            w.tick(31_000)  # the fake clock also drives AbortSignal.timeout
+        w = world(recovery=open_request(at=MS0 - DAY - 1000))
+        w.tick(1000)
+        w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+        w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+        w.pg.get_by_label('6-digit code').fill('111111')
+        w.pg.get_by_role('button', name='Check code').click()
+        w.pg.get_by_label('6-digit code from the new phone number').fill('222 222')
+        expect(w.pg.get_by_text('Resend in 60 s')).to_be_visible()
+        w.script['/complete'] = ['hold']
+        w.pg.get_by_role('button', name='Complete replacement').click()
+        no_answer(w, '/complete')
+        st = w.pg.locator('[data-recovery-status]').first
+        expect(st).to_contain_text('could not confirm whether')
+        t = squash(st.inner_text())
+        ck('hung Complete: never says nothing changed', 'nothing' not in t.lower(), t)
+        ck('hung Complete: the buttons work again', w.pg.get_by_role('button', name='Complete replacement').is_enabled())
+        w.script['/cancel'] = ['hold']
+        w.pg.get_by_role('button', name=re.compile('^Cancel the request')).click()
+        no_answer(w, '/cancel')
+        expect(st).to_contain_text('whether the request was cancelled')
+        ck('hung Cancel: never says nothing changed', 'nothing' not in squash(st.inner_text()).lower(), st.inner_text())
+        w.close()
+        # it was completed although no answer came: the page finds out, and does not say why
+        w = world(recovery=open_request())
+        w.script['/cancel'] = ['hold']
+        w.pg.get_by_role('button', name=re.compile('^Cancel the request')).click()
+        ck('asked to cancel', until(w, lambda: '/cancel' in w.held))
+        w.recovery = None
+        w.tick(31_000)
+        expect(w.pg.locator('#account-recovery-note')).to_contain_text('no longer open')
+        w.close()
+        w = world()
+        to_new_step(w)
+        w.script[''] = ['hold']
+        w.pg.locator('[data-recovery-form=start] [name=value]').fill('0400 000 099')
+        w.pg.get_by_role('button', name='Start replacement').click()
+        no_answer(w, '')
+        expect(w.pg.locator('#account-recovery-notice')).to_contain_text('could not confirm whether the request started')
+        w.script['/code'] = ['hold']
+        w.pg.get_by_role('button', name=re.compile('^Send code to my')).click()
+        no_answer(w, '/code')
+        expect(w.pg.locator('[data-recovery-status]')).to_contain_text('whether a code was sent')
+        w.pg.get_by_role('button', name='Cancel').click()
+        expect(lost_button(w, 'phone')).to_be_visible()
+        w.close()
+        rec = {'kind': 'phone', **{k: v for k, v in open_request().items() if k.endswith('At')}}
+        w = world(members=[{'id': 'r2', 'status': 'active', 'role': 'admin', 'positionId': 'admin', 'version': 1, 'email': 'rachel@example.org', 'name': 'Rachel Levi', 'recovery': rec}])
+        w.checked = True
+        asked = []
+        w.cx.route(base + '/api/account/members/r2/recovery/cancel', lambda r: asked.append(r))
+        w.pg.locator('[data-member-id="r2"]').get_by_role('button', name=re.compile('^Cancel contact replacement')).click()
+        ck('asked to cancel for a member', until(w, lambda: asked))
+        w.tick(31_000)
+        expect(w.pg.locator('#account-notice')).to_contain_text('could not confirm whether the request was cancelled')
+        ck('hung member cancel: the row works again', w.pg.locator('[data-member-id="r2"] [data-recovery-cancel-member]').is_enabled())
+        w.close()
+    scenario(hung)
     b.close()
 
 print('checks passed: %d, failed: %d' % (passed[0], len(fails)))
