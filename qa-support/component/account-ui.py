@@ -141,7 +141,7 @@ with sync_playwright() as pw:
   cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
   # a server that is down is not a wrong code
   pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
-  expect(pg.get_by_text('The workspace is unavailable. Try again later.')).to_be_visible();assert pg.get_by_text('wrong or has expired').count()==0
+  expect(pg.get_by_text('The workspace is unavailable, so it is not known whether the contact was verified.')).to_be_visible();assert pg.get_by_text('wrong or has expired').count()==0
   pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
   expect(box).to_contain_text('admin@example.invalid');expect(pg.locator('[data-contact-form]')).to_be_visible();assert st['confirms']==[{'kind':'email','value':'admin@example.invalid','code':'777777'}]*2,st['confirms']
   assert not any('777777' in u for u in st['urls']) and 'Sign in to your workspace' not in pg.locator('h1').inner_text()
@@ -724,6 +724,55 @@ with sync_playwright() as pw:
   ck('a failed refresh keeps the form',pg.locator('[data-contact-form] [name=value]').count()==1 and pg.locator('[data-contact-form] [name=value]').input_value()=='half')
   shown=pg.evaluate("async()=>{const q=[],f=accountSignInReadContacts;accountSignInReadContacts=()=>new Promise(r=>q.push(r));const c=v=>[{kind:'phone',value:v,verified:true}];const a=accountSignInFillContacts(),b=accountSignInFillContacts(false,true);q[1](c('61400000002'));await b;q[0](c('61400000001'));await a;accountSignInReadContacts=f;return document.querySelector('[data-account-contacts]').textContent}")
   ck('the newest list is shown','61400000002' in shown and '61400000001' not in shown,shown)
+  # ---- after a failed read the session is still checked, quietly ----
+  LOCKS="window.__locks=0;{const f=fieldOfflineLock;fieldOfflineLock=()=>{window.__locks++;f()}};0"
+  def failed_read():
+   pg.route('**/api/account/session',lambda r:r.abort());pg.evaluate('loadSession()');expect(pg.get_by_role('heading',name='Workspace unavailable')).to_be_visible()
+  my_account();failed_read();pg.get_by_role('button',name='Try again').focus();pg.evaluate("window.__n=document.querySelector('main h1');0")
+  with pg.expect_event('requestfailed'):pg.evaluate('recheckAccess()')
+  turn();turn();ck('a repeated failure is not drawn again and does not move focus',pg.evaluate("window.__n.isConnected&&document.activeElement.hasAttribute('data-refresh')"))
+  pg.unroute('**/api/account/session');pg.clock.run_for(31000)
+  try:expect(pg.locator('h1')).to_have_text('Admin home',timeout=2500)
+  except AssertionError:ck('the session is checked again after a failed read',False,pg.locator('h1').text_content())
+  my_account();failed_read();pg.unroute('**/api/account/session');st['session']=None;pg.evaluate("window.dispatchEvent(new Event('focus'))")
+  try:expect(pg.locator('#signin-start')).to_be_visible(timeout=2500)
+  except AssertionError:ck('a session that ended after a failed read is noticed',False)
+  else:
+   pg.get_by_label('Phone number or email').fill('half');pg.clock.run_for(31000);turn();ck('the sign-in screen is not drawn again',pg.get_by_label('Phone number or email').input_value()=='half')
+  # ---- every way a session ends locks the vault, forgets the invitation links, and the next person is compared with the last ----
+  ended={'status':401,'json':{'error':'sign_in_required'}}
+  def by_ask():pg.route('**/api/account/contacts',lambda r:r.fulfill(**ended) if r.request.method=='POST' else r.fallback());ask_contact()
+  def by_verify():ask_contact();pg.route('**/api/account/contacts/verify',lambda r:r.fulfill(**ended));code_step.fill('777777');pg.get_by_role('button',name='Verify contact').click()
+  def by_replace():pg.route('**/api/account/members/p2/contact',lambda r:r.fulfill(**ended));pg.locator('[data-member-id="p2"] [data-replace-contact]').click();pg.locator('#replace-form [name=value]').fill('0400 000 001');pg.get_by_role('button',name='Create link').click()
+  def by_recovery():pg.evaluate('accountRecoverySignedOut()')
+  def by_replaced():ask_contact();pg.route('**/api/account/contacts/verify',lambda r:r.fulfill(json={'verified':True,'signedOut':True}));code_step.fill('777777');pg.get_by_role('button',name='Verify contact').click()
+  for end in(by_ask,by_verify,by_replace,by_recovery,by_replaced):
+   my_account();pg.evaluate(LOCKS);pg.evaluate("accountInviteUrls.set('x','link');inviteAdminId='a1';0");end();expect(pg.locator('#signin-start')).to_be_visible()
+   ck(end.__name__+': vault locked and links forgotten',pg.evaluate('window.__locks')==1 and pg.evaluate('accountInviteUrls.size')==0,(pg.evaluate('window.__locks'),pg.evaluate('accountInviteUrls.size')))
+   pg.unroute_all();pg.route('**/api/account/session',lambda r:r.fulfill(json={'account':dict(admin,id='other',subject='other')}));n=pg.evaluate('window.__locks');pg.evaluate('loadSession()');expect(pg.locator('h1')).to_have_text('Admin home')
+   ck(end.__name__+': another person afterwards locks it again',pg.evaluate('window.__locks')==n+1);pg.unroute_all()
+  # ---- a server error without a name is 'not known' for every write ----
+  def down(path):pg.route('**'+path,lambda r:r.fulfill(status=500,json={}) if r.request.method=='POST' else r.fallback())
+  def up():pg.unroute_all()
+  def code_page():
+   st['session']=None;pg.goto(base+'/');pg.get_by_label('Phone number or email').fill('0412 345 678');pg.get_by_role('button',name='Send code').click();expect(pg.get_by_label('6-digit code')).to_be_visible()
+  st['session']=None;pg.goto(base+'/');down('/api/auth/start');pg.get_by_label('Phone number or email').fill('0412 345 678');pg.get_by_role('button',name='Send code').click();says('#signin-status','not known whether a code was sent','500 start');up()
+  code_page();down('/api/auth/verify');pg.get_by_label('6-digit code').fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click();says('#signin-status','not known whether you were signed in','500 verify');up()
+  my_account();down('/api/account/contacts');ask_contact();says('[data-contact-status]','not known whether a code was sent','500 contact');up()
+  my_account();ask_contact();down('/api/account/contacts/verify');code_step.fill('777777');pg.get_by_role('button',name='Verify contact').click();says('[data-contact-status]','not known whether the contact was verified','500 contact verify');up()
+  my_account();down('/api/auth/check/start');down('/api/auth/check/verify');pg.evaluate('void accountSignInCheckPrompt()');says('#check-status','not known whether a code was sent','500 check start')
+  pg.locator('#check-form [name=code]').fill('654321');pg.locator('#check-form').get_by_role('button',name='Confirm').click();says('#check-status','not known whether the code was accepted','500 check verify');up()
+  my_account();down('/api/auth/sign-out');pg.locator('#signout').click();says('[data-signin-alert]','not known whether you were signed out','500 sign-out');up()
+  my_account();pg.route('**/api/auth/sign-out',lambda r:r.abort());pg.locator('#signout').click();says('[data-signin-alert]','not known whether you were signed out','lost sign-out');up()
+  # ---- answers after the step was left ----
+  my_account();ask_contact();st['verifyHold']=True;code_step.fill('777777');held.clear();pg.get_by_role('button',name='Verify contact').click();waiting();pg.locator('[data-contact-cancel]').click();expect(pg.locator('[data-contact-form]')).to_be_visible()
+  pg.locator('[data-contact-form] [name=value]').fill('half');held.pop().fulfill(json={'verified':True});says('[data-contacts-status]','Contact saved and verified','a contact verified after Cancel is said');st['verifyHold']=False
+  turn();ck('and what is being typed stays',pg.locator('[data-contact-form] [name=value]').input_value()=='half')
+  left=pg.evaluate("async()=>{let go;const f=accountSignInReadContacts;accountSignInReadContacts=()=>new Promise(r=>go=r);const a=accountSignInFillContacts();accountSignInForgetContacts(true);go([{kind:'phone',value:'61400000003',verified:true}]);await a;accountSignInReadContacts=f;return document.querySelector('[data-account-contacts]').textContent}")
+  ck('a read begun before the contacts were forgotten is dropped',left=='',left)
+  code_page();pg.evaluate('accountSignInVerified=()=>{window.__verified=1};0');pg.route('**/api/auth/verify',lambda r:held.append(r));held.clear();pg.get_by_label('6-digit code').fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click();waiting();pg.locator('[data-signin-other]').click()
+  with pg.expect_response('**/api/auth/verify'):held.pop().fulfill(json={'verified':True})
+  turn();ck('a late verified answer does not act on a screen that was left',pg.evaluate('window.__verified')is None);up()
   # the same for the repayment details prompt, which runs on another page with a shared dialog
   source=open(os.path.join(os.environ.get('MT_APP_ROOT',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..')),'app','reimbursement-profile.js'),encoding='utf-8').read()
   q=cx.new_page();q.set_content('<dialog id="dlg"><div class="modalBody"></div></dialog>')

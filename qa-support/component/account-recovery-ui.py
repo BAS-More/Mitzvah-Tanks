@@ -966,10 +966,10 @@ with sync_playwright() as pw:
     # ===================================================================== contacts belong to one account
     A_PHONE, A_MAIL = '61412345678', 'admin@example.invalid'
 
-    def switch_to_bee(w):
+    def switch_to_bee(w, how="window.dispatchEvent(new Event('focus'))"):
         w.admin = {**w.admin, 'id': 'b1', 'subject': 'member:b1', 'name': 'Bee Person', 'email': 'bee@example.invalid'}
         w.contacts = [{'kind': 'phone', 'value': '61411111111', 'verified': True}, {'kind': 'email', 'value': 'bee@example.invalid', 'verified': True}]
-        w.pg.evaluate("window.dispatchEvent(new Event('focus'))")
+        w.pg.evaluate(how)
         # B's page is drawn in the same turn. A click on My account before that would open A's, and B's would then be drawn closed.
         w.pg.wait_for_function("account?.id==='b1'")
 
@@ -1300,9 +1300,124 @@ with sync_playwright() as pw:
                 r.abort()
             else:
                 w.say(r, *((201, {'recovery': w.recovery}) if how == 'started' else (400, {'error': 'same_contact'})))
-            expect(w.pg.get_by_text('Contact replacement in progress') if how != 'refused' else w.pg.locator(note)).to_contain_text('' if how != 'refused' else 'Enter a different')
+            if how == 'refused':
+                expect(w.pg.locator(note)).to_contain_text('Enter a different')
+            else:
+                expect(w.pg.get_by_text('Contact replacement in progress')).to_be_visible()
+            w.close()
+        # the answer comes while the page is still offline: it is told when the page is back
+        for status, body, text in ((200, {'completed': True}, 'was replaced'), (401, {'error': 'wrong_or_expired_code'}, 'wrong or has expired')):
+            w = completing()
+            w.pg.evaluate("Object.defineProperty(navigator,'onLine',{get:()=>false,configurable:true});window.dispatchEvent(new Event('offline'))")
+            if status == 200:
+                w.recovery = None
+            w.release('/complete', status, body)
+            settled(w)
+            w.calls.clear()
+            w.pg.evaluate("delete navigator.onLine;window.dispatchEvent(new Event('online'))")
+            expect(w.pg.locator(note)).to_contain_text(text)
+            ck('the request is read again once online', until(w, lambda: ('GET', '/', None) in w.calls), w.calls)
             w.close()
     scenario(left)
+
+    def complete_step(w):
+        w.tick(1000)
+        w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+        w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+        w.pg.get_by_label('6-digit code').fill('111111')
+        w.pg.get_by_role('button', name='Check code').click()
+        w.pg.get_by_label('6-digit code from the new phone number').fill('222222')
+
+    # ===================================================================== a session read fails while Start or Complete is on its way
+    def left_failed():
+        def failed(w):
+            w.cx.route(base + '/api/account/session', lambda r: r.abort())
+            w.pg.evaluate('loadSession()')
+            expect(w.pg.get_by_role('heading', name='Workspace unavailable')).to_be_visible()
+            w.cx.unroute(base + '/api/account/session')
+
+        def told(w, name, text):
+            count_answers(w)
+            settled(w)
+            w.pg.evaluate('loadSession()')
+            try:
+                expect(w.pg.locator('#account-recovery-note')).to_contain_text(text, timeout=2500)
+            except AssertionError:
+                ck(name, False, w.text())
+        for name, status, body, text in (('replaced', 200, {'completed': True}, 'was replaced'), ('refused', 401, {'error': 'wrong_or_expired_code'}, 'wrong or has expired'), ('unclear', 500, {}, 'could not confirm whether the replacement')):
+            w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+            complete_step(w)
+            w.script['/complete'] = ['hold']
+            w.pg.get_by_role('button', name='Complete replacement').click()
+            ck('asked to complete', until(w, lambda: '/complete' in w.held))
+            failed(w)
+            if status == 200:
+                w.recovery = None
+            w.release('/complete', status, body)
+            told(w, 'failed read during Complete: ' + name, text)
+            w.close()
+        # the next readable session is someone else's: nothing of the first person is told
+        w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+        complete_step(w)
+        w.script['/complete'] = ['hold']
+        w.pg.get_by_role('button', name='Complete replacement').click()
+        ck('asked to complete', until(w, lambda: '/complete' in w.held))
+        failed(w)
+        w.recovery = None
+        switch_to_bee(w, 'loadSession()')
+        w.release('/complete', 200, {'completed': True})
+        settled(w)
+        ck('another person is not told', w.pg.locator('#account-recovery-note').count() == 0 and '61400000099' not in w.text(), w.text())
+        w.close()
+        w = World(b).home()
+        to_new_step(w)
+        w.script[''] = ['hold']
+        w.pg.locator('[data-recovery-form=start] [name=value]').fill('0400 000 099')
+        w.pg.get_by_role('button', name='Start replacement').click()
+        ck('asked to start', until(w, lambda: '' in w.held))
+        failed(w)
+        w.release('', 400, {'error': 'same_contact'})
+        told(w, 'failed read during Start: refused', 'Enter a different')
+        w.close()
+    scenario(left_failed)
+
+    # ===================================================================== every step says what is not known after a server error without a name, or no answer
+    def unclear_steps():
+        def says(w, name, text):
+            try:
+                expect(w.pg.locator('[data-recovery-status]').first).to_contain_text(text, timeout=2500)
+            except AssertionError:
+                ck(name, False, w.text('[data-recovery-status]'))
+        for how in ((500, {}), (503, {'error': 'account_store_unavailable'}), 'abort'):
+            tag = str(how)
+            w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+            w.tick(1000)
+            w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+            w.script['/code'] = [how]
+            w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+            says(w, 'code ' + tag, 'not known whether a code was sent')
+            w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+            w.pg.get_by_label('6-digit code').fill('111111')
+            w.script['/check'] = [how]
+            w.pg.get_by_role('button', name='Check code').click()
+            says(w, 'check ' + tag, 'not known whether the code was accepted')
+            w.pg.get_by_label('6-digit code').fill('111111')
+            w.script['/new-code'] = [how]
+            w.pg.get_by_role('button', name='Check code').click()
+            says(w, 'newCode ' + tag, 'not known whether a code was sent')
+            w.pg.get_by_label('6-digit code from the new phone number').fill('222222')
+            w.script['/complete'] = [how]
+            w.calls.clear()
+            w.pg.get_by_role('button', name='Complete replacement').click()
+            says(w, 'complete ' + tag, 'could not confirm whether the replacement was completed')
+            ck('Complete ' + tag + ': the request is read again', until(w, lambda: ('GET', '/', None) in w.calls), w.calls)
+            w.close()
+        # a note that takes focus is not announced as well
+        w = World(b).home()
+        w.pg.evaluate("accountRecoveryNote={where:'banner',focus:true,announce:true,text:'Told once'};accountRecoveryPaint()")
+        ck('focus and live region do not both say it', w.focus()['id'] == 'account-recovery-note' and w.pg.locator('[data-account-recovery-live]').text_content() == '', w.focus())
+        w.close()
+    scenario(unclear_steps)
 
     # ===================================================================== a server error that does not say what happened; reads that come late
     def unclear():

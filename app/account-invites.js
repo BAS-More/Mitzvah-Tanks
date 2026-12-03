@@ -175,7 +175,7 @@ async function accountInviteAdmin(refresh = false) {
   main.className='admin';
   if (!inPlace) main.innerHTML='<h1>Invite people</h1><p role="status">Loading invitations…</p>';
   try {
-    const [positionResult,inviteResult]=await Promise.all([api('positions'),accountInviteApi()]);
+    const [positionResult,inviteResult]=await Promise.all([api('positions',{limit:accountSignInTimeoutMs}),accountInviteApi()]);
     if (revision!==inviteAdminRevision || !isInviteAdminPage()) return;
     if (!Array.isArray(positionResult.positions) || !Array.isArray(inviteResult.invites)) throw new Error('unreadable');
     // A refresh leaves the recipient fields alone unless the positions they offer have changed.
@@ -219,23 +219,24 @@ async function inviteCreateLinks(form) {
     for (const k of keys) seen.add(k);
   }
   if (inviteRows.some(r=>r.error)) {inviteRenderRows();return;}
-  inviteBusy=true;
+  const mine=inviteBusy={}; // forgetting the Admin, or a newer batch, replaces it
   const sender=account.id;
   const batch=inviteRows.slice();
   for (const el of form.elements) el.disabled=true;
   let created=0,warned=[];
   try {
     for (const row of batch) {
-      if (!isInviteAdminPage() || sender!==account.id || !inviteRows.includes(row)) break;
+      if (!isInviteAdminPage() || inviteBusy!==mine || sender!==account.id || !inviteRows.includes(row)) break;
       try {
         const position=invitePositionOptions.find(p=>p.id===row.positionId);
-        if (!position) throw new Error('invalid_position');
+        if (!position) throw Object.assign(new Error('invalid_position'),{status:400}); // found here: nothing was sent
         const payload={name:row.name,role:position.baseRole,positionId:position.id};
         if (row.email) payload.email=row.email;
         if (row.phone) payload.phone=row.phone;
         const result=await accountInviteApi('',{method:'POST',body:JSON.stringify(payload)});
         if (!result.invite || typeof result.token!=='string') throw new Error('unreadable');
-        if (account?.role!=='admin' || account?.status!=='active' || sender!==account.id) break;
+        // The link is kept while the session just cannot be read, never for anyone else.
+        if (inviteBusy!==mine || (account && (account.role!=='admin' || account.status!=='active' || sender!==account.id))) break;
         const invite={...result.invite,name:result.invite.name || row.name};
         const url=new URL('/join',location.origin);
         url.hash='invite='+encodeURIComponent(result.token);
@@ -250,8 +251,9 @@ async function inviteCreateLinks(form) {
       }
     }
   } finally {
-    if (account?.id===sender) inviteBusy=false;
-    if (isInviteAdminPage() && account.id===sender && document.getElementById('invite-create')) {
+    const current=inviteBusy===mine;
+    if (current) inviteBusy=false;
+    if (current && isInviteAdminPage() && account.id===sender && document.getElementById('invite-create')) {
       form=document.getElementById('invite-create'); // the page may have been drawn again meanwhile
       if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
       inviteRenderRows(); inviteRenderHistory();

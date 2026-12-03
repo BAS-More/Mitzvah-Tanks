@@ -59,12 +59,15 @@ function accountPositionForm(){
     '</div><h3>Feature permissions</h3><p>Choose an access level and which records it covers. Permissions for practice-only workflows are saved for when those workflows go live.</p>'+
     allRows+'<div class="actions"><button class="primary" type="submit">Save position</button></div></form>';
 }
+function positionPickerOptions(){
+  return accountPositionOptions(accountPositionSelection)+(accountPositionSelection==='new'?'<option value="new" selected>New custom position</option>':'');
+}
 function paintPositionSettings(){
   const host=document.getElementById('positions-content');if(!host||!currentAdmin())return;
   const old=document.getElementById('position-feedback');if(old)old.textContent='';
   if(!accountPositions.some(x=>x.id===accountPositionSelection)&&accountPositionSelection!=='new')accountPositionSelection='admin';
   host.innerHTML='<div class="position-toolbar"><label>Position to edit<select id="position-picker" aria-label="Position to edit">'+
-    accountPositionOptions(accountPositionSelection)+(accountPositionSelection==='new'?'<option value="new" selected>New custom position</option>':'')+
+    positionPickerOptions()+
     '</select></label><button type="button" data-add-position>Create position</button></div><div id="position-editor"></div>';
   accountPositionForm();
 }
@@ -102,10 +105,14 @@ async function saveAccountPosition(form){
   try{
     const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload),limit:accountSignInTimeoutMs});
     if(!result.position)throw new Error('unreadable');
-    if(!form.isConnected||!currentAdmin())return;
-    accountPositionSelection=result.position.id;
+    if(!feedback.isConnected||!currentAdmin()||account.id!==who)return;
     // Use the acknowledged record immediately, even if a later refresh is unavailable.
     accountPositions=accountPositions.filter(p=>p.id!==result.position.id).concat(result.position);
+    if(!form.isConnected){ // another position was opened meanwhile: its form stays
+      const picker=document.getElementById('position-picker');if(picker)picker.innerHTML=positionPickerOptions();
+      feedback.textContent=result.position.name+' was saved.';return;
+    }
+    accountPositionSelection=result.position.id;
     paintPositionSettings();
     feedback.textContent='Position saved.';back(document.querySelector('#position-form [type="submit"]'));
   }catch(err){
