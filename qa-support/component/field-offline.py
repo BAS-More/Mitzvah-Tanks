@@ -167,8 +167,14 @@ def defect_scenarios(browser):
     ctx.close()
     # ---- Round 2: the member's own copies are found wherever they sit, and merged, never overwritten ----
     E1,E2,PH='old1@example.invalid','new2@example.invalid','61400000071'
+    WATCH='''()=>{window.__sawCard=false;const check=()=>{const t=document.querySelector('#offline-cards')?.textContent||'';if(t.includes('Private pickup')&&t.includes('Queued on this device'))window.__sawCard=true};check();new MutationObserver(check).observe(document,{subtree:true,childList:true,characterData:true})}'''
     def posted(pg,member,login,phrase,ids):
-        state['posts'].clear();open_copy(pg,member,login,phrase);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('action(s) confirmed') # wait for the sync result, not for card text: the sync may replace a card that is no longer on the roster
+        """Unlock a copy that holds unsent actions: its saved card is shown on unlock, then the sync sends the actions and drops cards that are no longer on the roster.
+        The card with its queued action is watched from the page (the sync replaces it within milliseconds) instead of waiting for its text."""
+        state['posts'].clear();open_copy(pg,member,login,phrase);pg.evaluate(WATCH);pg.get_by_role('button',name='Unlock this device copy').click()
+        expect(pg.locator('#offline-message')).to_contain_text('action(s) confirmed')
+        assert pg.evaluate('window.__sawCard'),'the saved card and its queued action were shown after unlock'
+        expect(pg.locator('#offline-cards')).not_to_contain_text('Queued on this device') # the sync sent the action
         assert sorted(b['requestId'] for b in state['posts'])==sorted(ids),state['posts']
     # A1 (critical). Phone copy with a queued action for this shift, a second own copy under E2, then save with [E2, phone]: refused, nothing changes.
     ctx,pg=new_page()
