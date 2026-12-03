@@ -31,8 +31,8 @@ export const fieldWaIncoming=sqliteTable('field_wa_incoming',{
 });
 
 export const fieldWaHeartbeat=sqliteTable('field_wa_heartbeat',{
-  singleton:integer('singleton').primaryKey(),state:text('state').notNull(),engine:text('engine'),seenAt:integer('seen_at').notNull()
-},t=>[check('field_wa_singleton',sql`singleton=1`),
+  singleton:integer('singleton').primaryKey(),state:text('state').notNull(),engine:text('engine'),seenAt:integer('seen_at').notNull(),codes:integer('codes').notNull().default(0)
+},t=>[check('field_wa_heartbeat_codes',sql`codes IN (0,1)`),check('field_wa_singleton',sql`singleton=1`),
   check('field_wa_heartbeat_state',sql`state IN ('paired','unpaired','unavailable')`),
   check('field_wa_heartbeat_engine',sql`engine IS NULL OR engine='GOWS'`),
   check('field_wa_verified_pair',sql`state<>'paired' OR (engine IS NOT NULL AND engine='GOWS')`)]);

@@ -205,7 +205,9 @@ function wHost(extra={}){
     return{bind:(...a)=>stmt(q,a),first:async()=>{await tick();log.push(q);return sql.prepare(q).get(...v)??null},all:async()=>{await tick();return run()},run:async()=>{await tick();return run()},execute:run};
   };
   const DB={prepare:q=>stmt(q),async batch(items){if(host.yield)await new Promise(r=>setImmediate(r));sql.exec('BEGIN');try{const r=items.map(i=>i.execute());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
-  const env={DB,FIELD_AUTH_SECRET:['test','secret'].join('-')+'-'.padEnd(40,'s'),FIELD_EMAIL_API_KEY:['re','fake'].join('_')+'-'.padEnd(24,'k'),FIELD_EMAIL_FROM:'Mitzvah Tank <signin@example.invalid>',...extra};
+  // Phone entry needs WhatsApp on: switch, code token, and a fresh paired heartbeat that reports codes.
+  sql.exec("INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes) VALUES(1,'paired','GOWS',99999999999,1)");
+  const env={DB,FIELD_AUTH_ENABLE_WHATSAPP:'true',FIELD_AUTH_RELAY_TOKEN:['relay','code','token'].join('-')+'-'.padEnd(40,'q'),FIELD_AUTH_SECRET:['test','secret'].join('-')+'-'.padEnd(40,'s'),FIELD_EMAIL_API_KEY:['re','fake'].join('_')+'-'.padEnd(24,'k'),FIELD_EMAIL_FROM:'Mitzvah Tank <signin@example.invalid>',...extra};
   const member=(id,status='active',role='driver')=>sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'',status,status==='active'?role:null);
   const contact=(id,kind,value,verified=true)=>sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,kind,value,verified?T0:null,T0);
   member('m1');contact('m1','email','alice@example.com');contact('m1','phone','61412345678');
@@ -467,12 +469,16 @@ await t('oai-authenticated-* headers are ignored by /api/auth/*',async()=>{
   // a real session plus a header naming someone else: the session decides
   const s=await signIn(h,'bob@example.com');await s.b.post('sign-out-everywhere',{},oai);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m2'"),0);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m1'"),0);
 });
-await t('email settings missing: email entry says try later (503), phone entry is unaffected, nothing is stored',async()=>{
-  clock=T0;sent.length=0;for(const extra of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_FROM:undefined},{FIELD_EMAIL_API_KEY:'',FIELD_EMAIL_FROM:''}]){
-    const h=wHost(extra);const r=await new WBrowser(h).start('alice@example.com');assert.equal(r.status,503);assert.deepEqual(r.json,{error:'email_unavailable'});
-    assert.equal(h.n('SELECT count(*) n FROM account_challenges'),0);assert.equal(sent.length,0);
+await t('email settings missing: every email entry says try later (503) alike, phone entry is unaffected, nothing is stored',async()=>{
+  clock=T0;sent.length=0;seen.length=0;for(const extra of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_FROM:undefined},{FIELD_EMAIL_API_KEY:'',FIELD_EMAIL_FROM:''}]){
+    const h=wHost(extra);const known=await new WBrowser(h).start('alice@example.com'),unknown=await new WBrowser(h).start('nobody@example.com'),initial=await new WBrowser(wHost({...extra,FIELD_INITIAL_ADMIN_EMAIL:'owner@example.com'})).start('owner@example.com');
+    assert.equal(known.status,503);assert.deepEqual(known.json,{error:'email_unavailable'});assert.equal(shape(known),shape(unknown));assert.equal(shape(known),shape(initial));
+    assert.deepEqual(known.work,[],'decided before any database work');assert.equal(known.setCookies.length,0);
+    assert.equal(h.n('SELECT count(*) n FROM account_challenges'),0);assert.equal(h.n('SELECT count(*) n FROM account_send_counts'),0);assert.equal(sent.length,0);
     assert.equal((await new WBrowser(h).start('0412 345 678')).status,202);
+    assert.equal((await new WBrowser(h).start('alice@example.com',{inviteToken:'I'.repeat(43)})).status,503);
   }
+  assert.ok(!seen.join('\n').includes('alice'),'nothing logged');
 });
 await t('invite challenge: verify returns {verified:true} with no session; wrong token, wrong contact and expiry look the same',async()=>{
   clock=T0;sent.length=0;const h=wHost();const token='I'.repeat(43),token2='M'.repeat(43),token3='N'.repeat(43);
@@ -493,7 +499,7 @@ await t('invite challenge: verify returns {verified:true} with no session; wrong
   assert.equal(shape(await new WBrowser(h).start('stranger@example.com',{inviteToken:token2})),mine);
   assert.equal(shape(await new WBrowser(h).start('other@example.com',{inviteToken:'K'.repeat(43)})),mine);
   assert.equal(sent.length,2);
-  // a phone invite matches by phone; phone delivery arrives in Task 7
+  // a phone invite matches by phone; its code is queued for the relay, not emailed
   const ph=await new WBrowser(h).start('0499 999 999',{inviteToken:token});assert.equal(ph.status,202);assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE invite_id='inv1' AND contact_kind='phone'"),1);assert.equal(sent.length,2);
   // expired invite: same reply, nothing sent
   clock=T0+2*HOUR;assert.equal(shape(await new WBrowser(h).start('third@example.com',{inviteToken:token3})),mine);assert.equal(sent.length,2);
@@ -573,14 +579,27 @@ await t('limits hold under concurrent starts and concurrent wrong guesses (datab
   clock=T0;sent.length=0;let h=wHost();h.yield=true;
   await Promise.all(Array.from({length:8},()=>at(h,'alice@example.com',T0)));
   assert.equal(h.n('SELECT count(*) n FROM account_challenges'),1);assert.equal(sent.length,1);
+  // Starts at different times run in time order: committed out of order, an earlier start would meet a
+  // challenge from its own future and be refused by the 60 s test, which is not what these cases are about.
   // hour: six starts 11 minutes apart inside one hour: exactly five
   sent.length=0;h=wHost();h.yield=true;
-  await Promise.all([0,11,22,33,44,55].map(m=>at(h,'alice@example.com',T0+m*60_000)));
+  for(const m of [0,11,22,33,44,55])await at(h,'alice@example.com',T0+m*60_000);
   assert.equal(h.n('SELECT count(*) n FROM account_challenges'),5);assert.equal(sent.length,5);assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='hour'"),5);
   // live: six starts 61 s apart: exactly three live challenges
   sent.length=0;h=wHost();h.yield=true;
-  await Promise.all([0,1,2,3,4,5].map(i=>at(h,'alice@example.com',T0+i*61_000)));
+  for(const i of [0,1,2,3,4,5])await at(h,'alice@example.com',T0+i*61_000);
   assert.equal(h.n('SELECT count(*) n FROM account_challenges'),3);assert.equal(sent.length,3);
+  // The same two caps under concurrency: eight starts at one instant, one below the cap. The trigger ages each
+  // new challenge by 61 s, so the 60 s test (proved above) cannot be what refuses the other seven.
+  const aged=()=>{sent.length=0;const x=wHost();x.yield=true;x.sql.exec('CREATE TRIGGER aged AFTER INSERT ON account_challenges BEGIN UPDATE account_challenges SET created_at=created_at-61000 WHERE id=NEW.id; END');return x};
+  const mac=x=>W.authMac(x.env,'contact','email:alice@example.com'),eight=x=>Promise.all(Array.from({length:8},()=>at(x,'alice@example.com',T0)));
+  h=aged();h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',?,4,?,?)").run('contact:'+await mac(h),T0,T0,T0+2*HOUR);
+  await eight(h);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),1,'concurrent starts cannot exceed the hour cap');assert.equal(sent.length,1);assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='hour'"),5);
+  h=aged();for(let i=0;i<2;i++)await at(h,'alice@example.com',T0);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),2);
+  await eight(h);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),3,'concurrent starts cannot exceed the live cap');assert.equal(sent.length,3);
   // address: forty different contacts from one address at one instant: exactly thirty
   sent.length=0;h=wHost();h.yield=true;
   await Promise.all(Array.from({length:40},(_,i)=>at(h,'u'+i+'@example.org',T0,{'cf-connecting-ip':'203.0.113.9'})));
@@ -632,6 +651,274 @@ await t('a FIELD_AUTH_SECRET equal to any other configured token or secret close
     assert.equal(h.log.length,0);
   }
   const h=wHost({FIELD_JOBS_TOKEN:'a-different-token-'+'j'.repeat(30),FIELD_AUTH_RELAY_TOKEN:'another-token-'+'r'.repeat(30)});assert.equal((await new WBrowser(h).start('0412 345 678')).status,202);
+});
+
+// ===== Task 4: email delivery, first Admin, cleanup, jobs =====
+
+const OWNER={FIELD_INITIAL_ADMIN_EMAIL:' Owner@Example.COM '};
+const claimOwner=async(h,contact='owner@example.com')=>{const b=new WBrowser(h);await b.start(contact);return{b,code:sent.length?codeOf(sent.at(-1)):null}};
+const admins=h=>h.n("SELECT count(*) n FROM account_members WHERE role='admin' AND status='active'");
+
+await t('authSendEmail: one POST to Resend with the bearer key and sender; false (never a throw) on any failure or missing setting',async()=>{
+  clock=T0;sent.length=0;const h=wHost();
+  assert.equal(await W.authSendEmail(h.env,'a@example.com','123456','cid'),true);
+  assert.equal(sent.length,1);assert.equal(sent[0].url,'https://api.resend.com/emails');assert.equal(sent[0].init.method,'POST');
+  assert.equal(sent[0].init.headers.Authorization,'Bearer '+h.env.FIELD_EMAIL_API_KEY);assert.equal(sent[0].body.from,h.env.FIELD_EMAIL_FROM);assert.deepEqual(sent[0].body.to,['a@example.com']);
+  assert.match(sent[0].body.text,/123456/);
+  sent.length=0;for(const bad of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_API_KEY:''},{FIELD_EMAIL_FROM:undefined}])assert.equal(await W.authSendEmail({...h.env,...bad},'a@example.com','123456','cid'),false);
+  assert.equal(sent.length,0,'no key, no request');
+  globalThis.fetch=async()=>{throw new Error('boom')};assert.equal(await W.authSendEmail(h.env,'a@example.com','123456','cid'),false);
+  globalThis.fetch=async()=>new Response('{}',{status:422});assert.equal(await W.authSendEmail(h.env,'a@example.com','123456','cid'),false);
+  globalThis.fetch=fakeResend;
+});
+await t('provider failure, throw and timeout answer 202; the code, the key and the address appear in no log or reply',async()=>{
+  clock=T0;
+  const cases={
+    status:()=>async(url,init)=>{grab(init);return new Response('{"message":"alice@example.com"}',{status:500})},
+    throw:()=>async(url,init)=>{grab(init);throw new Error('smtp to alice@example.com with '+JSON.parse(init.body).text+' failed')},
+    timeout:()=>async(url,init)=>{grab(init);if(init.signal.aborted)throw new DOMException('aborted alice@example.com','AbortError');return new Response('{}',{status:200})}
+  };
+  let code=null;const grab=init=>{code=/(?<![0-9])([0-9]{6})(?![0-9])/.exec(JSON.parse(init.body).text)[1]};
+  for(const [name,make] of Object.entries(cases)){
+    sent.length=0;seen.length=0;code=null;globalThis.fetch=make();
+    if(name==='timeout'){globalThis.setTimeout=(fn,ms,...a)=>{fn(...a);return 0};globalThis.clearTimeout=()=>{}}
+    try{
+      const h=wHost(),b=new WBrowser(h);const r=await b.start('alice@example.com');
+      assert.equal(r.status,202,name);assert.deepEqual(r.json,{sent:true});assert.ok(code,name+': the provider was called');
+      const everything=[...seen,r.text,JSON.stringify(r.setCookies.map(c=>c.split('=')[0]))].join(' ');
+      for(const [what,value] of [['address','alice@example.com'],['code',code],['key',h.env.FIELD_EMAIL_API_KEY]])assert.ok(!everything.includes(value),name+': '+what+' leaked');
+      assert.ok(!JSON.stringify(h.sql.prepare('SELECT * FROM account_challenges').all()).includes(code),name+': code stored');
+    }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;globalThis.fetch=fakeResend}
+  }
+});
+await t('the 91st email of a day is not sent, still answers 202, and looks like any other start',async()=>{
+  clock=T0;sent.length=0;const h=wHost();
+  for(let i=0;i<95;i++){const id='bulk'+i;h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'','active','driver');h.sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,'email',id+'@example.org',T0,T0)}
+  let last;
+  for(let i=0;i<91;i++){
+    clock=T0+Math.floor(i/45)*HOUR+(i%45)*61_000; // 45 an hour keeps under the hourly site cap of 60
+    last=await new WBrowser(h).start('bulk'+i+'@example.org');assert.equal(last.status,202);assert.deepEqual(last.json,{sent:true});
+    if(i===89)assert.equal(sent.length,90);
+  }
+  assert.equal(sent.length,90,'the 91st was not sent');assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope='site:email'"),90);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),90);
+  assert.equal(shape(last),shape(await new WBrowser(h).start('nobody@example.org')));
+  clock=T0+DAY+HOUR;await new WBrowser(h).start('bulk92@example.org');assert.equal(sent.length,91,'next day sends again');
+});
+await t('first Admin: the initial email, with its code, becomes Admin once: member, verified contact and session together',async()=>{
+  clock=T0;sent.length=0;const h=wHost(OWNER),b=new WBrowser(h);
+  const s=await b.start('owner@example.com'),other=await new WBrowser(h).start('nobody@example.com');
+  assert.equal(shape(s),shape(other),'the initial email looks like any other start');
+  assert.equal(sent.length,1);assert.deepEqual(sent[0].body.to,['owner@example.com']);
+  assert.equal((await b.verify(wrongOf(codeOf(sent[0])))).status,401);assert.equal(admins(h),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+  const v=await b.verify(codeOf(sent[0]));assert.equal(v.status,200);assert.deepEqual(v.json,{signedIn:true});assert.ok(v.setCookies.some(c=>SESSION_RE.test(c)));
+  const m=h.sql.prepare("SELECT * FROM account_members WHERE owner_bootstrap=1").all();assert.equal(m.length,1);
+  assert.equal(m[0].role,'admin');assert.equal(m[0].status,'active');assert.equal(m[0].subject,'member:'+m[0].id);assert.equal(m[0].email,'owner@example.com');assert.equal(m[0].version,1);
+  const c=h.sql.prepare('SELECT * FROM account_contacts WHERE member_id=?').all(m[0].id);assert.equal(c.length,1);assert.equal(c[0].kind,'email');assert.equal(c[0].value,'owner@example.com');assert.equal(c[0].verified_at,T0);
+  const session=await W.authSession(b.request(),h.env);assert.equal(session.memberId,m[0].id);assert.equal(session.checkedAt,T0);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);assert.equal(admins(h),1);
+  const me=await W.default.fetch(new Request('https://mitzvah.test/api/account/session',{headers:{Cookie:cookieString(b.jar)}}),h.env,wPending());
+  assert.equal(me.status,200);const account=(await me.json()).account;assert.equal(account.role,'admin');assert.equal(account.status,'active');
+  // the next sign-in is an ordinary one for a known member, and cannot create a second Admin
+  clock=T0+HOUR;sent.length=0;const again=new WBrowser(h);await again.start('owner@example.com');assert.equal((await again.verify(codeOf(sent[0]))).status,200);assert.equal(admins(h),1);assert.equal(h.n('SELECT count(*) n FROM account_members WHERE owner_bootstrap=1'),1);
+});
+await t('first Admin works while ordinary members already exist, and still needs that exact email and its code',async()=>{
+  clock=T0;sent.length=0;const h=wHost(OWNER);assert.ok(h.n('SELECT count(*) n FROM account_members')>=5);
+  // every other address, known or not, stays what it was
+  const a=await signIn(h,'alice@example.com');assert.equal(admins(h),0);assert.equal(h.n("SELECT count(*) n FROM account_members WHERE owner_bootstrap=1"),0);
+  const stranger=new WBrowser(h);await stranger.start('stranger@example.com');
+  const id=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(stranger.jar))[1];
+  // even with delivery forced on and a code that matches, a challenge for another address makes nobody Admin
+  h.sql.prepare("UPDATE account_challenges SET deliver=1,code_mac=? WHERE id=?").run(await W.authMac(h.env,'code',id+':123456'),id);
+  assert.equal((await stranger.verify('123456')).status,401);assert.equal(admins(h),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);
+  // a code sent to the owner cannot be used from another browser
+  sent.length=0;const own=new WBrowser(h);await own.start('owner@example.com');const code=codeOf(sent[0]);
+  assert.equal((await new WBrowser(h).verify(code)).status,401);assert.equal(admins(h),0);
+  assert.equal((await own.verify(code)).status,200);assert.equal(admins(h),1);
+  // the setting is checked again at claim time: an operator who removed it blocks a claim already in flight
+  clock=T0+DAY;sent.length=0;const h2=wHost(OWNER),b2=new WBrowser(h2);await b2.start('owner@example.com');const c2=codeOf(sent[0]);
+  delete h2.env.FIELD_INITIAL_ADMIN_EMAIL;assert.equal((await b2.verify(c2)).status,401);assert.equal(admins(h2),0);
+  h2.env.FIELD_INITIAL_ADMIN_EMAIL='someone.else@example.com';assert.equal((await b2.verify(c2)).status,401);assert.equal(admins(h2),0);
+  h2.env.FIELD_INITIAL_ADMIN_EMAIL=' Owner@Example.COM ';assert.equal((await b2.verify(c2)).status,200);assert.equal(admins(h2),1);
+});
+await t('first Admin: no setting, a malformed setting, or a phone-looking setting makes no one Admin',async()=>{
+  for(const extra of [{},{FIELD_INITIAL_ADMIN_EMAIL:''},{FIELD_INITIAL_ADMIN_EMAIL:'not an email'},{FIELD_INITIAL_ADMIN_EMAIL:'0412 345 678'},{FIELD_INITIAL_ADMIN_EMAIL:'x'}]){
+    clock=T0;sent.length=0;const h=wHost(extra);await new WBrowser(h).start('owner@example.com');await new WBrowser(h).start('0412 345 678');
+    assert.equal(sent.length,0,JSON.stringify(extra));assert.equal(admins(h),0);
+  }
+});
+await t('first Admin: only while no Admin has ever existed (active, demoted, revoked or bootstrapped)',async()=>{
+  const seedAdmin=(h,id,status='active',role='admin')=>{h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'',status,status==='active'?role:null)};
+  // an active Admin exists
+  clock=T0;sent.length=0;let h=wHost(OWNER);seedAdmin(h,'adm');
+  const known=shape(await new WBrowser(h).start('owner@example.com')),unknown=shape(await new WBrowser(h).start('nobody@example.com'));
+  assert.equal(known,unknown);assert.equal(sent.length,0,'not known any more: nothing sent');assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),0);
+  // a code already sent to the initial email is dead the moment an Admin exists (checked again at claim time)
+  clock=T0;sent.length=0;h=wHost(OWNER);{const late=new WBrowser(h);await late.start('owner@example.com');const lateCode=codeOf(sent[0]);seedAdmin(h,'late-adm');
+    assert.equal((await late.verify(lateCode)).status,401);assert.equal(admins(h),1);assert.equal(h.n('SELECT count(*) n FROM account_members WHERE owner_bootstrap=1'),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),0)}
+  // a bootstrapped owner who was later revoked still counts, and cannot come back by the same door
+  sent.length=0;h=wHost(OWNER);let o=await claimOwner(h);assert.equal((await o.b.verify(o.code)).status,200);
+  const ownerId=h.sql.prepare('SELECT id FROM account_members WHERE owner_bootstrap=1').get().id;
+  h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id=?").run(ownerId);h.sql.prepare('DELETE FROM account_sessions').run();
+  clock=T0+DAY;sent.length=0;const back=new WBrowser(h);await back.start('owner@example.com');assert.equal(sent.length,0);
+  const forced=await back.verify('123456');assert.equal(forced.status,401);assert.equal(admins(h),0);assert.equal(h.n('SELECT count(*) n FROM account_members WHERE owner_bootstrap=1'),1);
+  assert.equal(h.n("SELECT count(*) n FROM account_members WHERE id=? AND status='revoked'",ownerId),1);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+  // a demoted bootstrapped owner keeps the marker too
+  clock=T0;sent.length=0;h=wHost(OWNER);o=await claimOwner(h);await o.b.verify(o.code);
+  h.sql.prepare("UPDATE account_members SET role='driver' WHERE owner_bootstrap=1").run();clock=T0+DAY;sent.length=0;await new WBrowser(h).start('owner@example.com');assert.equal(admins(h),0);
+  // the initial email already held by a member (even an unverified or revoked one): refused, no Admin, no second contact
+  clock=T0;for(const [status,verified] of [['active',false],['revoked',true],['pending',true]]){
+    sent.length=0;h=wHost(OWNER);h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run('holder','member:holder','H','',status,status==='active'?'driver':null);
+    h.sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run('holder','email','owner@example.com',verified?T0:null,T0);
+    const b=new WBrowser(h);await b.start('owner@example.com');
+    if(status==='active'&&!verified||status!=='active')assert.equal(sent.length,0,status);
+    assert.equal(admins(h),0);assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),1);
+    assert.equal((await b.verify('123456')).status,401);assert.equal(admins(h),0);
+  }
+  // an active member whose verified email is the initial email signs in as that member, never as a new Admin
+  sent.length=0;h=wHost(OWNER);h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run('holder','member:holder','H','','active','driver');
+  h.sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run('holder','email','owner@example.com',T0,T0);
+  const same=await signIn(h,'owner@example.com');assert.equal(admins(h),0);assert.equal((await W.authSession(same.b.request(),h.env)).memberId,'holder');
+});
+await t('a revoked or demoted Admin (not only the bootstrapped owner) counts as an Admin that existed',async()=>{
+  clock=T0;sent.length=0;const h=wHost({...OWNER,FIELD_AUTH_ENABLE_WHATSAPP:undefined}); // these Admins hold one contact each, which the WhatsApp switch would not allow
+  const mk=(id,email)=>{h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'','active','admin');h.sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,'email',email,T0,T0)};
+  mk('00000000-0000-4000-8000-000000000001','adm1@example.org');mk('00000000-0000-4000-8000-000000000002','adm2@example.org');
+  const s=await signIn(h,'adm2@example.org');
+  const patch=(id,body)=>W.default.fetch(new Request('https://mitzvah.test/api/account/members/'+id,{method:'PATCH',headers:{'Content-Type':'application/json',Cookie:cookieString(s.b.jar),Origin:'https://mitzvah.test'},body:JSON.stringify(body)}),h.env,wPending());
+  const r=await patch('00000000-0000-4000-8000-000000000001',{version:1,status:'revoked'});assert.equal(r.status,200,await r.clone().text());
+  assert.equal(h.n("SELECT owner_bootstrap n FROM account_members WHERE id='00000000-0000-4000-8000-000000000001'"),1,'a revoked Admin leaves the marker');
+  assert.equal(h.n("SELECT owner_bootstrap n FROM account_members WHERE id='00000000-0000-4000-8000-000000000002'"),0);
+  // demoting the remaining one is blocked (last Admin) but a second Admin demotion leaves the marker too
+  h.sql.prepare("UPDATE account_members SET role='admin',status='active' WHERE id='00000000-0000-4000-8000-000000000002'").run();
+  mk('00000000-0000-4000-8000-000000000003','adm3@example.org');const r2=await patch('00000000-0000-4000-8000-000000000003',{version:1,status:'active',role:'driver'});assert.equal(r2.status,200,await r2.clone().text());
+  assert.equal(h.n("SELECT owner_bootstrap n FROM account_members WHERE id='00000000-0000-4000-8000-000000000003'"),1);
+  // and an ordinary member's change leaves no marker
+  assert.equal(h.n("SELECT count(*) n FROM account_members WHERE owner_bootstrap=1"),2);
+  h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='00000000-0000-4000-8000-000000000002'").run(); // no Admin is active now; two rows carry the marker
+  h.sql.prepare("UPDATE account_members SET owner_bootstrap=0 WHERE id='00000000-0000-4000-8000-000000000003'").run(); // the revoked adm1 alone still closes the door
+  clock=T0+DAY;sent.length=0;await new WBrowser(h).start('owner@example.com');assert.equal(sent.length,0);assert.equal(admins(h),0);
+});
+await t('two concurrent claims of the first Admin make exactly one Admin',async()=>{
+  for(let round=0;round<3;round++){
+    clock=T0;sent.length=0;const h=wHost(OWNER),b1=new WBrowser(h),b2=new WBrowser(h);
+    await b1.start('owner@example.com');const c1=codeOf(sent.at(-1));clock=T0+61_000;await b2.start('owner@example.com');const c2=codeOf(sent.at(-1));
+    clock=T0+62_000;h.yield=true;
+    const rs=await Promise.all([b1.verify(c1),b2.verify(c2)]);h.yield=false;
+    assert.deepEqual(rs.map(r=>r.status).sort(),[200,401]);assert.equal(admins(h),1);assert.equal(h.n('SELECT count(*) n FROM account_members WHERE owner_bootstrap=1'),1);
+    assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),1);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);
+    // the same code in two tabs
+    clock=T0+DAY;sent.length=0;const h2=wHost(OWNER),b3=new WBrowser(h2);await b3.start('owner@example.com');const c3=codeOf(sent[0]);
+    h2.yield=true;const ts=await Promise.all([b3.verify(c3),b3.verify(c3),b3.verify(c3)]);h2.yield=false;
+    assert.deepEqual(ts.map(r=>r.status).sort(),[200,401,401]);assert.equal(admins(h2),1);assert.equal(h2.n('SELECT count(*) n FROM account_sessions'),1);
+  }
+});
+await t('first Admin is all or nothing: a failure after the member insert leaves no member, contact or used code',async()=>{
+  clock=T0;sent.length=0;const h=wHost(OWNER),b=new WBrowser(h);await b.start('owner@example.com');const code=codeOf(sent[0]);
+  h.sql.exec("CREATE TRIGGER t4_fail BEFORE INSERT ON account_sessions BEGIN SELECT RAISE(ABORT,'forced'); END");
+  const r=await b.verify(code);assert.equal(r.status,503);
+  assert.equal(admins(h),0);assert.equal(h.n('SELECT count(*) n FROM account_members WHERE owner_bootstrap=1'),0);assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),0);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE used_at IS NOT NULL'),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+  h.sql.exec('DROP TRIGGER t4_fail');assert.equal((await b.verify(code)).status,200);assert.equal(admins(h),1);
+});
+await t('forged oai-authenticated-* headers naming the initial email give no session and no Admin',async()=>{
+  clock=T0;const h=wHost(OWNER);
+  const oai={'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.com','oai-authenticated-user-full-name':'Owner'};
+  const r=await W.default.fetch(new Request('https://mitzvah.test/api/account/session',{headers:oai}),h.env,wPending());assert.equal(r.status,401);
+  const b=new WBrowser(h);assert.equal((await b.post('start',{contact:'owner@example.com'},oai)).status,202);assert.equal((await b.post('verify',{code:'123456'},oai)).status,401);
+  assert.equal(admins(h),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+});
+await t('cleanup removes only expired challenges, sessions, jobs and old counters, jobs first',async()=>{
+  clock=T0+10*DAY;const h=wHost();const now=clock;
+  const ch=(id,expires,extra={})=>h.sql.prepare('INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at,used_at,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,'signin','email','x','m1','b','c',expires-600000,expires,extra.used??null,extra.verified??null);
+  ch('c-old',now-1);ch('c-edge',now);ch('c-live',now+1);ch('c-used-live',now+300000,{used:now-5});ch('c-old-used',now-HOUR,{used:now-HOUR-1});ch('c-old-verified',now-2*HOUR,{verified:now-2*HOUR});
+  const job=(id,cid,status,expires)=>h.sql.prepare('INSERT INTO account_code_jobs(id,challenge_id,sealed_phone,sealed_code,status,created_at,expires_at,claimed_at) VALUES(?,?,?,?,?,?,?,?)').run(id,cid,status==='queued'?'p':null,status==='queued'?'k':null,status,now-1000,expires,status==='claimed'?now-500:null);
+  job('j-old',"c-old",'queued',now-1);job('j-old-claimed','c-old-used','claimed',now-HOUR);job('j-edge','c-edge','queued',now);job('j-live','c-live','queued',now+1);job('j-live-claimed','c-used-live','claimed',now+300000);
+  // an expired job whose challenge is still live goes too; a live job of an expired challenge cannot be delivered and goes with it
+  job('j-expired-on-live','c-old-verified','expired',now-1);
+  h.sql.exec("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES('c-live2','signin','phone','x',NULL,'b','c',1,"+(now+HOUR)+")");job('j-expired-live-ch','c-live2','expired',now-1);
+  const ses=(id,created,last,expires)=>h.sql.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at) VALUES(?,?,?,?,?,?)').run(id,'h-'+id,'m1',created,last,expires);
+  ses('s-live',now-DAY,now-DAY,now+DAY);ses('s-total-over',now-91*DAY,now-DAY,now-1);ses('s-total-edge',now-90*DAY,now-DAY,now);ses('s-idle-over',now-40*DAY,now-30*DAY,now+50*DAY);ses('s-idle-just-live',now-40*DAY,now-30*DAY+1,now+50*DAY);
+  const cnt=(scope,bucket,expires)=>h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?)').run(scope,'hour',bucket,3,bucket,expires);
+  cnt('old-1',now-5*DAY,now-4*DAY);cnt('old-edge',now-DAY,now);cnt('cur-1',now-HOUR,now+HOUR);cnt('cur-2',now,now+DAY);
+  const before={members:h.n('SELECT count(*) n FROM account_members'),contacts:h.n('SELECT count(*) n FROM account_contacts'),invites:h.n('SELECT count(*) n FROM crew_invites')};
+  h.log.length=0;await W.authCleanup(h.env);
+  const ids=(table)=>h.sql.prepare('SELECT id FROM '+table+' ORDER BY id').all().map(r=>r.id);
+  assert.deepEqual(ids('account_challenges'),['c-live','c-live2','c-used-live'].sort());
+  assert.deepEqual(ids('account_code_jobs'),['j-live','j-live-claimed']);
+  assert.deepEqual(ids('account_sessions'),['s-idle-just-live','s-live']);
+  assert.deepEqual(h.sql.prepare('SELECT scope FROM account_send_counts ORDER BY scope').all().map(r=>r.scope),['cur-1','cur-2']);
+  assert.deepEqual({members:h.n('SELECT count(*) n FROM account_members'),contacts:h.n('SELECT count(*) n FROM account_contacts'),invites:h.n('SELECT count(*) n FROM crew_invites')},before);
+  const order=h.log.map(q=>/DELETE FROM (\w+)/.exec(q)?.[1]).filter(Boolean);
+  assert.ok(order.indexOf('account_code_jobs')>=0&&order.indexOf('account_code_jobs')<order.indexOf('account_challenges'),'jobs deleted before challenges: '+order);
+  // idempotent, and a second run on a clean store changes nothing
+  await W.authCleanup(h.env);assert.deepEqual(ids('account_challenges'),['c-live','c-live2','c-used-live'].sort());
+  await assert.rejects(()=>W.authCleanup({}));
+});
+await t('cleanup never removes a challenge that can still be verified, a session that still works, or a counter that still limits',async()=>{
+  clock=T0;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');const code=codeOf(sent[0]);
+  const live=await signIn(h,'bob@example.com');
+  clock=T0+599_999;await W.authCleanup(h.env);assert.equal((await b.verify(code)).status,200);assert.equal((await W.authSession(live.b.request(),h.env)).memberId,'m2');
+  assert.ok(h.n('SELECT count(*) n FROM account_send_counts')>0);
+  // a counter for the current hour keeps limiting after cleanup
+  clock=T0;const h2=wHost();for(let i=0;i<5;i++){clock=T0+i*61_000;await new WBrowser(h2).start('alice@example.com')}
+  await W.authCleanup(h2.env);clock=T0+5*61_000;sent.length=0;await new WBrowser(h2).start('alice@example.com');assert.equal(sent.length,0,'sixth in the hour still refused after cleanup');
+});
+await t('the jobs endpoint runs cleanup as the "signin" job',async()=>{
+  clock=T0;const h=wHost({FIELD_JOBS_TOKEN:'jobs-token-'+'j'.repeat(30)});
+  h.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES('gone','signin','email','x','m1','b','c',1,2)").run();
+  const r=await W.default.fetch(new Request('https://mitzvah.test/api/v1/jobs/tick',{method:'POST',headers:{Authorization:'Bearer '+h.env.FIELD_JOBS_TOKEN}}),h.env,wPending());
+  const body=await r.json();assert.equal(body.jobs.signin,'ok',JSON.stringify(body));assert.deepEqual(Object.keys(body.jobs).sort(),['archive','messaging','reminders','signin']);
+  assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE id='gone'"),0);
+});
+
+await t('cleanup is capped per statement: a backlog drains over several runs, live rows are never touched, one table failing does not stop the others',async()=>{
+  clock=T0+10*DAY;const h=wHost(),now=clock;
+  h.sql.exec('BEGIN');
+  const insC=h.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES(?,'signin','email','x','m1','b','c',?,?)");
+  const insJ=h.sql.prepare("INSERT INTO account_code_jobs(id,challenge_id,sealed_phone,sealed_code,status,created_at,expires_at) VALUES(?,?,'p','k','queued',?,?)");
+  const insS=h.sql.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at) VALUES(?,?,?,?,?,?)');
+  const insN=h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',?,1,?,?)");
+  for(let i=0;i<2500;i++){insC.run('old'+i,now-HOUR-i,now-1000-i);if(i%2===0)insJ.run('oj'+i,'old'+i,now-HOUR,now+HOUR);insS.run('os'+i,'oh'+i,'m1',now-100*DAY,now-DAY,now-1-i);insN.run('on'+i,now-5*DAY-i*HOUR,now-5*DAY,now-4*DAY)}
+  for(let i=0;i<3;i++){insC.run('live'+i,now,now+HOUR);insJ.run('lj'+i,'live'+i,now,now+HOUR);insS.run('ls'+i,'lh'+i,'m1',now-DAY,now-DAY,now+DAY);insN.run('ln'+i,now,now,now+DAY)}
+  h.sql.exec('COMMIT');
+  const count=t=>h.n('SELECT count(*) n FROM '+t);
+  const live=()=>({c:h.n("SELECT count(*) n FROM account_challenges WHERE id LIKE 'live%'"),j:h.n("SELECT count(*) n FROM account_code_jobs WHERE id LIKE 'lj%'"),s:h.n("SELECT count(*) n FROM account_sessions WHERE id LIKE 'ls%'"),n:h.n("SELECT count(*) n FROM account_send_counts WHERE scope LIKE 'ln%'")});
+  const sizes=[];
+  for(let run=0;run<6&&(count('account_challenges')>3||count('account_sessions')>3||count('account_send_counts')>3);run++){
+    const b={c:count('account_challenges'),s:count('account_sessions'),n:count('account_send_counts'),j:count('account_code_jobs')};
+    await W.authCleanup(h.env);
+    const a={c:count('account_challenges'),s:count('account_sessions'),n:count('account_send_counts'),j:count('account_code_jobs')};
+    for(const k of ['c','s','n'])assert.ok(b[k]-a[k]<=1000,k+' deleted '+(b[k]-a[k])+' in one run');
+    sizes.push(b.c-a.c);assert.deepEqual(live(),{c:3,j:3,s:3,n:3},'live rows untouched in run '+run);
+  }
+  assert.deepEqual(sizes,[1000,1000,500],'drains in three runs');
+  assert.equal(count('account_challenges'),3);assert.equal(count('account_sessions'),3);assert.equal(count('account_send_counts'),3);assert.equal(count('account_code_jobs'),3);
+  // no job ever outlives its challenge: in every run the jobs went with the same capped set
+  assert.equal(h.n('SELECT count(*) n FROM account_code_jobs j WHERE NOT EXISTS (SELECT 1 FROM account_challenges c WHERE c.id=j.challenge_id)'),0);
+  // one table failing does not stop the others, and the run still reports failure
+  const f=wHost();clock=T0+10*DAY;
+  for(let i=0;i<5;i++){f.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES(?,'signin','email','x','m1','b','c',1,2)").run('fc'+i);f.sql.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at) VALUES(?,?,?,?,?,?)').run('fs'+i,'fh'+i,'m1',1,1,2);f.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',1,1,1,2)").run('fn'+i)}
+  f.sql.exec("CREATE TRIGGER t4_nodel BEFORE DELETE ON account_sessions BEGIN SELECT RAISE(ABORT,'forced'); END");
+  await assert.rejects(()=>W.authCleanup(f.env));
+  assert.equal(f.n('SELECT count(*) n FROM account_challenges'),0);assert.equal(f.n('SELECT count(*) n FROM account_send_counts'),0);assert.equal(f.n('SELECT count(*) n FROM account_sessions'),5);
+  f.sql.exec('DROP TRIGGER t4_nodel');await W.authCleanup(f.env);assert.equal(f.n('SELECT count(*) n FROM account_sessions'),0);
+});
+await t('the initial email is held by any member row whose email matches it, with no contact row: not known at start, not claimable',async()=>{
+  for(const status of ['active','pending','revoked']){
+    for(const stored of ['owner@example.com','Owner@Example.COM']){
+      clock=T0;sent.length=0;const h=wHost(OWNER);
+      h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run('legacy','member:legacy','L',stored,status,status==='active'?'driver':null);
+      const b=new WBrowser(h);const known=shape(await new WBrowser(h).start('nobody@example.com'));
+      assert.equal(shape(await b.start('owner@example.com')),known,status);assert.equal(sent.length,0,status+' '+stored+': nothing sent');
+      assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),0);assert.equal(admins(h),0);
+      assert.equal((await b.verify('123456')).status,401);assert.equal(h.n("SELECT count(*) n FROM account_members WHERE owner_bootstrap=1"),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+    }
+  }
+  // a row that gets that email after the code was sent also closes the claim
+  clock=T0;sent.length=0;const h=wHost(OWNER),b=new WBrowser(h);await b.start('owner@example.com');const code=codeOf(sent[0]);
+  h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run('late','member:late','L','OWNER@example.com','pending',null);
+  assert.equal((await b.verify(code)).status,401);assert.equal(admins(h),0);assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),0);
 });
 
 Date.now=realNow;globalThis.fetch=realFetch;for(const m of Object.keys(realConsole))console[m]=realConsole[m];

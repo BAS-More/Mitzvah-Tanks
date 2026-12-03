@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {seedMember, seedContact, sessionCookie, sessionCookieName} from '../session-fixture.mjs';
 
 const root = process.env.MT_APP_ROOT || process.cwd();
-const {default: worker} = await import(pathToFileURL(resolve(root, 'dist/server/index.js')));
+const {default: worker, authMac} = await import(pathToFileURL(resolve(root, 'dist/server/index.js')));
 const read = f => readFile(resolve(root, f), 'utf8');
 const sqlite = new DatabaseSync(':memory:');
 sqlite.exec('PRAGMA foreign_keys=ON');
@@ -32,7 +32,7 @@ const BUCKET = {
     if (options.onlyIf?.etagDoesNotMatch === '*' && objects.has(k)) return null;
     const value = Buffer.from(v);
     const obj = {size: value.length, etag: createHash('sha256').update(value).digest('hex'), customMetadata: options.customMetadata,
-      body: value, arrayBuffer: async () => new Uint8Array(value).buffer, json: async () => JSON.parse(value.toString())};
+      uploaded: new Date(), body: value, arrayBuffer: async () => new Uint8Array(value).buffer, json: async () => JSON.parse(value.toString())};
     objects.set(k, obj); return obj;
   },
   async get(k) { return objects.get(k) || null; }, async head(k) { return objects.get(k) || null; }, async delete(k) { objects.delete(k); }
@@ -47,6 +47,9 @@ const people = {
 };
 for (const p of Object.values(people)) seedMember(sqlite, {...p, name: p.id});
 seedContact(sqlite, people.admin.id, 'email', 'admin@example.invalid');
+const pendingId = '00000000-0000-4000-8000-000000000001';
+seedMember(sqlite, {id: pendingId, subject: 'sub-pending', name: 'm-pending', status: 'pending', email: 'pending@example.invalid'});
+seedMember(sqlite, {id: 'm-signer', subject: 'sub-signer', name: 'm-signer', role: 'driver', email: 'signer@example.invalid'});
 const env = {DB, BUCKET, FIELD_AUTH_SECRET: 'identity-switch-test-' + 'k'.repeat(30),
   REIMBURSEMENT_MEMBERS: JSON.stringify({[people.driver.id]: {personId: 'p-driver'}, [people.finance.id]: {personId: 'p-finance', finance: true}})};
 const host = 'https://test.invalid';
@@ -72,7 +75,8 @@ const call = (path, headers = {}, method = 'GET', body) => worker.fetch(new Requ
 
 // One receipt owned by somebody else, linked to person p-finance, which only a finance mapping may read.
 const receiptId = crypto.randomUUID();
-sqlite.prepare('INSERT INTO demo_workspace(id,version,payload) VALUES(1,1,?)').run(JSON.stringify({people: [{id: 'p-finance'}], shifts: [], tanks: [],
+sqlite.prepare('INSERT INTO demo_workspace(id,version,payload) VALUES(1,1,?)').run(JSON.stringify({people: [{id: 'p-finance'}, {id: 'p-driver', name: 'Driver', role: 'driver'}], shifts: [], tanks: [],
+  handovers: [{id: 'h-1', phase: 'released', to: 'p-driver', tank: 't1'}],
   expenses: [{id: 'claim-1', who: 'p-finance', receipt: {photos: [{id: receiptId}]}}]}));
 await BUCKET.put('expense-receipt/claim-1/' + receiptId, Buffer.from([0xff, 0xd8, 0xff]), {customMetadata: {owner: 'sub-someone-else', linkedPerson: 'p-finance'}});
 
@@ -189,6 +193,128 @@ await t('a person without a session gets 401 from invite preview and redeem', as
       assert.equal((await call(path, headers, 'POST', {token: 'A'.repeat(43), name: 'X'})).status, 401, path + ' ' + label);
     }
   }
+});
+
+// Cross-origin writes. A valid session is not enough: a page on another site can make a browser send the
+// cookie, so every cookie-authenticated write must also refuse a foreign Origin or Sec-Fetch-Site: cross-site.
+// Each row: three cross-origin attempts must give 403 and change nothing (database rows and stored objects),
+// then the same request from the same origin must be accepted, so the origin is what was refused.
+const world = () => {
+  const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
+  const rows = Object.fromEntries(tables.map(n => [n, sqlite.prepare(n === 'account_sessions'
+    ? 'SELECT id,token_hash,member_id,created_at,expires_at FROM account_sessions ORDER BY id' : 'SELECT * FROM "' + n + '"').all()]));
+  return JSON.stringify({rows, objects: [...objects].map(([k, v]) => [k, v.etag]).sort()});
+};
+const asJson = o => ({headers: {'content-type': 'application/json'}, body: JSON.stringify(o)});
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]);
+const mp4 = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0]);
+const sha = b => createHash('sha256').update(b).digest('hex');
+const workspace = async () => (await (await call('/api/demo', {cookie: cookies.admin})).json());
+const fromCall = (path, who, method, body) => call(path, {cookie: cookies[who]}, method, body);
+const mediaId = crypto.randomUUID(), mediaBytes = Buffer.concat([jpeg, Buffer.alloc(26)]);
+let serial = 0;
+const refused = r => r.status === 403 || r.status === 401;
+const reached = async (r, why) => { const j = await r.json(); assert.notEqual(j.error, 'origin_mismatch', why); assert.ok(!refused(r) || j.error === 'forbidden', why + ' ' + r.status + ' ' + JSON.stringify(j)); return j; };
+// A browser that holds a verified invite challenge, so the request gets past the 401 for having none.
+const proof = async () => {
+  const made = await (await fromCall('/api/invites', 'admin', 'POST', {email: 'prf' + (++serial) + '@example.invalid', name: 'Crew', role: 'driver'})).json();
+  const id = crypto.randomUUID(), secret = 'S'.repeat(43), now = Date.now();
+  sqlite.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,invite_id,browser_mac,code_mac,created_at,expires_at,verified_at,deliver) VALUES(?,'invite','email',?,?,?,?,?,?,?,1)")
+    .run(id, 'c', made.invite.id, await authMac(env, 'browser', secret), 'k', now, now + 600000, now);
+  return cookies.driver + '; __Host-mt_challenge=' + id + '.' + secret;
+};
+const rowsToCover = [
+  {name: 'members PATCH', who: 'admin', make: () => ({method: 'PATCH', path: '/api/account/members', ...asJson({id: pendingId, version: sqlite.prepare('SELECT version FROM account_members WHERE id=?').get(pendingId).version, status: 'active', role: 'driver'})}),
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'positions POST', who: 'admin', make: () => ({method: 'POST', path: '/api/account/positions', ...asJson({name: 'Cross Origin Test', baseRole: 'driver'})}),
+    ok: r => assert.equal(r.status, 201)},
+  {name: 'positions PATCH', who: 'admin', make: () => {
+    const p = sqlite.prepare("SELECT id,version FROM account_positions WHERE name_key='cross origin test'").get();
+    return {method: 'PATCH', path: '/api/account/positions/' + p.id, ...asJson({name: 'Cross Origin Renamed', version: p.version})}; },
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'invites POST', who: 'admin', make: () => ({method: 'POST', path: '/api/invites', ...asJson({email: 'crew' + (++serial) + '@example.invalid', name: 'Crew', role: 'driver'})}),
+    ok: r => assert.equal(r.status, 201)},
+  {name: 'invites revoke', who: 'admin', make: async () => {
+    const rr = await fromCall('/api/invites', 'admin', 'POST', {email: 'rev' + (++serial) + '@example.invalid', name: 'Crew', role: 'driver'}); const made = await rr.json(); if (!made.invite) throw new Error('setup ' + rr.status + JSON.stringify(made));
+    return {method: 'POST', path: '/api/invites/' + made.invite.id + '/revoke'}; },
+    ok: async r => { assert.equal(r.status, 200); assert.equal((await r.json()).invite.status, 'revoked'); }},
+  {name: 'invites preview', who: 'driver', make: async () => ({cookie: await proof(), method: 'POST', path: '/api/invites/preview', ...asJson({token: 'A'.repeat(43), name: 'X'})}),
+    ok: async r => { assert.equal(r.status, 404); assert.equal((await r.json()).error, 'invalid_invite'); }},
+  {name: 'invites redeem', who: 'driver', make: async () => ({cookie: await proof(), method: 'POST', path: '/api/invites/redeem', ...asJson({token: 'A'.repeat(43), name: 'X'})}),
+    ok: async r => { assert.equal(r.status, 404); assert.equal((await r.json()).error, 'invalid_invite'); }},
+  {name: 'reimbursement PUT', who: 'driver', make: async () => {
+    const head = await BUCKET.get('private-repayments/p-driver/current');
+    return {method: 'PUT', path: '/api/reimbursement-profile?person=p-driver', ...asJson({method: 'cash', instructions: 'Pay cash', expectedRef: head ? (await head.json()).profileRef : ''})}; },
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'field media profile PUT', who: 'driver', make: async () => {
+    const head = await BUCKET.get('private-repayments/p-driver/current');
+    return {method: 'PUT', path: '/api/field/media/profile', ...asJson({method: 'cash', instructions: 'Pay cash again', expectedRef: head ? (await head.json()).profileRef : ''})}; },
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'expense receipt POST', who: 'finance', make: async () => {
+    const ws = await workspace(), n = ++serial, form = new FormData(), amount = 12.5;
+    form.set('attempt', crypto.randomUUID()); form.set('version', String(ws.version)); form.set('existing', 'no');
+    form.set('claim', JSON.stringify({id: 'claim-x' + n, who: 'p-finance', amount, status: 'Receipt submitted', receipt: {amount, merchant: 'Shop'}}));
+    form.append('photo', new File([jpeg], 'r.jpg', {type: 'image/jpeg'}));
+    return {method: 'POST', path: '/api/expense-receipt', body: form}; },
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'SOS POST', who: 'admin', make: () => ({method: 'POST', path: '/api/sos', ...asJson({id: 'sos-' + (++serial), reporter: 'p-driver', description: 'help', place: 'road', shift: ''})}),
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'handover video POST', who: 'admin', make: () => {
+    const form = new FormData();
+    form.set('action', 'upload'); form.set('attempt', crypto.randomUUID()); form.set('handover', 'h-1');
+    form.set('video', new File([mp4], 'w.mp4', {type: 'video/mp4'}));
+    return {method: 'POST', path: '/api/handover-video', body: form}; },
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'demo PUT', who: 'admin', make: async () => ({method: 'PUT', path: '/api/demo', ...asJson(await workspace())}),
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'sign-out', who: 'driver', make: async () => ({method: 'POST', path: '/api/auth/sign-out', cookie: await sessionCookie(sqlite, people.driver.id)}),
+    ok: async (r, spec) => { assert.equal(r.status, 200); assert.equal((await call('/api/account/session', {cookie: spec.cookie})).status, 401); }},
+  {name: 'sign-out-everywhere', who: 'driver', make: async () => { await sessionCookie(sqlite, 'm-signer'); return {method: 'POST', path: '/api/auth/sign-out-everywhere', cookie: await sessionCookie(sqlite, 'm-signer')}; },
+    ok: async r => { assert.equal(r.status, 200); assert.equal(sqlite.prepare('SELECT count(*) n FROM account_sessions WHERE member_id=?').get('m-signer').n, 0); }},
+  {name: 'field entry (unknown section)', who: 'driver', make: () => ({method: 'POST', path: '/api/field/nosuch', ...asJson({})}),
+    ok: async r => { assert.equal(r.status, 404); assert.equal((await r.json()).error, 'not_found'); }},
+  {name: 'field roster POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/roster', ...asJson({})}),
+    ok: async r => { await reached(r, 'roster'); assert.equal(r.status, 400); }},
+  {name: 'field fleet POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/fleet', ...asJson({})}),
+    ok: async r => { await reached(r, 'fleet'); assert.equal(r.status, 400); }},
+  {name: 'field custody POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/custody/receive', ...asJson({})}),
+    ok: async r => { await reached(r, 'custody'); assert.equal(r.status, 400); }},
+  {name: 'field status POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/status/shift-1', ...asJson({})}),
+    ok: async r => { await reached(r, 'status'); assert.ok(r.status >= 400 && r.status < 500 && r.status !== 403 && r.status !== 401, 'status ' + r.status); }},
+  {name: 'field whatsapp POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/whatsapp', ...asJson({action: 'stop'})}),
+    ok: async r => { assert.equal(r.status, 200); assert.equal((await r.json()).stopped, true); }},
+  {name: 'field outreach POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/outreach', ...asJson({})}),
+    ok: async r => { assert.equal(r.status, 400); assert.equal((await r.json()).error, 'invalid_outreach_request'); }},
+  {name: 'field media start POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/media', ...asJson({id: mediaId, kind: 'licence', mime: 'image/jpeg', bytes: mediaBytes.length, sha256: sha(mediaBytes)})}),
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'field media upload PUT', who: 'driver', make: () => ({method: 'PUT', path: '/api/field/media/' + mediaId + '/parts/0', body: mediaBytes,
+      headers: {'content-type': 'application/octet-stream', 'x-chunk-sha256': sha(mediaBytes)}}),
+    ok: r => assert.equal(r.status, 200)},
+  {name: 'field media complete POST', who: 'driver', make: () => ({method: 'POST', path: '/api/field/media/' + mediaId + '/complete', ...asJson({})}),
+    ok: r => assert.equal(r.status, 200)},
+];
+const crossVariants = [['foreign Origin', {origin: 'https://elsewhere.test'}], ['Sec-Fetch-Site: cross-site', {origin: undefined, 'sec-fetch-site': 'cross-site'}], ['Origin: null', {origin: 'null'}]];
+const send = (row, spec, extra) => {
+  const headers = {cookie: spec.cookie ?? cookies[row.who], ...(spec.headers || {}), ...extra};
+  for (const k of Object.keys(headers)) if (headers[k] === undefined) delete headers[k];
+  return worker.fetch(new Request(host + spec.path, {method: spec.method, headers, body: spec.body}), env);
+};
+await t('every cookie-authenticated write refuses a cross-origin request and changes nothing, and accepts the same request from the same origin', async () => {
+  const problems = [];
+  for (const row of rowsToCover) {
+    try {
+      for (const [label, extra] of crossVariants) {
+        const spec = await row.make(), before = world();
+        const res = await send(row, spec, extra), body = await res.json().catch(() => ({}));
+        assert.equal(res.status, 403, label + ' gave ' + res.status + ' ' + JSON.stringify(body));
+        assert.equal(body.error, row.refusal || 'origin_mismatch', label);
+        assert.equal(world(), before, label + ' changed stored data');
+      }
+      const spec = await row.make();
+      await row.ok(await send(row, spec, {origin: host}), spec);
+    } catch (error) { problems.push(row.name + ': ' + String(error.message).replace(/\s+/g, ' ').slice(0, 260)); }
+  }
+  assert.equal(problems.length, 0, problems.join(' | '));
 });
 
 if (failures) { console.log(failures + ' identity-switch group(s) failed, ' + checks + ' passed.'); process.exit(1); }

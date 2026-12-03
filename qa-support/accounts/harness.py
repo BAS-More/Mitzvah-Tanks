@@ -8,11 +8,12 @@ def roster(roles):
  """Seed rows for {key: role}; each person is an active member with a real session."""
  return [member(key,role) for key,role in roles.items()]
 @contextmanager
-def server(env=None,members=()):
+def server(env=None,members=(),real=False):  # real: add --real-sign-in; with no x-preview-member header a browser is anonymous and signs in for real, codes via mail_code()
  """Local preview. env None: no fixture (nobody is signed in). Otherwise the fixture flag is on and `members` are seeded."""
  with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
  cmd=['npm','run','dev','--','--host','127.0.0.1','--port',str(port)]
  if env is not None:cmd.append('--local-admin-fixture')
+ if real:cmd.append('--real-sign-in')
  process=subprocess.Popen(cmd,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True,env={**os.environ,**(members_env(members) if env is not None else {})})
  try:
   origin='http://127.0.0.1:'+str(port)
@@ -34,3 +35,22 @@ def server(env=None,members=()):
  finally:
   if process.poll() is None:os.killpg(process.pid,signal.SIGTERM)
   process.wait(3)
+
+def mail_code(origin,to,after=0):
+ """The latest six-digit code the preview's captured email provider got for `to`; waits for at least `after`+1 messages."""
+ import urllib.parse
+ for _ in range(60):
+  try:
+   with urllib.request.urlopen(origin+'/__preview/mail?to='+urllib.parse.quote(to)) as r:
+    body=json.loads(r.read())
+    if body['count']>after:return body['code']
+  except urllib.error.HTTPError:pass
+  time.sleep(0.1)
+ raise AssertionError('no email code for '+to)
+
+def mail_count(origin,to):
+ """How many captured emails the preview got for `to` (0 when none)."""
+ import urllib.parse
+ try:
+  with urllib.request.urlopen(origin+'/__preview/mail?to='+urllib.parse.quote(to)) as r:return json.loads(r.read())['count']
+ except urllib.error.HTTPError:return 0

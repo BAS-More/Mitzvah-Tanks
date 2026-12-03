@@ -23,13 +23,14 @@ export function seedContact(db, memberId, kind, value, verifiedAt = Date.now()) 
 }
 
 // Creates a session for `memberId` and resolves to the Cookie request-header value that uses it.
-// Options set the stored times (for expired or idle sessions); the defaults are a fresh session.
-export async function sessionCookie(db, memberId, {createdAt = Date.now(), lastUsedAt = createdAt, expiresAt = createdAt + 90 * day, checkedAt} = {}) {
+// Options set the stored times (for expired or idle sessions); the defaults are a fresh
+// session that passes the extra check, unless the member has two verified contacts. checkedAt: null is unchecked.
+export async function sessionCookie(db, memberId, {createdAt = Date.now(), lastUsedAt = createdAt, expiresAt = createdAt + 90 * day, checkedAt, signedInKind = null} = {}) {
   const token = randomBytes(32).toString('base64url');
   const verified = db.prepare('SELECT count(*) AS n FROM account_contacts WHERE member_id=? AND verified_at IS NOT NULL').get(memberId).n;
-  const checked = checkedAt === undefined ? (verified === 1 ? createdAt : null) : checkedAt;
-  db.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at) VALUES(?,?,?,?,?,?,?)')
-    .run(randomUUID(), createHash('sha256').update(token).digest('hex'), memberId, createdAt, lastUsedAt, expiresAt, checked);
+  const checked = checkedAt === undefined ? (verified <= 1 ? createdAt : null) : checkedAt;
+  db.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at,signed_in_kind) VALUES(?,?,?,?,?,?,?,?)')
+    .run(randomUUID(), createHash('sha256').update(token).digest('hex'), memberId, createdAt, lastUsedAt, expiresAt, checked, signedInKind);
   return sessionCookieName + '=' + token;
 }
 
