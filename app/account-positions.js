@@ -51,7 +51,7 @@ function accountPositionForm(){
     }).join('')+'</details>';
   }).join('');
   const bases={organiser:'Organiser',driver:'Driver',bochur:'Bochur'};
-  host.innerHTML='<form id="position-form"><h3>'+e(creating?'New custom position':position.name)+'</h3><div class="position-fields">'+
+  host.innerHTML='<form id="position-form" data-version="'+e(String(position.version??''))+'"><h3>'+e(creating?'New custom position':position.name)+'</h3><div class="position-fields">'+
     field('Position name','<input name="positionName" required maxlength="80" value="'+e(position.name)+'">')+
     field('Home workspace','<select name="baseRole"'+(creating?'':' disabled')+'>'+scopeOptions(bases,position.baseRole)+'</select>')+
     field('Tank ID (optional)','<input name="tank" maxlength="80" pattern="[A-Za-z0-9_\\-]{1,80}" title="Use the tank ID with letters, numbers, hyphens or underscores." value="'+e(position.tank||'')+'" placeholder="All tanks">')+
@@ -76,7 +76,8 @@ async function showAccountPositions(){
   try{if(await readAccountPositions())paintPositionSettings()}catch(err){
     if(err.status===401||err.status===403){loadSession();return}
     const h=document.getElementById('positions-content');
-    if(h)h.innerHTML='<p>Positions could not be loaded.</p><button type="button" data-reload-positions>Try again</button>';
+    if(h)h.innerHTML='<button type="button" data-reload-positions>Try again</button>';
+    const said=document.getElementById('position-feedback');if(said)said.textContent='Positions could not be loaded.'; // the live line, so it is announced
   }
 }
 async function saveAccountPosition(form){
@@ -92,7 +93,7 @@ async function saveAccountPosition(form){
   const payload={name:fields.positionName.value.trim(),tank:fields.tank.value.trim(),grants};
   if(!payload.name){fields.positionName.focus();return}
   if(creating)payload.baseRole=fields.baseRole.value;
-  else payload.version=original.version;
+  else payload.version=Number(form.dataset.version); // the version this form was drawn from: the list may have been read again since
   // The message line is not part of the form, so it survives the repaint and its text change is announced.
   const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper();
   feedback.textContent='';save.disabled=true;
@@ -109,7 +110,9 @@ async function saveAccountPosition(form){
     if(err.message==='check_required'){feedback.textContent='The extra check was not completed. Nothing changed. Your edits are still here.';return}
     if(err.status===401||err.status===403){loadSession();return}
     if(err.message==='stale_version'){
-      try{if(await readAccountPositions()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}
+      // The list may arrive after another position was opened: then that form and what is typed in it stay.
+      const here=()=>form.isConnected&&accountPositionSelection===original?.id;
+      try{if(await readAccountPositions()&&here()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{if(here())feedback.textContent='This position has changed. Reopen Settings before saving again.'}
     }else{
       const messages={reserved_position_name:'That name is reserved for a default position.',duplicate_position_name:'A position with that name already exists. Choose another name.',invalid_tank:'Use a tank ID made up of letters, numbers, hyphens or underscores.'};
       feedback.textContent=messages[err.message]||'The position could not be saved. Check its name and permissions, then try again.';
