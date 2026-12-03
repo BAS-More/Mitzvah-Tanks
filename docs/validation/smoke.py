@@ -139,7 +139,54 @@ def verify(origin, browser):
     print("PASS six review and install assets; zero uncaught page errors")
 
 
+def selfcheck_mail():
+    """No browser: emailed_code returns a code, and fails fast (not hangs) on a preview that accepts a connection and never answers."""
+    import http.server
+    import socket
+    import threading
+
+    class Preview(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"code": "123456", "count": 1}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    good = http.server.HTTPServer(("127.0.0.1", 0), Preview)
+    threading.Thread(target=good.serve_forever, daemon=True).start()
+    assert emailed_code(f"http://127.0.0.1:{good.server_port}", "a@example.com") == "123456"
+    good.shutdown()
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0))
+    silent.listen(5)
+    held = []
+    def accept():
+        try:
+            while True:
+                held.append(silent.accept()[0])
+        except OSError:
+            pass
+
+    threading.Thread(target=accept, daemon=True).start()
+    started = time.monotonic()
+    try:
+        emailed_code(f"http://127.0.0.1:{silent.getsockname()[1]}", "a@example.com", deadline=3, poll_timeout=1)
+    except AssertionError as error:
+        assert "unresponsive" in str(error), error
+    else:
+        raise AssertionError("a silent preview did not fail")
+    assert time.monotonic() - started < 8, "the wait was not bounded"
+    silent.close()
+    print("PASS emailed_code is bounded per request and overall")
+
+
 def main():
+    if "--selfcheck-mail" in sys.argv:
+        return selfcheck_mail()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path, help="built Fieldbook checkout")
     parser.add_argument("--chromium", help="Chromium executable, if not installed through Playwright")
