@@ -30,9 +30,9 @@ with server({},members=[member('driver','driver'),member('other','driver')]) as 
  assert token not in str(req('owner','/api/invites')[1])
  assert req('other','/api/invites')[0]==403
  anon=client(None);anon.goto(link);expect(anon.get_by_role('link',name='Sign in with ChatGPT')).to_be_visible()
- # Redeeming by a person who is not a member yet needs the invite-redemption task (token plus a verified code); until then it answers 401.
+ # A link without the verified code for an invited contact is refused, whoever asks (auth-invites.mjs covers acceptance).
  assert req(None,'/api/invites/redeem','POST',{'token':token,'name':'Nobody'})[0]==401
- assert req('driver','/api/invites/redeem','POST',{'token':token,'name':'Wrong account'})[0] in (403,409)
+ assert req('driver','/api/invites/redeem','POST',{'token':token,'name':'Wrong account'})[0]==401
  admin.on('dialog',lambda d:d.accept());row=admin.locator('#invite-history [data-invite-id]').filter(has_text='later@example.invalid');row.get_by_role('button',name='Revoke',exact=True).click();expect(row).to_contain_text(re.compile('revoked',re.I))
  history=req('owner','/api/invites')[1]['invites'];assert {v['status'] for v in history}=={'pending','revoked'},history
  assert not errs,errs

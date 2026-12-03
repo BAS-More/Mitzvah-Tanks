@@ -140,6 +140,8 @@ export async function positionsRequest(req,env) {
     const create=collection&&req.method==='POST';
     if(!create&&!(item&&req.method==='PATCH'))return json({error:'method_not_allowed'},405,{Allow:collection?'GET, POST':'PATCH'});
     if(item?.[1]==='admin')return json({error:'fixed_admin'},403);
+    const needsCheck=await authCheckGate(req,env);
+    if(needsCheck)return needsCheck;
     const body=await accountBody(req);
     const keys=create?['name','baseRole','tank','grants']:['name','baseRole','tank','grants','version'];
     if(!body||Object.keys(body).some(k=>!keys.includes(k)))return json({error:'invalid_position'},400);

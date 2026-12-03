@@ -23,12 +23,17 @@ async fetch(req, env, ctx) {
   }
   const path = url.pathname.replace(/\/$/,'') || '/';
   try {
+    // With WhatsApp on, an Admin lacking a verified contact reaches only sign-in and My account (pages hold no data).
+    if (path.startsWith('/api/') && !path.startsWith('/api/auth/') && path !== '/api/account/session' && path !== '/api/account/contacts' && path !== '/api/account/contacts/verify' &&
+      await authAdminNeedsContacts(req,env)) return json({error:'contacts_required'},403);
     if (path === '/api/auth' || path.startsWith('/api/auth/')) return await authRequest(req,env,ctx);
     if (path === '/api/v1/jobs/tick') return await fieldJobRequest(req,env);
     if (path === '/api/linked-device/relay') return await fieldWARelayRequest(req,env);
     if (path === '/api/v1/health' || path === '/api/v1/community') return fieldCommunityRequest(req,env);
     if (path.startsWith('/visit/')) return fieldVisitorRequest(req,env);
     if (path === '/api/account/positions' || path.startsWith('/api/account/positions/')) return await positionsRequest(req,env);
+    if (path === '/api/account/contacts' || path.startsWith('/api/account/contacts/')) return await authContactsRequest(req,env,ctx);
+    if (/^\/api\/account\/members\/[^/]+\/contact$/.test(path)) return await authMemberContactRequest(req,env);
     if (path === '/api/account' || path.startsWith('/api/account/')) return await accountRequest(req,env);
     if (path === '/api/invites' || path.startsWith('/api/invites/')) return await memberInviteRequest(req,env);
 
@@ -66,7 +71,7 @@ async fetch(req, env, ctx) {
     }
     if (samplePages.has(path)) {
       const member = await currentAccount(req,env);
-      if (member?.status !== 'active' || member.role !== 'admin') return accountRedirect('/');
+      if (member?.status !== 'active' || member.role !== 'admin' || await authAdminNeedsContacts(req,env)) return accountRedirect('/');
       if (path === '/fieldbook.html') return sendSiteAsset(req,PORTABLE,'text/html; charset=utf-8',{'Content-Disposition':'attachment; filename="Mitzvah-Tank-Fieldbook.html"'});
       const page = path === '/practice' ? HTML : path === '/phones' ? PHONES : path === '/tour' ? TOUR : CHECKLIST;
       return sendSiteAsset(req,page,'text/html; charset=utf-8');

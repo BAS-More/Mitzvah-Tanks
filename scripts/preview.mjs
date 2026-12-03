@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import Worker from '../dist/server/index.js';
 
@@ -131,10 +132,16 @@ if (localAdmin) {
   seedMember(sqlite, { id: previewAdminId, subject: 'local-preview-admin', name: 'Local preview admin', email: 'owner@example.invalid', role: 'admin' });
   for (const member of JSON.parse(process.env.MT_PREVIEW_MEMBERS || '[]')) seedMember(sqlite, member);
   previewSession = async id => {
-    if (!previewCookies.has(id)) {
-      try { previewCookies.set(id, await sessionCookie(sqlite, id)); } catch { previewCookies.set(id, null); }
-    }
-    return previewCookies.get(id);
+    // A fixture session passes the extra check for 15 minutes; mint a new one before that runs out,
+    // or when the Worker deleted it (a revocation or sign-out ends the member's sessions).
+    const known = previewCookies.get(id);
+    const stored = known?.cookie && sqlite.prepare('SELECT 1 FROM account_sessions WHERE token_hash=?')
+      .get(createHash('sha256').update(known.cookie.split('=')[1]).digest('hex'));
+    if (stored && Date.now() - known.at < 10 * 60 * 1000) return known.cookie;
+    let cookie = null;
+    try { cookie = await sessionCookie(sqlite, id); } catch { /* not a member: no session */ }
+    previewCookies.set(id, { cookie, at: Date.now() });
+    return cookie;
   };
 }
 
