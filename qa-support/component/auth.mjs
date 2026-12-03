@@ -579,14 +579,27 @@ await t('limits hold under concurrent starts and concurrent wrong guesses (datab
   clock=T0;sent.length=0;let h=wHost();h.yield=true;
   await Promise.all(Array.from({length:8},()=>at(h,'alice@example.com',T0)));
   assert.equal(h.n('SELECT count(*) n FROM account_challenges'),1);assert.equal(sent.length,1);
+  // Starts at different times run in time order: committed out of order, an earlier start would meet a
+  // challenge from its own future and be refused by the 60 s test, which is not what these cases are about.
   // hour: six starts 11 minutes apart inside one hour: exactly five
   sent.length=0;h=wHost();h.yield=true;
-  await Promise.all([0,11,22,33,44,55].map(m=>at(h,'alice@example.com',T0+m*60_000)));
+  for(const m of [0,11,22,33,44,55])await at(h,'alice@example.com',T0+m*60_000);
   assert.equal(h.n('SELECT count(*) n FROM account_challenges'),5);assert.equal(sent.length,5);assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='hour'"),5);
   // live: six starts 61 s apart: exactly three live challenges
   sent.length=0;h=wHost();h.yield=true;
-  await Promise.all([0,1,2,3,4,5].map(i=>at(h,'alice@example.com',T0+i*61_000)));
+  for(const i of [0,1,2,3,4,5])await at(h,'alice@example.com',T0+i*61_000);
   assert.equal(h.n('SELECT count(*) n FROM account_challenges'),3);assert.equal(sent.length,3);
+  // The same two caps under concurrency: eight starts at one instant, one below the cap. The trigger ages each
+  // new challenge by 61 s, so the 60 s test (proved above) cannot be what refuses the other seven.
+  const aged=()=>{sent.length=0;const x=wHost();x.yield=true;x.sql.exec('CREATE TRIGGER aged AFTER INSERT ON account_challenges BEGIN UPDATE account_challenges SET created_at=created_at-61000 WHERE id=NEW.id; END');return x};
+  const mac=x=>W.authMac(x.env,'contact','email:alice@example.com'),eight=x=>Promise.all(Array.from({length:8},()=>at(x,'alice@example.com',T0)));
+  h=aged();h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',?,4,?,?)").run('contact:'+await mac(h),T0,T0,T0+2*HOUR);
+  await eight(h);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),1,'concurrent starts cannot exceed the hour cap');assert.equal(sent.length,1);assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='hour'"),5);
+  h=aged();for(let i=0;i<2;i++)await at(h,'alice@example.com',T0);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),2);
+  await eight(h);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),3,'concurrent starts cannot exceed the live cap');assert.equal(sent.length,3);
   // address: forty different contacts from one address at one instant: exactly thirty
   sent.length=0;h=wHost();h.yield=true;
   await Promise.all(Array.from({length:40},(_,i)=>at(h,'u'+i+'@example.org',T0,{'cf-connecting-ip':'203.0.113.9'})));
