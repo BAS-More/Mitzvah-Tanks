@@ -42,6 +42,6 @@ Run `python3 docs/validation/field-waha-e2e.py` with Node 24 and OpenSSL. It bui
 
 ### Check the linked phone with sending disabled
 
-On the approved relay host, run `python3 ops/waha/relay.py --status-only` with the configured state directory. This reads the reviewed local session, verifies the dedicated phone when linked and posts a private heartbeat. It does not claim jobs, read chats or send messages. With the service running, check-ins continue about every 30 seconds.
+On the approved relay host, run `python3 ops/waha/relay.py --status-only` with the configured state directory. This reads the reviewed local session, verifies the dedicated phone when linked and posts a private heartbeat. It does not claim jobs, read chats or send messages. With the service running, check-ins continue about every 30 seconds when WAHA answers quickly. A slow WAHA stretches that: see the host kit.
 
 Sign in as Admin and open **WhatsApp reminders → Delivery setup and queue**. The configuration flags show which Worker bindings are present. “No relay check-in received” means the Worker has no observation yet. An online relay reports the phone as paired and verified, waiting to pair, or unavailable/unverified. Sixty seconds after the last accepted heartbeat the relay shows offline and the phone’s current state is unknown. The last check-in uses the Worker’s timestamp and the community timezone. Only the most recent state and verified engine flag are stored. Pairing QR codes and phone numbers stay off this status surface.

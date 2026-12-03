@@ -26,11 +26,12 @@ Use one application release per community with its own site, D1 database and pri
 
 ## Publishing phone and email sign-in
 
-The server part is on branch `feat/phone-email-sign-in`. The sign-in screens are on the separate, unmerged branch `feat/sign-in-screens`. Neither is on `main`.
+Phone and email sign-in, server and screens together, is on the local branch `feat/phone-email-sign-in`. It is not pushed, not in main and not deployed. Accessibility fixes, replacing a lost Admin contact and the relay clean-up are not merged.
 
 ### Before you publish
 
 - Ship the whole feature together. Never ship part of it.
+- Database access on ChatGPT Sites has not been confirmed. NOT YET VERIFIED. The hosting operator is the person or service that runs the site's hosting account and can open its D1 database. Do not start an in-place upgrade until that person has shown they can run SQL against the live database and take a backup of it. After 0012 and the new code, nobody can sign in until the repair below has been run.
 - Use a public site. The [design spec](superpowers/specs/2026-12-03-phone-email-sign-in-design.md) says a private ChatGPT Site asks for ChatGPT sign-in first. That was not tested. The host proof of 3 December 2026 used a public throwaway site and did not test a private one. [Host proof record](../qa-support/host-proof/README.md) The older private-Site test steps in [Sites test](validation/SITES-TEST.md) apply only to the earlier pilot, before sign-in by code.
 - The spec says to use a new database, never the one behind version 33. To upgrade a database in place, follow "Upgrading a database in place" below.
 - Release `ops/waha/jobs.py` and the Worker together. `jobs.py` expects a `signin` job in the report (`ops/waha/jobs.py:12`).
@@ -54,12 +55,12 @@ Enter each value by name in the hosting settings. Never put a value in a chat, a
 
 Tested on copies of a database built from migrations 0000 to 0012 with sample members, invitations, receipts and a paired relay check-in. Not tested on a live host.
 
-1. Back up first, as in "Backup and isolated restore". Check that `SELECT count(*) FROM crew_invites WHERE email = ''` is 0. A hand-made invitation with an empty email stops migration 0012.
-2. Apply `0012_account_auth.sql`. Do the repair in step 5 now, before you deploy the new code, then deploy the new code. Old code on the new schema still works (tested on a copy with no contact rows; with a contact row present it was not run), so the gap in step 4 stays closed for that Admin. New code on an old schema answers `GET /api/v1/health` with ready, while sign-in answers 503 and the minute job reports `signin` failed.
+1. Back up first, as in "Backup and isolated restore". Confirm before this point that the hosting operator can run SQL on the live database (NOT YET VERIFIED for ChatGPT Sites). Do not apply 0012 until then. Check that `SELECT count(*) FROM crew_invites WHERE email = ''` is 0. A hand-made invitation with an empty email stops migration 0012.
+2. Apply `0012_account_auth.sql`. Do steps 1 to 3 of the repair in step 5 now, before you deploy the new code, then deploy the new code, then do step 4 of the repair (sign in). Old code on the new schema still works (tested on a copy with no contact rows; with a contact row present it was not run), so the gap in step 4 stays closed for that Admin. New code on an old schema answers `GET /api/v1/health` with ready, while sign-in answers 503 and the minute job reports `signin` failed.
 3. Migration 0012 drops and rebuilds `crew_invites` through a table named `crew_invites_new`. A run that stops partway can leave rows in `crew_invites_new` and lose pending invitations. Do not run it again on top. Restore the backup and start again.
 4. At deploy everyone is signed out. The old release kept no sessions, so none carry over. Once both 0012 and the new code are in place, no one can sign in: `account_contacts` is empty and the migration does not fill it. This is every member, not only Admins. A repair made between the migration and the new code means the repaired Admin can sign in as soon as the new code is live, but everyone else still needs a link. `FIELD_INITIAL_ADMIN_EMAIL` cannot help, because it works only while no Admin row has ever existed (`worker/auth.mjs`, `authNoAdminEver`).
-5. Repair one Admin by hand, as below.
-6. That Admin gives each other member a contact, one at a time. An Admin may do this for a member who is active. A pending member must be activated first, or the answer is 409 `member_not_active`. The Admin route returns a single-use link that lasts 7 days, which the member opens and then enters a code sent to that contact. There is no bulk path, so ten members need ten links. The routes are `POST /api/account/members/<member id>/contact` and `POST /api/auth/contact-link/start` and `/redeem`. The screens that show and open the link are on the unmerged screens branch. An Admin with one contact passes the extra check at sign-in. It lasts 15 minutes, after which the Admin repeats it, and the code goes to that same contact. Both steps ran through the Worker on a copy.
+5. Repair one Admin by hand, as below. Steps 1 to 3 (find, insert, check) go before the deploy in step 2. Step 4 (sign in) goes after it.
+6. That Admin gives each other member a contact, one at a time. An Admin may do this for a member who is active. A pending member must be activated first, or the answer is 409 `member_not_active`. The Admin route returns a single-use link that lasts 7 days, which the member opens and then enters a code sent to that contact. There is no bulk path, so ten members need ten links. The routes are `POST /api/account/members/<member id>/contact` and `POST /api/auth/contact-link/start` and `/redeem`. The screens that show and open the link are in the same local branch. An Admin with one contact passes the extra check at sign-in. It lasts 15 minutes, after which the Admin repeats it, and the code goes to that same contact. Both steps ran through the Worker on a copy.
 7. `REIMBURSEMENT_MEMBERS` is now keyed by the member id, not by the old ChatGPT user id. An entry with an old key gives practice mode with status 200 and no error. To convert, take each old key and run `SELECT id FROM account_members WHERE subject = '<OLD KEY>'`, then use that id as the key. Check by signing in as that member and requesting `GET /api/reimbursement-profile?person=<personId>`. The reply `"mode":"linked"` means the key matches. `"mode":"practice"` means it does not. Run on a copy through the Worker. Members created by the new code have a subject of the form `member:<id>`.
 
 #### Repair: give one Admin a verified email
@@ -76,7 +77,7 @@ Placeholders below are the only things to replace. Never write a real address or
 
    Only an Admin whose position is `admin` (or empty) can give other members links.
 
-2. Run this one statement. `<ADMIN_EMAIL_LOWERCASE>` is the address in lower case with no spaces, normally the `email` column from step 1. Where the console takes bound parameters, bind those two placeholders instead of pasting them. The time expression stays as written: it gives `now - 5 minutes` in epoch milliseconds, so both times are in the past and have 13 digits. Wrangler's `d1 execute --remote --command` takes only literal SQL, so with it you paste the two values. That command and the Cloudflare dashboard's D1 console are what a Cloudflare D1 database offers, and I did not run either here. I did not check whether ChatGPT Sites gives the operator any console to its D1 database. If it does not, the hosting operator has to run the statement.
+2. Run this one statement. `<ADMIN_EMAIL_LOWERCASE>` is the address in lower case with no spaces, normally the `email` column from step 1. Where the console takes bound parameters, bind those two placeholders instead of pasting them. The time expression stays as written: it gives `now - 5 minutes` in epoch milliseconds, so both times are in the past and have 13 digits. Wrangler's `d1 execute --remote --command` takes only literal SQL, so with it you paste the two values. Wrangler and the Cloudflare dashboard's D1 console are what a Cloudflare D1 database offers. Neither has been run here. Whether ChatGPT Sites gives any console to its D1 database is NOT YET VERIFIED. If it gives none, the hosting operator has to run the statement, and the upgrade must not start before that is settled.
 
    ```sql
    INSERT INTO account_contacts (member_id, kind, value, verified_at, created_at)
@@ -99,14 +100,21 @@ Placeholders below are the only things to replace. Never write a real address or
 
    Expect one row for that Admin with kind `email`, the address as typed and two 13-digit numbers in the past. Other Admins show empty columns.
 4. Sign in as that Admin with the email code. If you tried before the repair, wait a minute first: a contact gets one code every 60 seconds, even an unknown one.
-5. To undo, run both statements. The second ends sessions, which belong to the member and not to the contact.
+5. To undo, run both statements. The second ends sessions, which belong to the member and not to the contact. The session may already be gone, in which case it deletes nothing.
 
    ```sql
    DELETE FROM account_contacts WHERE member_id = '<ADMIN_MEMBER_ID>' AND kind = 'email' AND value = '<ADMIN_EMAIL_LOWERCASE>';
    DELETE FROM account_sessions WHERE member_id = '<ADMIN_MEMBER_ID>';
    ```
 
-   After the undo no code is sent for that address. If the member's email was replaced after the repair, the first statement deletes nothing, because it matches the address you inserted, and the replacement stays. Only the second statement then has an effect. Tested on a copy.
+   After the undo no code is sent for that address. If the member's email was replaced after the repair, the first statement deletes nothing, because it matches the address you inserted, and the replacement stays. To see the member's contacts and remove exactly that row, list them with the first statement below, then run the second with the address it shows:
+
+   ```sql
+   SELECT member_id, kind, value, verified_at FROM account_contacts WHERE member_id = '<ADMIN_MEMBER_ID>';
+   DELETE FROM account_contacts WHERE member_id = '<ADMIN_MEMBER_ID>' AND kind = 'email' AND value = '<CURRENT_ADDRESS>';
+   ```
+
+   Both statements name the member, so the DELETE cannot touch another member's row. Tested on a copy: with another member's address it deleted 0 rows, with the member's own it deleted 1. Run the session statement as well.
 
 What the tests showed on copies: upper-case letters in the stored address mean no email is ever sent, because the Worker looks up the lower-case form. A time in the future lets the code go out but it never verifies. Every time in these tables is in epoch milliseconds. After the repair the Admin signed in, listed members, and ran the order in step 6 above.
 
@@ -122,12 +130,12 @@ With `FIELD_AUTH_ENABLE_WHATSAPP` on, an Admin with fewer than two verified cont
 
 ### Enabling WhatsApp codes
 
-WhatsApp is offered only when all of these hold: `FIELD_AUTH_ENABLE_WHATSAPP` is `true`, `FIELD_AUTH_RELAY_TOKEN` is valid, and the relay's latest check-in is paired, reports codes enabled and is under 60 seconds old (`worker/auth.mjs`, `authWhatsAppAvailable`). The relay side is in [the host kit](../ops/waha/README.md#sign-in-codes-through-this-relay). To see whether the relay reports codes, ask the Worker: `curl -s -X POST https://<SITE>/api/auth/options` answers `{"whatsapp":true}` only when every condition above holds. Tested on a copy: `true` with a fresh paired check-in that reports codes, and `false` when the check-in was 90 seconds old, did not report codes, was unpaired, when the switch was off or the relay token was short. The Admin screen **WhatsApp reminders → Delivery setup and queue** shows the check-in but not whether it reports codes. On the relay host `python3 ops/waha/host.py status` prints `Sign-in codes: True` when `enableCodes` is on in `relay.json`. That is the local setting, not what the Worker recorded. Set the switch on only after the relay reports codes: an Admin with fewer than two verified contacts is then limited to My account, and adding a phone needs WhatsApp to work. The switch looks only at the setting, not at the relay, so a relay outage afterwards leaves such an Admin in the same state.
+WhatsApp is offered only when all of these hold: `FIELD_AUTH_ENABLE_WHATSAPP` is `true`, `FIELD_AUTH_RELAY_TOKEN` is valid, and the relay's latest check-in is paired, reports codes enabled and is under 60 seconds old (`worker/auth.mjs`, `authWhatsAppAvailable`). The relay side is in [the host kit](../ops/waha/README.md#sign-in-codes-through-this-relay). To see whether the relay reports codes, ask the Worker: `curl -s -X POST https://<SITE>/api/auth/options` answers `{"whatsapp":true}` only when every condition above holds. Tested on a copy: `true` with a fresh paired check-in that reports codes, and `false` when the check-in was 90 seconds old, did not report codes, was unpaired, when the switch was off, or the relay token or `FIELD_AUTH_SECRET` was short. The Admin screen **WhatsApp reminders → Delivery setup and queue** shows the check-in but not whether it reports codes. On the relay host `python3 ops/waha/host.py status` prints `Sign-in codes: True` when `enableCodes` is on in `relay.json`. That is the local setting, not what the Worker recorded. Set the switch on only after the relay reports codes: an Admin with fewer than two verified contacts is then limited to My account, and adding a phone needs WhatsApp to work. The switch looks only at the setting, not at the relay, so a relay outage afterwards leaves such an Admin in the same state.
 
 ### Dedicated sender
 
 - Send WhatsApp sign-in codes only from a dedicated linked account. Never use a personal number. Sending codes from a personal number risks a WhatsApp ban. NOT YET VERIFIED. This is operator practice and no code checks it.
-- The spec requires invite messages to ask recipients to save the sender's number and message it once. NOT YET VERIFIED.
+- The spec requires invite messages to ask recipients to save the sender's number and message it once. NOT YET VERIFIED. The merged code does not add this text to invitations yet.
 
 ### First Admin, recovery and open limits
 
