@@ -103,6 +103,7 @@ async function saveAccountPosition(form){
     document.getElementById('position-feedback').textContent='Position saved.';
   }catch(err){
     if(!form.isConnected)return;
+    if(err.message==='check_required'){feedback.textContent='The extra check was not completed. Nothing changed. Your edits are still here.';return}
     if(err.status===401||err.status===403){loadSession();return}
     if(err.message==='stale_version'){
       try{if(await readAccountPositions()){paintPositionSettings();document.getElementById('position-feedback').textContent='Another Admin changed this position. The latest settings are shown.'}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}

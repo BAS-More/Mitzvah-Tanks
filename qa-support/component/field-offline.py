@@ -49,8 +49,14 @@ class Handler(BaseHTTPRequestHandler):
 DUMP='''async()=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));const st=db.transaction('vaults').objectStore('vaults');
   const keys=await new Promise(ok=>{const q=st.getAllKeys();q.onsuccess=()=>ok(q.result)}),vals=await new Promise(ok=>{const q=st.getAll();q.onsuccess=()=>ok(q.result)});
   return Object.fromEntries(keys.map((k,i)=>[k,JSON.stringify(vals[i])]))}'''
-RAWPUT='''async([key,value])=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));
+RAWPUT='''async([key,value])=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);r.onupgradeneeded=()=>r.result.createObjectStore('vaults');const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));
   await new Promise(ok=>{const tx=db.transaction('vaults','readwrite');if(value)tx.objectStore('vaults').put(value,key);else tx.objectStore('vaults').delete(key);tx.oncomplete=ok})}'''
+SEED='''async([key,passphrase,vault,salt])=>{const enc=new TextEncoder(),b64=b=>btoa(Array.from(new Uint8Array(b),c=>String.fromCharCode(c)).join('')),un=v=>Uint8Array.from(atob(v),c=>c.charCodeAt(0));
+  const base=await crypto.subtle.importKey('raw',enc.encode(passphrase),'PBKDF2',false,['deriveKey']);
+  const k=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:un(salt),iterations:600000},base,{name:'AES-GCM',length:256},false,['encrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12)),data=b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,enc.encode(JSON.stringify(vault))));
+  const r=indexedDB.open('mitzvah-private-shift-cards',1);r.onupgradeneeded=()=>r.result.createObjectStore('vaults');const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));
+  await new Promise(ok=>{const tx=db.transaction('vaults','readwrite');tx.objectStore('vaults').put({salt,iv:b64(iv),data,revision:1},key);tx.oncomplete=ok})}'''
 def slot(value):return base64.b64encode(hashlib.sha256(('field-offline-v1|'+value).encode()).digest()).decode()
 def verified(*values):return [dict(kind='email' if '@' in v else 'phone',value=v,verified=True) for v in values]
 def who(name):return dict(actor,id='member-'+name,email=name+'@example.invalid',subject='s-'+name)
@@ -81,12 +87,12 @@ def defect_scenarios(browser):
     ctx,pg=new_page()
     save_as(pg,B,[X,Y],P1);queue_for(pg,B,X,P1);before=raw(pg);assert slot(X) in before and slot(Y) in before and 'alias' in before[slot(Y)]
     note=save_as(pg,A,[X,'61400000011'],P1)
-    assert 'Saved on this device' in note and 'only' in note and 'another saved copy' in note,note
+    assert 'Saved on this device' in note and 'only' in note and 'already used by a saved copy' in note,note
     after=raw(pg);same(before,after,[slot(X),slot(Y)]);assert slot('61400000011') in after and 'alias' not in after[slot('61400000011')]
     unlock_as(pg,A,'0400 000 011',P1)
     state['posts'].clear();unlock_as(pg,B,X,P1);expect(pg.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert [b['expectedMemberId'] for b in state['posts']]==[B['id']],'B unsent action still there and sent on unlock'
     # 2. A's only contact is B's primary slot: nothing is saved and both copies stay.
-    before=raw(pg);note=save_as(pg,who('d'),[X],P1);assert 'already used by another saved copy' in note,note;assert raw(pg)==before
+    before=raw(pg);note=save_as(pg,who('d'),[X],P1);assert 'already used by saved copies' in note,note;assert raw(pg)==before
     ctx.close()
     # 3. A's alias for X went stale (X is B's primary now). A's later save and erase must leave B's copy alone.
     ctx,pg=new_page()
@@ -108,6 +114,47 @@ def defect_scenarios(browser):
     for key,target in (('loop1','loop2'),('loop2','loop1'),('chain1','chain2'),('chain2',Z)):pg.evaluate(RAWPUT,[slot(key+'@example.invalid'),{'alias':slot(target+'@example.invalid') if target!=Z else slot(Z)}])
     for login in ('loop1@example.invalid','chain1@example.invalid'):
         open_copy(pg,A,login,P1);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('No saved cards')
+    ctx.close()
+    # 4b. A dangling alias (its target is gone) counts as free for a save.
+    ctx,pg=new_page();Z2='fourth@example.invalid'
+    pg.goto(url);pg.evaluate(RAWPUT,[slot(Z2),{'alias':slot('gone@example.invalid')}])
+    note=save_as(pg,A,['61400000011',Z2],P1);assert 'only' not in note,note;after=raw(pg);assert json.loads(after[slot(Z2)])=={'alias':slot('61400000011')},after[slot(Z2)]
+    ctx.close()
+    SALT=base64.b64encode(b'0123456789abcdef').decode()
+    def card(shift_id='shift1',status='assigned'):return dict(id=shift_id,version=1,community=dict(name='Auckland',timeZone='Pacific/Auckland',locale='en-NZ'),tank='Caulfield Tank',role='driver',date='2026-12-03',start='09:00',end='14:00',pickup='Private pickup',destination='Private destination',returnTo='Private return',status=status,travel='',syncedAt='2026-12-03T00:00:00.000Z')
+    def pending(member,shift_id,request_id):return {shift_id:dict(status='queued',body=dict(action='acceptDriver',requestId=request_id,shiftId=shift_id,version=1,expectedMemberId=member['id']))}
+    def seed(pg,value,member,phrase,cards,pend,aliases=None):
+        pg.evaluate(SEED,[slot(value),phrase,dict(memberId=member['id'],cards=cards,pending=pend,requireActive=False,**({'aliases':aliases} if aliases else {})),SALT])
+    # 4c. A mistyped passphrase must not silently create a second copy and hide the unsent action.
+    ctx,pg=new_page()
+    save_as(pg,A,[X],P1);queue_for(pg,A,X,P1);before=raw(pg)
+    state['posts'].clear();note=save_as(pg,A,[X,'61400000044'],P1);assert 'Resolve the queued action' in note,note
+    note=save_as(pg,A,[X,'61400000044'],P2)
+    assert 'may be yours' in note and 'separate copy' in note and not re.search('someone else|another account|another person',note,re.I),note
+    expect(pg.get_by_role('button',name='Create a separate copy')).to_be_visible();assert raw(pg)==before,'nothing was created or changed'
+    pg.get_by_label('Type the passphrase again').fill('not the same passphrase');pg.get_by_role('button',name='Create a separate copy').click()
+    expect(pg.locator('[data-offline-feedback]')).to_contain_text('do not match');assert raw(pg)==before
+    pg.get_by_label('Device passphrase').fill(P2);pg.get_by_label('Type the passphrase again').fill(P2);pg.get_by_role('button',name='Create a separate copy').click()
+    expect(pg.locator('[data-offline-feedback]')).to_contain_text('Saved on this device');after=raw(pg);same(before,after,[slot(X)]);assert slot('61400000044') in after
+    unlock_as(pg,A,'0400 000 044',P2);expect(pg.locator('[data-offline-cards]') if False else pg.locator('#offline-cards')).not_to_contain_text('Queued on this device')
+    state['posts'].clear();unlock_as(pg,A,X,P1);expect(pg.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert [b['expectedMemberId'] for b in state['posts']]==[A['id']]
+    ctx.close()
+    # 4d. A replaced contact stops unlocking: the copy moves to a current contact in one step, with its unsent action.
+    ctx,pg=new_page();pg.goto(url);B1,Y1='61400000055','moved@example.invalid'
+    seed(pg,X,A,P1,{'other':card('other')},pending(A,'other','r-other'),aliases=[slot(B1)]);pg.evaluate(RAWPUT,[slot(B1),{'alias':slot(X)}])
+    note=save_as(pg,A,[Y1,B1],P1);assert 'moved' in note.lower(),note
+    after=raw(pg);assert slot(X) not in after and 'salt' in json.loads(after[slot(Y1)]) and json.loads(after[slot(B1)])=={'alias':slot(Y1)},after.keys()
+    open_copy(pg,A,X,P1);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('No saved cards')
+    state['posts'].clear();unlock_as(pg,A,Y1,P1);expect(pg.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert [b['requestId'] for b in state['posts']]==['r-other'],state['posts']
+    ctx.close()
+    # 4e. An old-format copy keyed by the email alone, with an unsent action, opens, sends and is re-saved under both contacts.
+    ctx,pg=new_page();pg.goto(url);EM='old@example.invalid'
+    seed(pg,EM,A,P1,{'shift1':card()},pending(A,'shift1','r-old'))
+    state['posts'].clear();unlock_as(pg,A,EM,P1);expect(pg.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert [b['requestId'] for b in state['posts']]==['r-old']
+    shift.update(driverStatus='assigned',version=1)
+    note=save_as(pg,A,[EM,'61400000066'],P1);assert 'Saved on this device' in note and 'only' not in note,note
+    after=raw(pg);assert json.loads(after[slot('61400000066')])=={'alias':slot(EM)} and 'salt' in json.loads(after[slot(EM)])
+    unlock_as(pg,A,'0400 000 066',P1)
     ctx.close()
     # 5. Two tabs save the same member's copy at once: one copy results and either contact opens it.
     ctx,pg=new_page();pg2=ctx.new_page();pg2.set_default_timeout(20000);state['actor']=A;CONTACTS[A['id']]=verified('61400000011',X)

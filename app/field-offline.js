@@ -70,19 +70,31 @@ const fieldOffline = (() => {
     }
     return null;
   }
-  // One readwrite transaction that looks at the slot first. An alias is written only into an empty slot or one that is
-  // already an alias to this same vault, and deleted only if it is an alias to this vault. A vault (or another vault's
-  // alias) is never overwritten or deleted. Resolves true when the slot now is, or no longer is, this vault's alias.
-  async function putAlias(id, primary, remove = false) {
+  // Deletes an alias slot only if it is an alias to this vault, in one transaction that reads it first.
+  async function removeAlias(id, primary) {
     const db=await database();
     return new Promise((resolve,reject)=>{
-      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);let done=false;
-      req.onsuccess=()=>{
-        const current=req.result,mine=!!current&&current.alias===primary;
-        if(remove){if(mine){table.delete(id);done=true;}}
-        else if(!current||mine){if(!mine)table.put({alias:primary},id);done=true;}
+      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);
+      req.onsuccess=()=>{if(req.result?.alias===primary)table.delete(id);};
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Could not update the device copy.'));
+    });
+  }
+  const sameRecord = value => JSON.stringify(value ?? null);
+  // The whole save (new or moved primary, alias slots, slots to free) is one transaction. Every slot it looked at must be
+  // byte-identical to what was read before sealing, or nothing is written: an interruption or a second tab can never lose
+  // the vault or its unsent actions, and a slot that changed meanwhile is never overwritten.
+  async function persist(plan) {
+    const db=await database();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),names=Object.keys(plan.seen),now={};let left=names.length;
+      const apply=()=>{
+        if(names.some(name=>sameRecord(now[name])!==plan.seen[name])){tx.abort();return;}
+        table.put(plan.record,plan.primary);
+        for(const a of plan.alias)table.put({alias:plan.primary},a);
+        for(const d of plan.drop)table.delete(d);
       };
-      tx.oncomplete=()=>resolve(done);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Could not update the device copy.'));
+      for(const name of names){const req=table.get(name);req.onsuccess=()=>{now[name]=req.result;if(--left===0)apply();};}
+      tx.oncomplete=resolve;tx.onabort=()=>reject(Error('The saved cards changed in another tab. Try saving again.'));tx.onerror=()=>reject(tx.error);
     });
   }
   // Compare revisions inside one read/write transaction. Concurrent tabs cannot drop a queued action.
@@ -117,14 +129,16 @@ const fieldOffline = (() => {
   }
   function panel(shift) {
     if(typeof account==='undefined'||!['driver','bochur'].includes(account?.role)||!shift?.id)return '';
-    return '<details class="card"><summary>Save a private offline shift card</summary><p>Save the times, locations and your assignment on this device. Unlock with your verified phone number or email and a separate device passphrase. Pending actions require your account to reconnect.</p><form data-offline-save="'+text(shift.id)+'"><label>Device passphrase <input type="password" name="passphrase" autocomplete="off" minlength="12" required></label> <button type="submit">Save on this device</button><p role="status" data-offline-feedback></p></form><a href="/offline-shift">Open offline shift cards</a></details>';
+    return '<details class="card"><summary>Save a private offline shift card</summary><p>Save the times, locations and your assignment on this device. Unlock with your verified phone number or email and a separate device passphrase. Pending actions require your account to reconnect.</p><form data-offline-save="'+text(shift.id)+'"><label>Device passphrase <input type="password" name="passphrase" autocomplete="off" minlength="12" required></label> <button type="submit">Save on this device</button><div data-offline-separate hidden><label>Type the passphrase again <input type="password" name="again" autocomplete="off"></label> <button type="submit" data-offline-separate-submit>Create a separate copy</button></div><p role="status" data-offline-feedback></p></form><a href="/offline-shift">Open offline shift cards</a></details>';
   }
-  async function save(form) {
-    const started=epoch;let feedback='';
+  const conflict = message => Object.assign(Error(message), {occupied: true});
+  async function save(form, separate = false) {
+    const started=epoch;
     const actor=await validate(account.id);
     if(!actor)throw Error('Sign in to your active field account to save this card.');
     const password=form.elements.passphrase.value;
     if(password.length<12)throw Error('Use at least 12 characters for your device passphrase.');
+    if(separate&&form.elements.again.value!==password)throw Error('The two passphrases do not match. Type the same passphrase twice to create a separate copy.');
     if(!('serviceWorker' in navigator))throw Error('This browser does not support offline shift cards.');
     await navigator.serviceWorker.register('/sw.js');
     await Promise.race([navigator.serviceWorker.ready,new Promise((_,reject)=>setTimeout(()=>reject(Error('Offline support is unavailable on this device.')),10000))]);
@@ -132,35 +146,62 @@ const fieldOffline = (() => {
     if(typeof fieldCommunityReady!=='undefined')await fieldCommunityReady;
     const card=shift&&summary(actor,shift,roster.value.tanks,typeof fieldCommunityInfo==='undefined'?defaultCommunity:fieldCommunityInfo);
     if(roster.status!==200||!card)throw Error('This account no longer has that shift.');
-    const values=[...new Set(await verifiedContacts())],ids=await Promise.all(values.map(slot));
-    // The copy is ours only if it opens with this passphrase and its sealed member id is this member's; a contact alone proves nothing.
-    let own=null;const empty=[];
-    for(const [n,slotId] of ids.entries()){
-      if(ids.indexOf(slotId)!==n)continue;
-      const record=await read(slotId);
-      if(!record){empty.push(slotId);continue;}
-      const targetId=record.alias||slotId,target=record.alias?await read(record.alias):record;
-      if(!target||target.alias||!target.salt||(own&&own.id===targetId))continue;
-      try{const key=await derive(password,target.salt),vault=await open(key,target);if(vault.memberId===actor.id)own={id:targetId,record:target,key,vault};}catch{}
-      if(own)break;
+    const contacts=[...new Set(await verifiedContacts())],entries=[];
+    for(const value of contacts){const id=await slot(value);if(!entries.some(x=>x.id===id))entries.push({value,id});}
+    const ids=entries.map(x=>x.id),seen={},vaults=new Map();
+    const look=async id=>{const record=await read(id);seen[id]=sameRecord(record);return record;};
+    // Open each occupied vault with this passphrase. A copy is this member's only if it opens and its sealed member id matches.
+    const classify=async(id,record)=>{
+      if(!vaults.has(id)){
+        let result={state:'unopened'};
+        if(record.salt){try{const key=await derive(password,record.salt),vault=await open(key,record);result={state:vault.memberId===actor.id?'own':'foreign',key,vault};}catch{}}
+        vaults.set(id,{id,record,...result});
+      }
+      return vaults.get(id);
+    };
+    const infos=[];
+    for(const id of ids){
+      const record=await look(id);
+      if(!record){infos.push({id,state:'free'});continue;}
+      if(record.alias){
+        const target=await look(record.alias);
+        if(!target||target.alias||!target.salt){infos.push({id,state:'free'});continue;} // a dangling alias counts as free (rechecked in the transaction)
+        infos.push({id,vault:await classify(record.alias,target)});
+      }else infos.push({id,vault:await classify(id,record)});
     }
-    if(!own&&!empty.length)throw Error('Your contacts are already used by another saved copy on this device, or this passphrase does not open your own copy. Nothing was changed.');
-    const id=own?own.id:empty[0],old=own?.record,salt=old?.salt||b64(crypto.getRandomValues(new Uint8Array(16)));
+    const state=info=>info.state||info.vault.state,isFree=info=>info.state==='free';
+    const own=infos.find(i=>state(i)==='own')?.vault||null;
+    if(!own&&!separate&&infos.some(i=>state(i)==='unopened'))
+      throw conflict('A saved copy on this device already uses one of your contacts. It may be yours, saved with a different passphrase. Enter that passphrase to refresh it, or create a separate copy.');
+    let primary;
+    if(own){
+      if(ids.includes(own.id))primary=own.id;
+      else{const spot=infos.find(i=>isFree(i)||state(i)==='own');if(!spot)throw Error('None of your current contacts has a free slot for this copy, so it stays where it is. Nothing was changed.');primary=spot.id;}
+    }else{
+      const spot=infos.find(isFree);
+      if(!spot)throw Error('Your current contacts are already used by saved copies on this device. Nothing was changed.');
+      primary=spot.id;
+    }
+    if(own&&own.vault.pending[card.id])throw Error('Resolve the queued action in Offline shift cards before refreshing this card.');
+    const salt=own?own.record.salt:b64(crypto.getRandomValues(new Uint8Array(16)));
     const key=own?own.key:await derive(password,salt),vault=own?own.vault:{memberId:actor.id,cards:{},pending:{}};
-    if(vault.memberId!==actor.id)throw Error('This device copy belongs to a different account.');
-    if(vault.pending[card.id])throw Error('Resolve the queued action in Offline shift cards before refreshing this card.');
-    if(started!==epoch || !await validate(actor.id))throw Error('The active account changed. Reopen this shift to save a card.');
-    const staleAliases=(vault.aliases||[]).filter(x=>!ids.includes(x)),kept=[],skipped=[];
-    for(const [n,slotId] of ids.entries()){
-      if(slotId===id||ids.indexOf(slotId)!==n)continue;
-      if(await putAlias(slotId,id))kept.push(values[n]);else skipped.push(values[n]);
+    const place=infos.filter(i=>i.id!==primary&&(isFree(i)||state(i)==='own')).map(i=>i.id);
+    const skipped=entries.filter(x=>x.id!==primary&&!place.includes(x.id)).map(x=>x.value);
+    const drop=[];
+    if(own&&own.id!==primary)drop.push(own.id);
+    for(const a of (own?.vault.aliases||[]).filter(x=>!ids.includes(x))){
+      const record=await look(a);
+      if(record?.alias&&(record.alias===own.id||record.alias===primary))drop.push(a);
     }
-    vault.requireActive=false;vault.cards[card.id]=card;vault.aliases=ids.filter((x,n)=>kept.includes(values[n])&&x!==id);
-    await write(id,old?.revision||0,{salt,...await seal(key,vault)});
-    for(const a of staleAliases)await putAlias(a,id,true);
-    const opens=values.filter(v=>!skipped.includes(v)).map(shown).join(' or ');
-    feedback=' '+(skipped.length?'It unlocks with '+opens+' only; '+skipped.map(shown).join(' and ')+' belongs to another saved copy on this device.':'');
-    form.reset();form.querySelector('[data-offline-feedback]').textContent='Saved on this device. Last synced '+time(card.syncedAt,card.community)+'.'+feedback;
+    if(own)seen[own.id]??=sameRecord(own.record);
+    if(started!==epoch||!await validate(actor.id))throw Error('The active account changed. Reopen this shift to save a card.');
+    vault.requireActive=false;vault.cards[card.id]=card;vault.aliases=place;
+    const record={salt,...await seal(key,vault),revision:(own?.record.revision||0)+1};
+    await persist({seen,primary,record,alias:place,drop});
+    const opensWith=entries.filter(x=>x.id===primary||place.includes(x.id)).map(x=>shown(x.value)).join(' or ');
+    const extra=(skipped.length?' It unlocks with '+opensWith+' only; '+skipped.map(shown).join(' and ')+' is already used by a saved copy on this device.':'')+(own&&own.id!==primary?' It was moved to your current contacts.':'');
+    form.reset();if(form.querySelector('[data-offline-separate]'))form.querySelector('[data-offline-separate]').hidden=true;
+    form.querySelector('[data-offline-feedback]').textContent='Saved on this device. Last synced '+time(card.syncedAt,card.community)+'.'+extra;
   }
   function time(at,community=defaultCommunity) {return new Date(at).toLocaleString(community.locale,{timeZone:community.timeZone,dateStyle:'medium',timeStyle:'short'})+' '+community.name+' time';}
   function lock(message='Device copy locked.') {
@@ -201,7 +242,7 @@ const fieldOffline = (() => {
     const {id,record}=found;
     const key=await derive(form.elements.passphrase.value,record.salt),vault=await open(key,record);
     if(started!==epoch)return;
-    if(erase){if(confirm('Erase all cards and unsent actions for this account on this device?')){await write(id,record.revision,null);for(const a of new Set([...(vault.aliases||[]),typed]))if(a!==id)await putAlias(a,id,true);lock('Device copy erased.');}return;}
+    if(erase){if(confirm('Erase all cards and unsent actions for this account on this device?')){await write(id,record.revision,null);for(const a of new Set([...(vault.aliases||[]),typed]))if(a!==id)await removeAlias(a,id);lock('Device copy erased.');}return;}
     let liveActor=null,reachable=navigator.onLine;
     if(reachable){
       try {liveActor=await validate(vault.memberId);}
@@ -271,7 +312,7 @@ const fieldOffline = (() => {
   function run(job) {serial=serial.then(job).catch(error=>{if(unlocked)render();announce(error.message||'Could not open the device copy.');});}
   document.addEventListener('submit',event=>{
     const form=event.target;
-    if(form.matches('[data-offline-save]')){event.preventDefault();const submit=form.querySelector('button');submit.disabled=true;save(form).catch(error=>{form.querySelector('[data-offline-feedback]').textContent=error.message;}).finally(()=>{submit.disabled=false;});}
+    if(form.matches('[data-offline-save]')){event.preventDefault();const buttons=[...form.querySelectorAll('button')],separate=event.submitter?.hasAttribute('data-offline-separate-submit')===true;buttons.forEach(b=>{b.disabled=true;});save(form,separate).catch(error=>{form.querySelector('[data-offline-feedback]').textContent=error.message;if(error.occupied)form.querySelector('[data-offline-separate]').hidden=false;}).finally(()=>{buttons.forEach(b=>{b.disabled=false;});});}
     else if(form.id==='offline-unlock'){event.preventDefault();run(()=>unlock(form));}
   });
   document.addEventListener('click',event=>{

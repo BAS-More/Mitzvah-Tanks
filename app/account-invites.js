@@ -41,13 +41,19 @@ function accountInviteError(err) {
     invite_revoked: 'The Admin revoked this invitation. Ask the Admin for a new one.',
     invite_used: 'This invitation has already been accepted.',
     access_revoked: 'Your workspace access was revoked. Contact the Admin.',
-    pending_invite_exists: 'An invitation is already pending for this email address. Revoke it in Invitation history to issue another link.',
+    pending_invite_exists: 'An invitation is already pending for this phone number or email. Revoke it in Invitation history to issue another link.',
     already_active: 'This person already has an active position. Use Member access to review it.',
-    wrong_account: 'This invitation belongs to another email address. Choose Use a different account to sign in with the invited address.',
+    wrong_account: 'This invitation was sent to a different phone number or email. Choose Use a different account to sign in with the invited one.',
     invalid_name: 'Enter a display name of up to 100 characters.',
     invalid_position: 'Choose a current position and try again.',
     position_not_found: 'This position is no longer available. Ask the Admin to check the position.',
     invalid_email: 'Enter a valid email address.',
+    invalid_phone: 'Enter a valid phone number (04… or starting with +).',
+    contact_required: 'Enter a phone number, an email address, or both.',
+    both_contacts_required: 'Admin positions need both a phone number and an email address.',
+    check_required: 'The extra check was not completed. Nothing was created.',
+    invite_store_unavailable: 'Invitations are unavailable right now. Try again later.',
+    account_store_unavailable: 'Invitations are unavailable right now. Try again later.',
     stale_invite: 'This invitation changed. Refresh the invitation history.'
   };
   return messages[err.message] || 'The request could not be completed. Check your connection and try again.';
@@ -63,17 +69,32 @@ function isInviteAdminPage() {
 }
 
 function accountNewInviteRow() {
-  return {key: crypto.randomUUID(), email: '', name: '', positionId: '', error: ''};
+  return {key: crypto.randomUUID(), email: '', phone: '', name: '', positionId: '', error: ''};
+}
+
+// Phone digits as the server stores them (61…), for comparing and for a WhatsApp link.
+function inviteDigits(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  return /^0\d/.test(String(value || '').trim()) ? '61' + digits.slice(1) : digits;
+}
+// Which contacts an invitation is for, never the word null: 'a@b.c and +61…'.
+function inviteContacts(item, joiner = ' and ') {
+  const parts = [];
+  if (item.email) parts.push(item.email);
+  if (item.phone) parts.push('+' + String(item.phone).replace(/^\+/, ''));
+  return parts.join(joiner);
 }
 
 function inviteRowHtml(row, index) {
   const opts = invitePositionOptions.map(p => '<option value="'+e(p.id)+'"'+(row.positionId===p.id?' selected':'')+'>'+e(p.name)+'</option>').join('');
   return '<fieldset data-invite-row="'+e(row.key)+'" class="card" style="margin:1rem 0;padding:1rem"><legend>Recipient '+(index+1)+'</legend>'+
     '<div class="filters" style="align-items:end">' +
-    '<label style="display:grid;gap:.3rem;flex:1 1 12rem">Email<input style="width:100%" autocomplete="off" type="email" name="email" required maxlength="254" value="'+e(row.email)+'"></label>'+
+    '<label style="display:grid;gap:.3rem;flex:1 1 12rem">Email<input style="width:100%" autocomplete="off" type="email" name="email" maxlength="254" value="'+e(row.email)+'"></label>'+
+    '<label style="display:grid;gap:.3rem;flex:1 1 10rem">Phone<input style="width:100%" autocomplete="off" type="tel" name="phone" maxlength="40" value="'+e(row.phone)+'"></label>'+
     '<label style="display:grid;gap:.3rem;flex:1 1 9rem">Name (optional)<input style="width:100%" autocomplete="off" name="name" maxlength="100" value="'+e(row.name)+'"></label>'+
     '<label style="display:grid;gap:.3rem;flex:1 1 10rem">Position<select name="positionId" required><option value="">Choose a position</option>'+opts+'</select></label>'+
     (inviteRows.length>1?'<button type="button" data-remove-invite-row>Remove</button>':'')+'</div>'+
+    '<small>Enter an email, a phone number, or both. Admin positions need both.</small>'+
     (row.error?'<p class="message" role="alert">'+e(row.error)+'</p>':'')+'</fieldset>';
 }
 
@@ -101,12 +122,12 @@ function inviteRenderHistory() {
     const url = item.status==='pending' && accountInviteUrls.get(item.id);
     const sharing = url ? '<div class="actions">'+
       (typeof navigator.share==='function'?'<button type="button" data-invite-share>Share</button>':'')+
-      '<button type="button" data-invite-copy>Copy link</button><button type="button" data-invite-email>Email draft</button>'+
+      '<button type="button" data-invite-copy>Copy link</button>'+(item.email?'<button type="button" data-invite-email>Email draft</button>':'')+
       '<button type="button" data-invite-whatsapp>WhatsApp draft</button></div>':
       (item.status==='pending'?'<p class="muted">To issue a new link, revoke this invitation and create another.</p>':'');
     return '<div data-invite-id="'+e(item.id)+'" style="border-top:1px solid var(--line);padding:.9rem 0;overflow-wrap:anywhere">'+
-      '<div class="row"><div><strong>'+e(item.name || item.email)+'</strong>'+
-      (item.name?'<div>'+e(item.email)+'</div>':'')+
+      '<div class="row"><div><strong>'+e(item.name || inviteContacts(item) || 'Invitation')+'</strong>'+
+      (item.name&&inviteContacts(item)?'<div data-invite-contacts>For '+e(inviteContacts(item))+'</div>':'')+
       '<small>'+e(positionName)+' · '+e(status)+(item.status==='pending'&&item.expiresAt?' · Expires '+e(inviteDate(item.expiresAt)):'')+'</small></div>'+
       (item.status==='pending'?'<button type="button" class="danger" data-invite-revoke>Revoke</button>':'')+'</div>'+sharing+
       '<div data-invite-link></div></div>';
@@ -116,7 +137,7 @@ function inviteRenderHistory() {
 function inviteRenderAdminPage() {
   main.className='admin';
   main.innerHTML=adminSectionNav()+'<div class="lead"><h1>Invite people</h1></div>'+
-    '<section class="card"><h2>New invitations</h2><p>Each person receives their own link for the email and position you choose.</p>'+
+    '<section class="card"><h2>New invitations</h2><p>Each person receives their own link for the phone number or email and the position you choose.</p>'+
     '<form id="invite-create"><div id="invite-recipients"></div><div class="actions">'+
     '<button type="button" data-add-invite-row>Add recipient</button><button type="submit" class="primary">Create invitation links</button></div></form></section>'+
     '<p id="invite-status" role="status" aria-live="polite"></p>'+
@@ -149,16 +170,20 @@ async function accountInviteAdmin() {
 function inviteUpdateRow(fieldEl) {
   const wrapper=fieldEl.closest('[data-invite-row]');
   const row=inviteRows.find(r=>r.key===wrapper?.dataset.inviteRow);
-  if (row && ['name','email','positionId'].includes(fieldEl.name)) row[fieldEl.name]=fieldEl.value;
+  if (row && ['name','email','phone','positionId'].includes(fieldEl.name)) row[fieldEl.name]=fieldEl.value;
 }
 
 async function inviteCreateLinks(form) {
   if (inviteBusy || !isInviteAdminPage() || !form.reportValidity()) return;
-  const emails=new Set();
+  const seen=new Set();
   for (const r of inviteRows) {
-    r.email=r.email.trim().toLowerCase();r.name=r.name.trim();r.error='';
-    if (emails.has(r.email)) r.error='This address appears more than once.';
-    emails.add(r.email);
+    r.email=r.email.trim().toLowerCase();r.phone=r.phone.trim();r.name=r.name.trim();r.error='';
+    const position=invitePositionOptions.find(p=>p.id===r.positionId);
+    const keys=[r.email&&'e:'+r.email,r.phone&&'p:'+inviteDigits(r.phone)].filter(Boolean);
+    if (!keys.length) r.error=accountInviteError({message:'contact_required'});
+    else if (position?.baseRole==='admin'&&keys.length<2) r.error=accountInviteError({message:'both_contacts_required'});
+    else if (keys.some(k=>seen.has(k))) r.error='This phone number or email appears more than once.';
+    for (const k of keys) seen.add(k);
   }
   if (inviteRows.some(r=>r.error)) {inviteRenderRows();return;}
   inviteBusy=true;
@@ -173,7 +198,9 @@ async function inviteCreateLinks(form) {
       try {
         const position=invitePositionOptions.find(p=>p.id===row.positionId);
         if (!position) throw new Error('invalid_position');
-        const payload={email:row.email,name:row.name,role:position.baseRole,positionId:position.id};
+        const payload={name:row.name,role:position.baseRole,positionId:position.id};
+        if (row.email) payload.email=row.email;
+        if (row.phone) payload.phone=row.phone;
         const result=await accountInviteApi('',{method:'POST',body:JSON.stringify(payload)});
         if (account?.role!=='admin' || account?.status!=='active' || sender!==account.id) break;
         const invite={...result.invite,name:result.invite.name || row.name};
@@ -185,7 +212,7 @@ async function inviteCreateLinks(form) {
         created++;
       } catch(err) {
         row.error=accountInviteError(err);
-        if (err.status===401||err.status===403) break;
+        if (err.status===401||err.status===403) break; // a cancelled extra check also ends the batch; nothing else changes
       }
     }
   } finally {
@@ -204,7 +231,7 @@ async function inviteHistoryAction(button) {
   const item=inviteHistory.find(x=>x.id===row?.dataset.inviteId);
   if (!item || item.status!=='pending') return;
   if (button.hasAttribute('data-invite-revoke')) {
-    if (!window.confirm('Revoke the invitation for '+item.email+'?')) return;
+    if (!window.confirm('Revoke the invitation for '+(inviteContacts(item)||'this person')+'?')) return;
     button.disabled=true;
     try {
       await accountInviteApi('/'+encodeURIComponent(item.id)+'/revoke',{method:'POST',body:'{}'});
@@ -217,21 +244,23 @@ async function inviteHistoryAction(button) {
   const url=accountInviteUrls.get(item.id);
   if (!url) return;
   const positionName=invitePositionOptions.find(p=>p.id===item.positionId)?.name || 'crew member';
-  const message='Join Mitzvah Tank Melbourne as '+positionName+'. Open your personal setup link in Safari on iPhone or Chrome on Android, then sign in with '+item.email+' and tap Finish setup.';
+  const message='Join Mitzvah Tank Melbourne as '+positionName+'. Open your personal setup link in Safari on iPhone or Chrome on Android, then sign in with '+inviteContacts(item,' or ')+' and tap Finish setup.';
   if (button.hasAttribute('data-invite-share')) {
     try { await navigator.share({title:'Mitzvah Tank invitation',text:message,url}); }
     catch(err) { if(err.name!=='AbortError')inviteStatus('Sharing is unavailable. Use Copy link instead.'); }
   } else if (button.hasAttribute('data-invite-copy')) {
-    try {await navigator.clipboard.writeText(url);inviteStatus('Copied the invitation link for '+item.email+'.');}
+    try {await navigator.clipboard.writeText(url);inviteStatus('Copied the invitation link for '+(inviteContacts(item)||'this invitation')+'.');}
     catch {
       const link=row.querySelector('[data-invite-link]');
       link.innerHTML='<label>Copy invitation link<input style="width:100%" readonly value="'+e(url)+'"></label>';
       const input=link.querySelector('input'); input.focus();input.select();
     }
   } else if (button.hasAttribute('data-invite-email')) {
+    if (!item.email) return;
     window.location.href='mailto:'+encodeURIComponent(item.email)+'?subject='+encodeURIComponent('Mitzvah Tank invitation')+'&body='+encodeURIComponent(message+'\n\n'+url);
   } else if (button.hasAttribute('data-invite-whatsapp')) {
-    window.open('https://wa.me/?text='+encodeURIComponent(message+'\n'+url),'_blank','noopener,noreferrer');
+    const to=item.phone?inviteDigits(item.phone):'';
+    window.open('https://wa.me/'+to+'?text='+encodeURIComponent(message+'\n'+url),'_blank','noopener,noreferrer');
   }
 }
 
@@ -254,7 +283,7 @@ function getAccountJoinToken() {
   return token;
 }
 
-async function accountInviteJoin(user) {
+async function accountInviteJoin(user, message = '') {
   if (!/^\/join\/?$/.test(location.pathname)) return;
   if (accountSignInLinkPage()) return;
   const revision=++joinRendering;
@@ -268,7 +297,7 @@ async function accountInviteJoin(user) {
   }
   if (!user) {
     // The token goes only in the body of the start request; it stays in session storage through sign-in.
-    accountSignInRender({inviteToken:token,onVerified:accountInviteName,introHtml:'<section class="card"><h2>Set up your position</h2><p>Your Admin has chosen your position. Enter the phone number or email from your invitation and we will send a code to it.</p>'+
+    accountSignInRender({inviteToken:token,message,onVerified:accountInviteName,introHtml:'<section class="card"><h2>Set up your position</h2><p>Your Admin has chosen your position. Enter the phone number or email from your invitation and we will send a code to it.</p>'+
       '<p><strong>On your phone</strong> Open the original setup link in Safari on iPhone or Chrome on Android before signing in. If the link opened inside a messaging app, use its menu to open it in your browser.</p></section>'});
     return;
   }
@@ -287,7 +316,7 @@ async function accountInviteJoin(user) {
       '<div class="actions"><button type="submit" class="primary">Finish setup</button>'+switchAccount+'</div></form><p id="invite-status" role="status"></p>');
   } catch(err) {
     if (revision!==joinRendering) return;
-    if (err.status===401) {accountInviteJoin(null);return;}
+    if (err.status===401) {accountInviteJoin(null,'Your sign-in ended before the position could be shown. Sign in again with the code we send.');return;}
     const message=err.message==='already_active'?'Your account already has an active position. Open your workspace or contact the Admin to change it.':accountInviteError(err);
     let action=switchAccount;
     if (err.message==='already_active'||err.message==='invite_used') action='<a class="button primary" href="/">Go to workspace</a>';
@@ -297,11 +326,23 @@ async function accountInviteJoin(user) {
 }
 
 // The invitation's contact has just been verified by code; no session exists until the name is saved.
-function accountInviteName() {
+// The invitation preview works from that verified code, so the person sees their position and name first.
+async function accountInviteName() {
+  const revision=++joinRendering;
   main.className='';
+  const token=getAccountJoinToken();
+  let invite=null,problem='';
+  if (token) {
+    try { invite=(await accountInviteApi('/preview',{method:'POST',body:JSON.stringify({token})})).invite; }
+    catch(err) { if (err.status && err.status!==401 && err.status<500) problem=accountInviteError(err); }
+  }
+  if (revision!==joinRendering) return;
+  const switchAccount='<button type="button" class="quiet" data-signin-switch>Use a different account</button>';
   main.innerHTML='<div class="lead"><h1>Join Mitzvah Tank Melbourne</h1></div>'+card('Finish setup','<p>Your number or email is confirmed.</p>'+
-    '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name"></label>'+
-    '<div class="actions"><button type="submit" class="primary">Finish setup</button></div></form><p id="invite-status" role="status"></p>');
+    (invite?'<p>Position <strong>'+e(invite.positionName)+'</strong></p>':'')+
+    '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name" value="'+e(String(invite?.name||'').slice(0,100))+'"></label>'+
+    '<div class="actions"><button type="submit" class="primary">Finish setup</button>'+switchAccount+'</div></form><p id="invite-status" role="status"></p>');
+  if (problem) inviteStatus(problem);
   document.querySelector('#invite-redeem [name=name]').focus();
 }
 
@@ -324,7 +365,7 @@ async function inviteRedeem(form) {
     await accountInviteApi('/redeem',{method:'POST',body:JSON.stringify({token,name})});
     finishAccountJoin();
   } catch(err) {
-    if (err.status===401) {accountInviteJoin(null);return;}
+    if (err.status===401) {accountInviteJoin(null,'Your sign-in ended before setup was finished. Sign in again to finish.');return;}
     inviteStatus(accountInviteError(err));
     button.disabled=false;
   }

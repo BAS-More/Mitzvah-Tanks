@@ -118,6 +118,7 @@ async function updateMember(button,revoke){
     if(account?.id===m.id){await loadSession();return}
     await loadMembers();notice('Access updated for '+(m.name||m.email)+'.');
   }catch(err){
+    if(err.message==='check_required'){notice('The extra check was not completed. Nothing changed.');return}
     if(err.status===401||err.status===403){await loadSession();return}
     const notices={stale_version:'Another Admin changed this account. The current details have been reloaded.',last_admin:'Keep at least one active Admin. Assign another Admin before changing this account.'};
     await loadMembers();notice(notices[err.message]||'Access could not be updated. Check the current details and try again.');

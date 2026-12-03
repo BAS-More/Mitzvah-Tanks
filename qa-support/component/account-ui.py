@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 from playwright.sync_api import sync_playwright,expect
 from account_page_fixture import built_account_page, fulfill_shared_account_request
 
@@ -50,12 +51,12 @@ with sync_playwright() as pw:
  shots=os.environ.get('MT_SHOTS')
  def sign_in_scenario(width,height):
   tag='w%d'%width
-  st={'session':None,'starts':[],'verifies':[],'checks':[],'checkVerifies':[],'outs':[],'patches':0,'added':[],'confirms':[],'contacts':[{'kind':'phone','value':'61412345678','verified':True}],'checked':False,'whatsapp':True,'urls':[]}
+  st={'session':None,'starts':[],'verifies':[],'checks':[],'checkVerifies':[],'outs':[],'patches':0,'added':[],'confirms':[],'contacts':[{'kind':'phone','value':'61412345678','verified':True}],'checked':False,'whatsapp':True,'urls':[],'checkFail':[(409,'check_unavailable')],'confirmDown':True,'outEnded':True}
   admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'','name':'Admin Person','positionId':'admin','positionName':'Admin',
    'contacts':[{'kind':'phone','value':'61412345678','verified':True},{'kind':'email','value':'admin@example.invalid','verified':True}]}
   rachel={'id':'p2','status':'active','role':'driver','positionId':'driver','version':1,'email':'r@example.org','name':'Rachel'}
   cx=b.new_context(service_workers='block',viewport={'width':width,'height':height});pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
-  pg.on('pageerror',lambda err:errs.append(str(err)));pg.on('request',lambda q:st['urls'].append(q.url));pg.clock.install()
+  pg.on('pageerror',lambda err:errs.append(str(err)));pg.on('request',lambda q:st['urls'].append(q.url));pg.clock.install(time=datetime(2026,12,3,12,0,0))
   def handle(r):
    uri=r.request.url[len(base):];method=r.request.method
    if fulfill_shared_account_request(r,uri):return
@@ -70,8 +71,12 @@ with sync_playwright() as pw:
     body=r.request.post_data_json;st['verifies'].append(body)
     if body['code'].replace(' ','')=='123456':st['session']=True;r.fulfill(json={'signedIn':True});return
     r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri=='/api/auth/sign-out-everywhere' and st['outEnded']:st['outEnded']=False;st['outs'].append(uri);st['session']=None;r.fulfill(status=401,json={'error':'unauthenticated'});return
    if uri in('/api/auth/sign-out','/api/auth/sign-out-everywhere'):st['outs'].append(uri);st['session']=None;r.fulfill(json={'signedOut':True});return
-   if uri=='/api/auth/check/start':st['checks'].append(r.request.post_data_json);r.fulfill(status=202,json={'sent':True,'kind':'email'});return
+   if uri=='/api/auth/check/start':
+    st['checks'].append(r.request.post_data_json)
+    if st['checkFail']:code,err=st['checkFail'].pop(0);r.fulfill(status=code,json={'error':err});return
+    r.fulfill(status=202,json={'sent':True,'kind':'email'});return
    if uri=='/api/auth/check/verify':
     body=r.request.post_data_json;st['checkVerifies'].append(body)
     if body['code'].replace(' ','')=='654321':st['checked']=True;r.fulfill(json={'checked':True,'checkedAt':1790000000000});return
@@ -80,6 +85,7 @@ with sync_playwright() as pw:
    if uri=='/api/account/contacts':st['added'].append(r.request.post_data_json);r.fulfill(status=202,json={'sent':True});return
    if uri=='/api/account/contacts/verify':
     body=r.request.post_data_json;st['confirms'].append(body)
+    if st['confirmDown'] and body['code'].replace(' ','')=='777777':st['confirmDown']=False;r.fulfill(status=503,json={'error':'account_store_unavailable'});return
     if body['code'].replace(' ','')!='777777':r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
     replaced=any(c['kind']==body['kind'] for c in st['contacts'])
     st['contacts']=[c for c in st['contacts'] if c['kind']!=body['kind']]+[{'kind':body['kind'],'value':body['value'],'verified':True}]
@@ -102,6 +108,7 @@ with sync_playwright() as pw:
   assert pg.locator('a[href*="signin-with"]').count()==0
   field=pg.get_by_label('Phone number or email');expect(field).to_be_visible();no_overflow();shot('1-entry')
   # phone entry
+  pg.clock.pause_at(datetime(2026,12,3,12,5,0))  # time stands still until run_for, so 'Resend in 60 s' cannot tick away
   field.fill('0412 345 678');pg.get_by_role('button',name='Send code').click()
   expect(pg.get_by_text('We sent a code if that number or email has access.')).to_be_visible()
   assert st['starts']==[{'contact':'0412 345 678'}],st['starts']
@@ -127,17 +134,31 @@ with sync_playwright() as pw:
   # adding a missing kind: saved, confirmed by the code sent to it, and the person stays signed in
   cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
   expect(pg.get_by_label('6-digit code sent to the new contact')).to_be_visible();assert st['added']==[{'kind':'email','value':'admin@example.invalid'}],st['added']
+  # the code step can resend after the countdown, and can be cancelled back to the form
+  expect(pg.get_by_text('Resend in 60 s')).to_be_visible();assert pg.get_by_role('button',name='Send code again').is_disabled()
+  pg.clock.run_for(60000);pg.get_by_role('button',name='Send code again').click();expect(pg.get_by_text('We sent a new code if that value can be added.')).to_be_visible();assert len(st['added'])==2
+  pg.get_by_role('button',name='Cancel').click();expect(pg.locator('[data-contact-form]')).to_be_visible();assert pg.get_by_label('6-digit code sent to the new contact').count()==0
+  cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
+  # a server that is down is not a wrong code
   pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
-  expect(box).to_contain_text('admin@example.invalid');expect(pg.locator('[data-contact-form]')).to_be_visible();assert st['confirms']==[{'kind':'email','value':'admin@example.invalid','code':'777777'}],st['confirms']
+  expect(pg.get_by_text('The workspace is unavailable. Try again later.')).to_be_visible();assert pg.get_by_text('wrong or has expired').count()==0
+  pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
+  expect(box).to_contain_text('admin@example.invalid');expect(pg.locator('[data-contact-form]')).to_be_visible();assert st['confirms']==[{'kind':'email','value':'admin@example.invalid','code':'777777'}]*2,st['confirms']
   assert not any('777777' in u for u in st['urls']) and 'Sign in to your workspace' not in pg.locator('h1').inner_text()
   # an action that needs the extra check asks in place, then retries once
   pg.on('dialog',lambda d:d.accept())
-  row=pg.locator('[data-member-id="p2"]');row.get_by_role('button',name='Revoke access').click()
-  dlg=pg.get_by_role('dialog');expect(dlg).to_contain_text('Confirm it is you');assert st['checks']==[{}],st['checks'];assert st['patches']==1
+  row=pg.locator('[data-member-id="p2"]');row.get_by_role('combobox').select_option('organiser');row.get_by_role('button',name='Revoke access').click()
+  dlg=pg.get_by_role('dialog');expect(dlg).to_contain_text('Confirm it is you');assert len(st['checks'])==1,st['checks'];assert st['patches']==1
+  expect(dlg).to_contain_text('could not choose a saved contact');assert dlg.get_by_text('wrong or has expired').count()==0
+  pg.evaluate('window.__mark=1');sessions=sum(1 for u in st['urls'] if u.endswith('/api/account/session'))
+  dlg.get_by_role('button',name='Cancel').click();expect(pg.get_by_text('The extra check was not completed. Nothing changed.')).to_be_visible()
+  assert pg.evaluate('window.__mark')==1 and sum(1 for u in st['urls'] if u.endswith('/api/account/session'))==sessions,'a cancelled check does not reload the page'
+  assert row.get_by_role('combobox').input_value()=='organiser' and st['patches']==1,'unsaved edits stay and nothing was sent again'
+  row.get_by_role('button',name='Revoke access').click();dlg=pg.get_by_role('dialog');expect(dlg).to_contain_text('Confirm it is you');assert len(st['checks'])==2 and st['patches']==2
   prompt=pg.get_by_label('6-digit code');assert prompt.get_attribute('autocomplete')=='one-time-code' and prompt.get_attribute('inputmode')=='numeric';no_overflow();shot('4-check')
-  prompt.fill('111111');dlg.get_by_role('button',name='Confirm').click();expect(dlg).to_contain_text('wrong or has expired');assert st['patches']==1
+  prompt.fill('111111');dlg.get_by_role('button',name='Confirm').click();expect(dlg).to_contain_text('wrong or has expired');assert st['patches']==2
   prompt.fill('654 321');dlg.get_by_role('button',name='Confirm').click()
-  expect(row).to_contain_text('Revoked');assert st['patches']==2 and st['checkVerifies'][-1]=={'code':'654 321'},(st['patches'],st['checkVerifies'])
+  expect(row).to_contain_text('Revoked');assert st['patches']==3 and st['checkVerifies'][-1]=={'code':'654 321'},(st['patches'],st['checkVerifies'])
   assert not any('654321' in u or '654%20321' in u for u in st['urls'])
   # sign-out is a POST and returns to the sign-in screen
   pg.get_by_role('button',name='Sign out',exact=True).click();expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible()
@@ -147,12 +168,13 @@ with sync_playwright() as pw:
   expect(pg.get_by_label('6-digit code')).to_be_visible();assert st['starts'][-1]=={'contact':'Name@Example.com'}
   pg.get_by_label('6-digit code').fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click();expect(pg.get_by_role('heading',name='Admin home')).to_be_visible()
   pg.get_by_text('My account').click();pg.get_by_role('button',name='Sign out everywhere').click();expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible()
+  assert pg.get_by_text('Could not sign out').count()==0,'a 401 from sign-out-everywhere means the session was already over'
   assert st['outs'][-1]=='/api/auth/sign-out-everywhere'
   # replacing an existing contact ends every session: back to the sign-in screen with a clear message
   pg.get_by_label('Phone number or email').fill('name@example.com');pg.get_by_role('button',name='Send code').click();pg.get_by_label('6-digit code').fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click();expect(pg.get_by_role('heading',name='Admin home')).to_be_visible()
   pg.get_by_text('My account').click();cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('phone');cf.get_by_label('Phone number or email').fill('0499 888 777');cf.get_by_role('button',name='Save contact').click()
-  pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
-  expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible();expect(pg.get_by_text('Your phone was replaced, so you were signed out everywhere.')).to_be_visible();expect(pg.get_by_text('Wait a minute before you ask for a new code')).to_be_visible()
+  pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.evaluate('accountSignInMissing=true');pg.get_by_role('button',name='Verify contact').click()
+  expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible();assert pg.evaluate('accountSignInMissing')==False,'signing out everywhere clears the missing-contact flag';expect(pg.get_by_text('Your phone was replaced, so you were signed out everywhere.')).to_be_visible();expect(pg.get_by_text('Wait a minute before you ask for a new code')).to_be_visible()
   assert st['confirms'][-1]=={'kind':'phone','value':'0499 888 777','code':'777777'}
   # WhatsApp unavailable: the same message for any number, and no code step
   st['whatsapp']=False;messages=[]
@@ -170,7 +192,7 @@ with sync_playwright() as pw:
  TOKEN='L'*43
  def admin_scenario(width,height):
   tag='w%d'%width
-  st={'session':True,'urls':[],'starts':[],'redeems':[],'checked':False,'checks':[],'checkVerifies':[],'replaces':[],'contacts':[{'kind':'phone','value':'61412345678','verified':True},{'kind':'email','value':'admin@example.invalid','verified':True}],'need':False,'added':[],'confirms':[],'lapse':False}
+  st={'session':True,'urls':[],'starts':[],'redeems':[],'checked':False,'checks':[],'checkVerifies':[],'replaces':[],'contacts':[{'kind':'phone','value':'61412345678','verified':True},{'kind':'email','value':'admin@example.invalid','verified':True}],'need':False,'added':[],'confirms':[],'lapse':False,'replaceFail':[(503,'email_unavailable')]}
   admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'admin@example.invalid','name':'Admin Person','positionId':'admin','positionName':'Admin'}
   rachel={'id':'p2','status':'active','role':'driver','positionId':'driver','version':1,'email':'r@example.org','name':'Rachel'}
   cx=b.new_context(service_workers='block',viewport={'width':width,'height':height},permissions=['clipboard-read','clipboard-write'],base_url=base);pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
@@ -200,8 +222,9 @@ with sync_playwright() as pw:
     r.fulfill(json={'verified':True,'signedOut':False});return
    if uri=='/api/account/members/p2/contact':
     st['replaces'].append(r.request.post_data_json)
+    if st['replaceFail'] and st['replaceFail'][0][1]=='email_unavailable':code,err=st['replaceFail'].pop(0);r.fulfill(status=code,json={'error':err});return
     if not st['checked']:r.fulfill(status=403,json={'error':'check_required'});return
-    r.fulfill(status=201,json={'contact':{'kind':r.request.post_data_json['kind'],'value':r.request.post_data_json['value'],'verified':False},'token':'T'*43,'expiresAt':1790000000000});return
+    r.fulfill(status=201,json={'contact':{'kind':r.request.post_data_json['kind'],'value':r.request.post_data_json['value'],'verified':False},'token':'T'*43,'expiresAt':'2026-12-10T00:00:00.000Z'});return
    if uri=='/api/account/positions':
     if st['need']:r.fulfill(status=403,json={'error':'contacts_required'});return
     r.fulfill(json={'features':[],'positions':[{'id':n,'name':n.title(),'baseRole':n,'builtin':True,'version':1,'tank':'','grants':{}} for n in('admin','organiser','driver','bochur')]});return
@@ -229,11 +252,21 @@ with sync_playwright() as pw:
   row=pg.locator('[data-member-id="p2"]');row.get_by_role('button',name='Replace contact').click()
   box=pg.get_by_role('dialog');expect(box).to_contain_text('Replace contact for Rachel')
   box.get_by_label('Kind').select_option('email');box.get_by_label('New phone number or email').fill('rachel@example.invalid');box.get_by_role('button',name='Create link').click()
-  prompt=pg.get_by_role('dialog').get_by_label('6-digit code');expect(prompt).to_be_visible();assert st['checks']==[{}]
+  expect(box.get_by_text('Email codes are unavailable right now.')).to_be_visible()  # the error name decides the message
+  box.get_by_role('button',name='Create link').click()
+  prompt=pg.get_by_role('dialog').get_by_label('6-digit code');expect(prompt).to_be_visible();assert len(st['checks'])==1
+  pg.locator('#check-dialog').get_by_role('button',name='Cancel').click()
+  expect(box.get_by_text('The extra check was not completed. Nothing changed.')).to_be_visible()
+  members_before=st['urls'].count(base+'/api/account/members');box.get_by_role('button',name='Create link').click()
+  prompt=pg.get_by_role('dialog').get_by_label('6-digit code');expect(prompt).to_be_visible();assert len(st['checks'])==2
   prompt.fill('654321');pg.get_by_role('dialog').get_by_role('button',name='Confirm').click()
   link=pg.get_by_label('One-time link');expect(link).to_have_value(base+'/join#contact='+'T'*43)
   expect(pg.get_by_role('dialog')).to_contain_text('7 days');expect(pg.get_by_role('dialog')).to_contain_text('signed out until');no_overflow();shot('7-replace-link')
-  assert st['replaces']==[{'kind':'email','value':'rachel@example.invalid'}]*2,st['replaces']
+  assert st['replaces']==[{'kind':'email','value':'rachel@example.invalid'}]*4,st['replaces']
+  for _ in range(30):
+   if st['urls'].count(base+'/api/account/members')>members_before:break
+   pg.wait_for_timeout(100)
+  assert st['urls'].count(base+'/api/account/members')>members_before,'the member list is read again after a replacement'
   pg.get_by_role('button',name='Copy link').click();expect(pg.get_by_text('Copied.')).to_be_visible();assert pg.evaluate('navigator.clipboard.readText()')==base+'/join#contact='+'T'*43
   pg.get_by_role('button',name='Done').click();assert pg.content().count('T'*43)==0,'the link is shown once'
   # an Admin missing a contact while WhatsApp is on: the server refuses all but My account; a plain prompt asks for it

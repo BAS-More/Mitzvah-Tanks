@@ -3,21 +3,10 @@
 // person or from the server is put on the page with textContent only. A code lives in a form field and
 // in one request body: never in a URL, in storage or in a log.
 //
-// ASSUMPTIONS the Task 5 and Task 7 routes must match. Each sits in exactly one function here:
-//  A1 accountSignInReadContacts: GET /api/account/contacts answers {contacts:[{kind,value,verified}], checkedAt, checkRecent}
-//     with the signed-in member's own rows only (phone value is the stored 614... digits). Fixed by Task 5.
-//  A2 accountSignInWhatsAppDown: POST /api/auth/start for a phone answers 503 {error:'whatsapp_unavailable'}
-//     when the relay has no fresh paired check-in, for every number alike (like email_unavailable today).
-//  A3 accountSignInCheckRequest: POST /api/auth/check/start {} answers 202 {sent:true};
-//     POST /api/auth/check/verify {code} answers 200 on success and 401 on a wrong or expired code.
-//  A4 accountSignInContactRequest / accountSignInContactConfirm: POST /api/account/contacts {kind,value} answers the
-//     same 202 for any well-formed value (and may answer 403 check_required); POST /api/account/contacts/verify
-//     {kind,value,code} confirms it (200; 401 wrong code; 409 only if verify itself reports a held contact).
-//     Replacing an existing kind ends all the member's sessions; adding a missing kind does not.
-//  Task 7: POST /api/auth/options {} answers {whatsapp:boolean}; the entry screen shows the WhatsApp-unavailable note before typing.
-//  Task 5 contact link: /join#contact=<token> -> POST /api/auth/contact-link/start {token,contact} (202) -> /redeem {token,code} ({signedIn:true}).
-//  Task 5 Admin: POST /api/account/members/:id/contact {kind,value} -> 201 {contact,token,expiresAt}; 403 contacts_required means
-//     an Admin lacks a verified contact (WhatsApp on): only My account works, so the page asks for the missing one.
+// Routes used (all agreed with the server lanes):
+//  GET /api/account/contacts, POST /api/account/contacts and /contacts/verify, POST /api/account/members/:id/contact (Admin),
+//  POST /api/auth/start|verify|options|check/start|check/verify|sign-out|sign-out-everywhere|contact-link/start|contact-link/redeem.
+// Messages are chosen from the server's error name; the status alone is never enough.
 const accountSignInSeconds = 60;
 const accountSignInWhatsAppText = 'WhatsApp is unavailable. Use email instead.';
 const accountSignInLinkKey = 'mitzvah-pending-contact-link';
@@ -37,6 +26,26 @@ async function accountSignInReadContacts() {
   return (Array.isArray(result?.contacts) ? result.contacts : []).filter(c => c && (c.kind === 'phone' || c.kind === 'email') && typeof c.value === 'string')
     .map(c => ({kind: c.kind, value: c.value, verified: c.verified === true}));
 }
+const accountSignInTexts = {
+  wrong_or_expired_code: 'That code is wrong or has expired. Check it or ask for a new one.',
+  sign_in_required: 'Your session ended. Sign in again.',
+  unauthenticated: 'Your session ended. Sign in again.',
+  check_required: 'The extra check was not completed. Nothing changed.',
+  check_unavailable: 'We could not choose a saved contact to send the code to. Sign out, sign in again and retry.',
+  email_unavailable: 'Email codes are unavailable right now. Try again later or use your phone.',
+  whatsapp_unavailable: 'WhatsApp is unavailable. Use email instead.',
+  sign_in_unavailable: 'Sign-in is unavailable. Try again later.',
+  account_store_unavailable: 'The workspace is unavailable. Try again later.',
+  invalid_contact: 'Enter a valid phone number or email for that kind.',
+  invalid_request: 'Check what you typed and try again.',
+  already_verified: 'That contact is already verified on your account.',
+  contact_unavailable: 'That contact is held by another account. Use a different one.'
+};
+// The message for a server answer: by its error name; a bare 401 from a code step is a wrong code.
+function accountSignInProblem(status, error, fallback) {
+  return accountSignInTexts[error || (status === 401 ? 'wrong_or_expired_code' : '')] || fallback;
+}
+const accountSignInEnded = error => error === 'sign_in_required' || error === 'unauthenticated';
 function accountSignInWhatsAppDown(reply) { return reply.status === 503 && reply.body.error === 'whatsapp_unavailable'; }
 function accountSignInCheckRequest(step, code) { return accountSignInPost('check/' + step, step === 'verify' ? {code} : {}); }
 function accountSignInContactRequest(kind, value) {
@@ -101,6 +110,8 @@ function accountSignInRender(options = {}) {
   accountSignInLink = options.linkToken || '';
   accountSignInVerified = options.onVerified || null;
   accountSignInContact = '';
+  accountSignInMissing = false;
+  if (!options.linkToken) { try { sessionStorage.removeItem(accountSignInLinkKey); } catch {} }
   main.className = '';
   main.innerHTML = '<div class="lead"><h1>Sign in to your workspace</h1></div>' + (options.introHtml || '') +
     '<section class="card signin"><h2>Sign in to Mitzvah Tank Melbourne</h2><div id="signin-body"></div></section>';
@@ -126,7 +137,7 @@ function accountSignInEntry(message = '') {
 }
 
 function accountSignInCodeStep() {
-  const phone = !accountSignInContact.includes('@');
+  const phone = !accountSignInContact.includes('@') && !accountSignInLink; // a contact link may be for either kind
   document.getElementById('signin-body').innerHTML =
     '<form id="signin-verify"><p>We sent a code if that number or email has access.</p>' +
     '<label>6-digit code<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
@@ -147,8 +158,9 @@ async function accountSignInRequestCode(contact) {
   catch { return 'Could not reach the workspace. Check your connection and try again.'; }
   if (reply.ok) return '';
   if (accountSignInWhatsAppDown(reply)) return accountSignInWhatsAppText;
-  if (reply.status === 503 && reply.body.error === 'email_unavailable') return 'Email codes are unavailable right now. Try again later or use your phone.';
-  if (reply.status === 400) return 'Enter a phone number (04… or starting with +) or an email address.';
+  if (reply.body.error === 'email_unavailable') return accountSignInTexts.email_unavailable;
+  if (reply.body.error === 'invalid_contact' || reply.body.error === 'invalid_link') return accountSignInLink ? 'That link is not valid any more. Ask your Admin for a new one.' : 'Enter a phone number (04… or starting with +) or an email address.';
+  if (reply.status === 400 && !reply.body.error) return 'Enter a phone number (04… or starting with +) or an email address.';
   return 'Sign-in is unavailable. Try again later.';
 }
 
@@ -189,7 +201,7 @@ async function accountSignInVerify(form) {
     return;
   }
   if (reply.ok && reply.body.verified && accountSignInVerified) { accountSignInStopTimer(); accountSignInVerified(); return; }
-  accountSignInSay(reply.status === 401 ? 'That code is wrong or has expired. Check it or ask for a new one.' : 'Sign-in is unavailable. Try again later.');
+  accountSignInSay(accountSignInProblem(reply.status, reply.body.error, 'Sign-in is unavailable. Try again later.'));
   button.disabled = false;
   field.focus();
 }
@@ -203,7 +215,8 @@ async function accountSignInSignOut(everywhere = false, next = '/') {
   let reply;
   try { reply = await accountSignInPost(everywhere ? 'sign-out-everywhere' : 'sign-out', {}); }
   catch { reply = null; }
-  if (!reply?.ok) { accountSignInAlert('Could not sign out. Check your connection and try again.'); return; }
+  // A 401 means the session was already over, which is what the person wanted.
+  if (!reply?.ok && reply?.status !== 401) { accountSignInAlert('Could not sign out. Check your connection and try again.'); return; }
   if (typeof fieldOfflineLock === 'function') fieldOfflineLock();
   location.replace(next);
 }
@@ -226,7 +239,7 @@ function accountSignInCheckPrompt() {
       resend.disabled = true;
       try {
         const reply = await accountSignInCheckRequest('start');
-        status.textContent = reply.ok ? '' : reply.status === 409 ? 'There is no saved contact to send a code to. Sign in again.' : 'Could not send a code. Try again in a minute.';
+        status.textContent = reply.ok ? '' : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.');
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       stop(); stop = accountSignInCountdown(note, resend);
     };
@@ -242,7 +255,7 @@ function accountSignInCheckPrompt() {
         const reply = await accountSignInCheckRequest('verify', field.value.trim());
         field.value = '';
         if (reply.ok) { confirmed = true; dialog.close(); return; }
-        status.textContent = reply.status === 401 ? 'That code is wrong or has expired. Check it or send a new one.' : 'Could not confirm the code. Try again later.';
+        status.textContent = accountSignInProblem(reply.status, reply.body.error, 'Could not confirm the code. Try again later.');
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       button.disabled = false;
       field.focus();
@@ -284,24 +297,53 @@ async function accountSignInFillContacts() {
 
 function accountSignInContactSay(form, text) { form.querySelector('[data-contact-status]').textContent = text; }
 
+let accountSignInContactStop = () => {};
+// Asks for a code for a contact. Returns '' on success or the message to show.
+async function accountSignInContactAsk(kind, value) {
+  try {
+    const response = await accountSignInContactRequest(kind, value);
+    if (response.ok) return '';
+    let result = {};
+    try { result = await response.json(); } catch {}
+    if (accountSignInEnded(result.error)) { account = null; accountSignInRender({message: accountSignInTexts.sign_in_required}); return null; }
+    return accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The contact could not be saved. Check it and try again.');
+  } catch { return 'Could not reach the workspace. Check your connection and try again.'; }
+}
+
 async function accountSignInAddContact(form) {
   const kind = form.elements.kind.value, value = form.elements.value.value.trim();
   const button = form.querySelector('button');
   if (!value || button.disabled) return;
   button.disabled = true;
   const replacing = accountSignInKnown.some(c => c.kind === kind);
-  try {
-    const response = await accountSignInContactRequest(kind, value);
-    if (!response.ok) { accountSignInContactSay(form, response.status === 400 ? 'Enter a valid phone number or email for that kind.' : response.status === 409 ? 'That contact is already verified on your account.' : 'The contact could not be saved. Check it and try again.'); button.disabled = false; return; }
-  } catch { accountSignInContactSay(form, 'Could not reach the workspace. Check your connection and try again.'); button.disabled = false; return; }
+  const problem = await accountSignInContactAsk(kind, value);
+  if (problem === null) return;
+  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; return; }
   form.innerHTML = '<p>' + (replacing ? 'Replacing your ' + kind + ' signs you out everywhere once it is confirmed. ' : '') + 'We sent a code if that value can be added.</p>' +
     '<label>6-digit code sent to the new contact<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
-    '<div class="actions"><button type="submit">Verify contact</button></div><p class="message" role="status" data-contact-status></p>';
+    '<div class="actions"><button type="submit">Verify contact</button><button type="button" data-contact-cancel>Cancel</button></div><p class="message" role="status" data-contact-status></p>' +
+    '<p><span data-contact-note></span> <button type="button" class="quiet" data-contact-resend>Send code again</button></p>';
   form.removeAttribute('data-contact-form');
   form.setAttribute('data-contact-verify', '');
   form.dataset.kind = kind; form.dataset.value = value; form.dataset.replacing = replacing ? '1' : '';
+  accountSignInContactStop();
+  accountSignInContactStop = accountSignInCountdown(form.querySelector('[data-contact-note]'), form.querySelector('[data-contact-resend]'));
   form.elements.code.focus();
 }
+
+async function accountSignInContactResend(button) {
+  const form = button.closest('form');
+  if (button.disabled || !form) return;
+  button.disabled = true;
+  const problem = await accountSignInContactAsk(form.dataset.kind, form.dataset.value);
+  if (problem === null) return;
+  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; return; }
+  accountSignInContactStop();
+  accountSignInContactStop = accountSignInCountdown(form.querySelector('[data-contact-note]'), button);
+  accountSignInContactSay(form, 'We sent a new code if that value can be added.');
+}
+
+function accountSignInContactCancel() { accountSignInContactStop(); accountSignInFillContacts(); }
 
 async function accountSignInVerifyContact(form) {
   const field = form.elements.code, button = form.querySelector('button');
@@ -334,7 +376,8 @@ async function accountSignInVerifyContact(form) {
       await accountSignInFillContacts();
       return;
     }
-    accountSignInContactSay(form, reply.status === 409 ? 'That contact is not available. Try a different one.' : 'That code is wrong or has expired.');
+    if (accountSignInEnded(result.error)) { account = null; accountSignInRender({message: accountSignInTexts.sign_in_required}); return; }
+    accountSignInContactSay(form, accountSignInProblem(reply.status, result.error, 'The contact could not be confirmed. Try again later.'));
   } catch { accountSignInContactSay(form, 'Could not reach the workspace. Check your connection and try again.'); }
   button.disabled = false;
 }
@@ -357,7 +400,10 @@ function accountSignInRenderMissing() {
 function accountSignInLinkPage() {
   if (!/^\/join\/?$/.test(location.pathname)) return false;
   let token = '';
-  const fromLink = new URLSearchParams(location.hash.slice(1)).get('contact');
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const fromLink = hash.get('contact');
+  // An explicit invitation link wins over a contact link left in this tab: forget the old one.
+  if (fromLink === null && hash.has('invite')) { try { sessionStorage.removeItem(accountSignInLinkKey); } catch {} return false; }
   if (fromLink !== null) {
     token = fromLink;
     try { sessionStorage.setItem(accountSignInLinkKey, token); } catch {}
@@ -366,7 +412,7 @@ function accountSignInLinkPage() {
     try { token = sessionStorage.getItem(accountSignInLinkKey) || ''; } catch {}
   }
   if (!/^[A-Za-z0-9_-]{32,180}$/.test(token)) { try { sessionStorage.removeItem(accountSignInLinkKey); } catch {} return false; }
-  accountSignInRender({linkToken: token, introHtml: '<section class="card"><h2>Use your new contact</h2><p>Your Admin changed a contact on your account, so you were signed out. Enter the new phone number or email and we will send a code to it.</p></section>'});
+  accountSignInRender({linkToken: token, introHtml: '<section class="card"><h2>Use your new contact</h2><p>Your Admin changed a contact on your account, so you were signed out. Enter the new phone number or email and we will send a code to it.</p><p><button type="button" class="quiet" data-signin-usual>Sign in the usual way instead</button></p></section>'});
   return true;
 }
 
@@ -393,11 +439,16 @@ function accountSignInReplaceDialog(memberId, name) {
       response = await accountSignInFetch('/api/account/members/' + encodeURIComponent(memberId) + '/contact', {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: form.elements.kind.value, value})});
       try { result = await response.json(); } catch {}
     } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; button.disabled = false; return; }
-    if (response.status === 201 && typeof result.token === 'string') { accountSignInShowLink(dialog, name, result.token); return; }
-    const messages = {check_required: 'The extra check was not completed. Nothing changed.', own_contact: 'Use My account to change your own contact.',
-      contact_unavailable: 'That contact is held by another account. Use a different one.', already_verified: 'That contact is already verified for this member.',
-      member_not_active: 'Only active members can have a contact replaced.'};
-    status.textContent = messages[result.error] || 'The link could not be created. Check the number or email and try again.';
+    if (response.status === 201 && typeof result.token === 'string') {
+      accountSignInShowLink(dialog, name, result.token);
+      if (typeof loadMembers === 'function') loadMembers(); // the list shows the new contact state
+      return;
+    }
+    if (accountSignInEnded(result.error)) { dialog.close(); account = null; accountSignInRender({message: accountSignInTexts.sign_in_required}); return; }
+    const messages = {own_contact: 'Use My account to change your own contact.',
+      already_verified: 'That contact is already verified for this member.', forbidden: 'Admin access is required.',
+      member_not_active: 'Only active members can have a contact replaced.', not_found: 'That member could not be found. Refresh the member list.'};
+    status.textContent = messages[result.error] || accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The link could not be created. Check the number or email and try again.');
     button.disabled = false;
   });
   dialog.showModal();
@@ -432,10 +483,13 @@ main.addEventListener('click', event => {
   if (!button) return;
   if (button.hasAttribute('data-signin-resend')) accountSignInResend(button);
   else if (button.hasAttribute('data-signin-other')) {
-    const wasPhone = !accountSignInContact.includes('@');
+    const wasPhone = !accountSignInContact.includes('@') && !accountSignInLink;
     accountSignInEntry(wasPhone ? 'Enter your email address and we will email the code.' : '');
     document.querySelector('#signin-start [name=contact]').focus();
-  } else if (button.hasAttribute('data-sign-out-everywhere')) accountSignInSignOut(true);
+  } else if (button.hasAttribute('data-contact-resend')) accountSignInContactResend(button);
+  else if (button.hasAttribute('data-contact-cancel')) accountSignInContactCancel();
+  else if (button.hasAttribute('data-signin-usual')) { try { sessionStorage.removeItem(accountSignInLinkKey); } catch {} accountSignInLink = ''; location.replace('/'); }
+  else if (button.hasAttribute('data-sign-out-everywhere')) accountSignInSignOut(true);
   else if (button.hasAttribute('data-replace-contact')) {
     const row = button.closest('[data-member-id]');
     accountSignInReplaceDialog(row.dataset.memberId, row.querySelector('strong').textContent);
