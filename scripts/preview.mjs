@@ -130,11 +130,12 @@ if (realSignIn) {
     FIELD_EMAIL_API_KEY: 'preview-' + randomBytes(16).toString('hex'),
     FIELD_EMAIL_FROM: 'Preview <preview@example.invalid>'
   });
-  const realFetch = globalThis.fetch;
+  // A closed list: the Resend send is captured; every other outbound request (any host, string, URL or Request) throws.
   globalThis.fetch = async (input, init) => {
-    const url = typeof input === 'string' ? input : input?.url;
-    if (url !== 'https://api.resend.com/emails') return realFetch(input, init);
-    const sent = JSON.parse(init.body);
+    const url = input instanceof Request ? input.url : String(input instanceof URL ? input.href : input);
+    const method = String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if (url !== 'https://api.resend.com/emails' || method !== 'POST') throw new TypeError('The local preview blocks outbound requests');
+    const sent = JSON.parse(init?.body ?? await input.text());
     previewMail.push({ to: String(sent.to?.[0] || '').toLowerCase(), code: /(?<!\d)(\d{6})(?!\d)/.exec(sent.text || '')?.[1] || '' });
     return new Response('{}', { status: 200 });
   };
