@@ -550,7 +550,7 @@ function accountRecoveryMemberButton(m, label) {
 async function accountRecoveryCancelMember(button) {
   const row = button.closest('[data-member-id]');
   if (!row || button.disabled) return;
-  const id = row.dataset.memberId, m = members.find(x => x.id === id), label = m ? (m.name || m.email || 'this member') : 'this member';
+  const id = row.dataset.memberId, m = members.find(x => x.id === id), label = m ? (m.name || m.email || 'this member') : 'this member', person = accountRecoveryPerson;
   const back = focusKeeper();
   for (const control of row.querySelectorAll('button,select')) control.disabled = true;
   let text = '';
@@ -562,7 +562,9 @@ async function accountRecoveryCancelMember(button) {
     if (err.status === 401) { await loadSession(); return; }
     text = answer.text;
   }
+  if (accountRecoveryPerson !== person) return;
   await loadMembers();
+  if (accountRecoveryPerson !== person) return;
   notice(text);
   for (const control of row.querySelectorAll('button,select')) control.disabled = false;
   memberFocus(id, 'data-recovery-cancel-member', back);

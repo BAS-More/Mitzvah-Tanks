@@ -1008,6 +1008,8 @@ async function authLinkRedeem(request, env) {
     authSql(env, q => 'INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at,signed_in_kind) SELECT h.id,' + [q(sessionHash), 'm.id', q(now), q(now), q(now + authTotalMs)].join(',') +
       ',CASE WHEN NOT EXISTS (SELECT 1 FROM account_contacts o WHERE o.member_id=m.id AND o.verified_at IS NOT NULL) THEN ' + q(now) + ' END,h.contact_kind' + tables + open(q) + ' RETURNING id'),
     authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ',verified_at=' + q(now) + ' WHERE id=' + q(row.id) + ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.token_hash=' + q(sessionHash) + ')'),
+    // As for an own second contact: checks that other sessions made under the one-contact rule end.
+    authSql(env, q => 'UPDATE account_sessions SET checked_at=NULL WHERE member_id=' + q(row.member_id) + ' AND token_hash<>' + q(sessionHash) + ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.token_hash=' + q(sessionHash) + ')'),
     authSql(env, q => 'UPDATE account_contacts SET verified_at=' + q(now) + ',link_hash=NULL,link_expires_at=NULL WHERE link_hash=' + q(hash) + ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.token_hash=' + q(sessionHash) + ')')
   ]);
   if (!result[0].results?.length) return authMiss(env, row.id);

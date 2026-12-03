@@ -281,6 +281,14 @@ await t('own contact: one held by someone else gets the same reply and no code, 
   assert.notEqual((await x.call('/api/account/contacts/verify', {kind: 'email', value: 'admin@example.com', code})).status, 200);
 });
 const replace = async (h, value = 'dana2@example.com', kind = 'email', key = 'dana') => (await h.as('admin')).call('/api/account/members/' + h.ids[key] + '/contact', {kind, value});
+await t('contact link: redeeming it as the second contact ends the checks of the other sessions', async () => {
+  const h = makeHost(); const {token} = expect(await replace(h, '0412345678', 'phone'), 201).json, other = await h.as('dana');
+  const b = await linkBrowser(h, token, '0412345678');
+  expect(await b.call('/api/auth/contact-link/redeem', {token, code: await b.setCode()}), 200);
+  expect(await other.call('/api/account/contacts', {kind: 'email', value: 'dana2@example.com'}), 403, 'check_required');
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE member_id=? AND checked_at IS NOT NULL', h.ids.dana), 0);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE member_id=?', h.ids.dana), 2);
+});
 async function linkBrowser(h, token, contact) { const b = new Browser(h); expect(await b.call('/api/auth/contact-link/start', {token, contact}), 202); return b; }
 await t('Admin replacement: ends sessions and codes; link and code together verify and sign in', async () => {
   const h = makeHost(), session = await h.as('dana'), old = new Browser(h); await old.call('/api/auth/start', {contact: 'dana@example.com'}); const oldCode = mailed('dana@example.com');

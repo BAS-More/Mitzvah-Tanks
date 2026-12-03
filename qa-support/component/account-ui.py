@@ -444,6 +444,16 @@ with sync_playwright() as pw:
   ck('M3 the link is shown although closing was tried while it was made',shown)
   if shown:
     ck('M3 and it is the new link',pg.get_by_label('One-time link').input_value().endswith('U'*43));box.get_by_role('button',name='Done').click();expect(box).to_have_count(0)
+  # a failed session read while the link is made does not lose it; a different person being signed in does
+  submit_held();pg.evaluate("window.__was=account;account=null;0")
+  if held:held.pop().fulfill(status=201,json={'token':'V'*43})
+  try:expect(pg.get_by_label('One-time link')).to_be_visible(timeout=3000);shown=True
+  except AssertionError:shown=False
+  ck('M3 a failed session read does not lose the link',shown);pg.evaluate("account=window.__was;0")
+  if shown:box.get_by_role('button',name='Done').click();expect(box).to_have_count(0)
+  submit_held();pg.evaluate("account={...window.__was,id:'someone-else'};0")
+  if held:held.pop().fulfill(status=201,json={'token':'W'*43})
+  expect(box).to_have_count(0);ck('M3 another person does not see the link',pg.get_by_label('One-time link').count()==0);pg.evaluate("account=window.__was;0")
   # a failure leaves the dialog closable
   submit_held()
   if held:held.pop().fulfill(status=400,json={'error':'invalid_contact'})

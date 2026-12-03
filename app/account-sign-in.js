@@ -503,7 +503,7 @@ function accountSignInReplaceDialog(memberId, name) {
     } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; busy(false); back(button); return; }
     busy(false);
     if (response.status === 201 && typeof result.token === 'string') {
-      if (account?.id !== actor) { dialog.close(); return; } // someone else is signed in now: the link is not theirs to see
+      if (account && account.id !== actor) { dialog.close(); return; } // someone else is signed in now; null is only a failed read
       if (!dialog.open) { document.body.append(dialog); dialog.showModal(); }
       accountSignInShowLink(dialog, name, result.token);
       if (typeof loadMembers === 'function') loadMembers(); // the list shows the new contact state

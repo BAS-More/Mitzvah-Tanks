@@ -210,6 +210,8 @@ class Relay:
         # Per Relay object, and main() builds a new one every wake: set when this wake's code step failed or rejected a job,
         # so a --once run can exit non-zero. It is not carried between wakes.
         self.code_error=None
+        # A check-in that failed while the link itself is paired. It is raised at the end of the wake, so that it stops nothing.
+        self.beat_error=None
     def worker(self,**payload):
         return self.remote.request(MACHINE_PATH,payload)
     def check_in(self,state,engine):
@@ -232,9 +234,9 @@ class Relay:
         beat_due='attempt' in self.heartbeat and now-self.heartbeat['attempt']>=HEARTBEAT_INTERVAL+HEARTBEAT_GUARD
         code_due=self.cfg.get('enableCodes') is True and now-self.heartbeat.get('code_at',float('-inf'))>=WAKE_INTERVAL
         if not (beat_due or code_due):return
-        if self.connection()!='paired':raise LinkLost()
+        if self.connection(defer=True)!='paired':raise LinkLost()
         if code_due:self.code_step()
-    def connection(self):
+    def connection(self,defer=False):
         # This path reads only the private session and its own identity. It never claims jobs or reads chats.
         state,engine='unavailable',None
         try:
@@ -253,8 +255,13 @@ class Relay:
         except (OSError,ValueError,HttpFailure,TypeError,KeyError,AttributeError,http.client.HTTPException):
             self.check_in('unavailable',None)
             raise
-        self.check_in(state,engine)
+        try:self.check_in(state,engine)
+        except RELAY_ERRORS as err:
+            if not defer or state!='paired':raise
+            self.beat_error=err
         return state
+    def raise_beat(self):
+        if self.beat_error is not None:raise self.beat_error
     def report(self):
         for j in self.db.execute("SELECT * FROM jobs WHERE reported=0 AND state!='sending' ORDER BY created,id").fetchall():
             result={'action':'result','id':j['id'],'state':j['state']}
@@ -460,13 +467,14 @@ class Relay:
     def tick_codes(self):
         if self.cfg.get('enableCodes') is not True:return 'off'
         self.settle_codes()
-        if self.connection()!='paired':return 'unavailable'
+        if self.connection(defer=True)!='paired':return 'unavailable'
         self.code_pass()
+        self.raise_beat()
         return 'ready'
     def tick(self,now=None):
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
-        try:state=self.connection()
+        try:state=self.connection(defer=True)
         except RELAY_ERRORS:
             self.report()  # results do not need the link
             raise
@@ -482,6 +490,7 @@ class Relay:
         if self.cfg['enableSends']:
             job=self.worker(action='claim').get('job')
             if job:self.send(job)
+        self.raise_beat()
         return 'ready'
 
 

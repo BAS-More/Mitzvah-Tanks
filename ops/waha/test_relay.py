@@ -649,6 +649,26 @@ class PacingTests(unittest.TestCase):
             cfg=None if codes else {**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
             self.main_run([],seconds=300,cost=0.1,real_rule=True,cfg=cfg)
             self.assertEqual(lost[0],1);self.assertLess(max(self.gaps()),50,(codes,self.gaps()))
+    def test_checkins_that_keep_failing_do_not_stop_codes_or_reminders(self):
+        self.codes.jobs=[code_job(4)];real=self.remote.request
+        def schedule(n,local,clock):
+            if n==4:self.codes.jobs.append(code_job(5,'555123'))
+        def request(path,data):
+            if data['action']=='heartbeat':self.clock.now+=12;raise TimeoutError()
+            return real(path,data)
+        self.remote.request=request
+        _,_,err=self.main_run([],seconds=200,cost=0.1,schedule=schedule)
+        texts=[m['text'] for m in self.main_local.sent]
+        self.assertEqual(texts[0],CODE_TEXT.format('482915'));self.assertIn(CODE_TEXT.format('555123'),texts)
+        self.assertIn('Synthetic pickup: 09:00',texts)
+        self.assertIn('TimeoutError',err)
+    def test_a_failed_checkin_still_fails_a_one_shot_run(self):
+        self.remote.job=None;real=self.remote.request
+        def request(path,data):
+            if data['action']=='heartbeat':raise TimeoutError()
+            return real(path,data)
+        self.remote.request=request
+        self.assertEqual(self.main_run(['--once'])[0],1)
     def test_a_result_that_keeps_timing_out_does_not_stop_codes_or_checkins(self):
         self.remote.job=None;self.codes.jobs=[code_job(3)];real=self.remote.request
         self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES('old','f',?,'unknown')",(PHONE,));self.db.commit()
