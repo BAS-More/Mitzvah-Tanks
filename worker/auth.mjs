@@ -788,12 +788,13 @@ function authCheckTarget(session, contacts) {
   return contacts.find(c => c.kind !== session.signedInKind) || null;
 }
 
-// While WhatsApp is out, a check meant for the phone goes to the member's own verified email instead; else null. Email
-// being down changes nothing.
-async function authCheckFallback(env, target, contacts) {
+// While WhatsApp is out, an active Admin's check meant for the phone goes to their own verified email instead; else null.
+// Email being down changes nothing, and other members wait.
+async function authCheckFallback(env, session, target, contacts) {
   if (target?.kind !== 'phone') return null;
   const email = contacts.find(c => c.kind === 'email');
-  return email && await authWhatsAppOut(env, Date.now()) ? email : null;
+  if (!email || !await authWhatsAppOut(env, Date.now())) return null;
+  return (await authSql(env, q => 'SELECT ' + authAdminSql(q, session.memberId) + ' AS admin').first())?.admin ? email : null;
 }
 
 async function authCheckStart(request, env, ctx) {
@@ -802,7 +803,7 @@ async function authCheckStart(request, env, ctx) {
   if (!session) return json({error: 'sign_in_required'}, 401);
   const contacts = await authVerifiedContacts(env, session.memberId), target = authCheckTarget(session, contacts);
   if (!target) return json({error: 'check_unavailable'}, 409);
-  const fallback = await authCheckFallback(env, target, contacts), contact = fallback || target;
+  const fallback = await authCheckFallback(env, session, target, contacts), contact = fallback || target;
   const reply = await authSendCode(request, env, ctx, {contact, purpose: 'check', memberId: session.memberId, sessionId: session.sessionId});
   return reply.status === 202 ? authReply({sent: true, kind: contact.kind, ...(fallback ? {fallback: 'whatsapp_unavailable'} : {})}, 202, reply.headers.getSetCookie()) : reply;
 }
@@ -820,14 +821,14 @@ async function authCheckVerify(request, env) {
   const contacts = await authVerifiedContacts(env, session.memberId);
   let target = authCheckTarget(session, contacts), fallback = false;
   if (!await sentTo(target)) {
-    target = await authCheckFallback(env, target, contacts); fallback = true;
+    target = await authCheckFallback(env, session, target, contacts); fallback = true;
     if (!await sentTo(target)) return authMiss(env, row.id);
   }
   const now = Date.now();
   // The last condition: the target is still the only contact that may receive this session's check, or, for a code sent to
-  // the email because WhatsApp was out, WhatsApp is still out.
+  // the email because WhatsApp was out, WhatsApp is still out and the member still an active Admin.
   const extra = [], q = value => { extra.push(value); return '?'; };
-  const still = fallback ? authWhatsAppOutSql(q, env, now)
+  const still = fallback ? authWhatsAppOutSql(q, env, now) + ' AND ' + authAdminSql(q, session.memberId)
     : '(SELECT count(*) FROM account_contacts k JOIN account_sessions s ON s.member_id=k.member_id WHERE s.id=account_challenges.session_id AND k.verified_at IS NOT NULL AND (k.kind=' + q(target.kind) + ' OR s.signed_in_kind IS NOT k.kind))=1';
   const [claim, marked] = await env.DB.batch([
     env.DB.prepare('UPDATE account_challenges SET used_at=?,verified_at=? WHERE ' + authLiveSql + " AND purpose='check' AND session_id=? AND member_id=? " +

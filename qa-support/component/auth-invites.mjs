@@ -574,6 +574,21 @@ await t('an outage never uses an unverified or another person\'s email', async (
     }
   }
 });
+await t('the outage email check is for active Admins only, and an Admin demoted before or during the claim is refused', async () => {
+  // The server's own Admin definition: a role of admin with another position is not an Admin.
+  const demote = {'role and position': "role='driver',position_id='driver'", 'position only': "position_id='driver'", 'role only, no position': "role='driver',position_id=NULL", revoked: "status='revoked',role=NULL,position_id=NULL"};
+  for (const [label, off] of Object.entries(outages)) {
+    sent.length = 0; const h = makeHost(); h.person('two', 'driver', {email: 'two@example.com', phone: '61455555555'}); const b = await h.as('two', {checkedAt: null, signedInKind: 'email'}); off(h);
+    expect(await b.call('/api/auth/check/start', {}), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0, label); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0, label);
+    const p = await h.as('two', {checkedAt: null, signedInKind: 'phone'}); assert.deepEqual(expect(await p.call('/api/auth/check/start', {}), 202).json, {sent: true, kind: 'email'});
+    for (const [how, set] of Object.entries(demote)) for (const late of [false, true]) {
+      sent.length = 0; const g = makeHost(), c = await g.as('admin', {checkedAt: null, signedInKind: 'email'}); off(g);
+      expect(await c.call('/api/auth/check/start', {}), 202); const code = mailed('admin@example.com'), change = () => { g.sql.exec("INSERT OR IGNORE INTO account_positions(id,name,name_key,base_role,builtin) VALUES('driver','Driver','driver','driver',1)"); g.sql.prepare('UPDATE account_members SET ' + set + ' WHERE id=?').run(g.ids.admin); };
+      if (late) g.beforeBatch = change; else change();
+      expect(await c.call('/api/auth/check/verify', {code}), 401); assert.equal(g.n('SELECT count(*) n FROM account_sessions WHERE checked_at IS NOT NULL'), 0, label + how);
+    }
+  }
+});
 await t('an email-only Admin is let in while WhatsApp is out, and shut out again when it is back', async () => {
   const only = (h, kind) => h.sql.prepare('DELETE FROM account_contacts WHERE member_id=? AND kind<>?').run(h.ids.admin, kind);
   for (const [label, off] of Object.entries(outages)) {
