@@ -24,7 +24,14 @@ def serve(route):
         return route.fulfill(status=403,json={'error':'check_required'}) if state['asked']['payee']==1 else route.fulfill(json={'details':{'method':'bank','accountName':'Fixture Name','bsb':'000-000','account':'12345678'}})
     if state['guard'] and path.startswith('/api/field/media/m1/original'):
         state['asked']['licence']=state['asked'].get('licence',0)+1
-        return route.fulfill(status=403,json={'error':'check_required'}) if state['asked']['licence']==1 else route.fulfill(content_type='image/jpeg',body=original[:64],headers={'Content-Disposition':'attachment'})
+        n=state['asked']['licence']
+        if n==1:return route.fulfill(status=403,json={'error':'check_required'})
+        # the server names the file (worker/field-media.mjs); later calls try the other shapes of that header
+        heads={2:('image/jpeg','attachment; filename="field-licence-m1.jpg"'),
+               3:('image/jpeg',"attachment; filename=\"x.jpg\"; filename*=UTF-8''Licence%20%C3%A9.jpg"),
+               4:('image/jpeg',r'attachment; filename="..\..\evil/path.jpg"'),
+               5:('video/quicktime','attachment')}[n]
+        return route.fulfill(content_type=heads[0],body=original[:64],headers={'Content-Disposition':heads[1]})
     if state['guard'] and req.method=='GET' and path.startswith('/api/field/media?shiftId='):
         return route.fulfill(json={'canUpload':{},'storageAvailable':True,'documents':[],'expenses':[{'id':'c1','status':'approved','purpose':'Fixture','currency':'AUD','requested_cents':100,'version':1,'shift_id':'shift','canReadPayee':True,'rights':{'owner':False,'approve':False,'pay':False}}]})
     if state['guard'] and req.method=='GET' and path=='/api/field/media':
@@ -82,5 +89,11 @@ with sync_playwright() as pw:
     p=tab.locator('[data-field-media-panel=""]');p.locator('summary').click()
     with tab.expect_download() as got:p.get_by_role('link',name='Download original').click()
     assert open(got.value.path(),'rb').read()==original[:64] and state['asked']['licence']==2 and tab.evaluate('guardChecks')==2
+    assert got.value.suggested_filename=='field-licence-m1.jpg',got.value.suggested_filename  # the server's name and extension, not 'original-m1'
+    names=[]
+    for _ in range(3):
+        with tab.expect_download() as got:p.get_by_role('link',name='Download original').click()
+        names.append(got.value.suggested_filename)
+    assert names==['Licence é.jpg','path.jpg','original-m1.mov'],names  # filename* wins; folders are dropped; no name falls back to the id plus the type's extension
     browser.close()
 print('PASS Chromium private upload: metered denial, deliberate override, interrupted original, refresh/reselect/deduplicated resume, SHA-256 and three currency precision cases.')

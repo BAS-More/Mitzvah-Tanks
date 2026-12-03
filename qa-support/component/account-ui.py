@@ -291,6 +291,188 @@ with sync_playwright() as pw:
   assert not errs,errs;cx.close()
  admin_scenario(375,740);admin_scenario(1000,800)
  print('PASS contact link page, Admin replace-contact with one-time link, missing-contact prompt (375 px and desktop)')
+
+ # ---- accessibility: focus, titles, live regions, names, contrast (375 px; WCAG 2.2 AA audit of the sign-in screens) ----
+ def a11y_scenario(width,height):
+  st={'session':None,'checked':False,'urls':[],'startFail':[(503,'sign_in_unavailable')],'invites':[],'created':0,'contacts':[{'kind':'phone','value':'61412345678','verified':True}]}
+  admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'admin@example.invalid','name':'Admin Person','positionId':'admin','positionName':'Admin'}
+  rachel={'id':'p2','status':'active','role':'driver','positionId':'driver','version':1,'email':'r@example.org','name':'Rachel'}
+  sam={'id':'p3','status':'pending','role':None,'positionId':None,'version':1,'email':'sam@example.org','name':'Sam'}
+  feats=[{'id':'stock','label':'Tank stock','group':'Inventories','adminOnly':False}]
+  poss=[{'id':n,'name':n.title(),'baseRole':n,'builtin':True,'version':1,'tank':'','grants':{}} for n in('admin','organiser','driver','bochur')]
+  cx=b.new_context(service_workers='block',viewport={'width':width,'height':height},base_url=base);pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
+  pg.on('pageerror',lambda err:errs.append(str(err)));pg.clock.install(time=datetime(2026,12,3,12,0,0))
+  pg.add_init_script("""window.__live=[];new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes){if(n.nodeType!==1)continue;
+    for(const r of [n,...n.querySelectorAll('[role=status],[aria-live]')])if(r.matches('[role=status],[aria-live]')&&r.textContent.trim())window.__live.push((r.id||r.tagName)+': '+r.textContent.trim().slice(0,40))}}).observe(document,{childList:true,subtree:true})""")
+  def handle(r):
+   uri=r.request.url[len(base):];method=r.request.method
+   if fulfill_shared_account_request(r,uri):return
+   if uri=='/api/account/session':
+    r.fulfill(json={'account':dict(admin)}) if st['session'] else r.fulfill(status=401,json={'error':'unauthenticated'});return
+   if uri=='/api/auth/options':r.fulfill(json={'whatsapp':True});return
+   if uri=='/api/auth/start':
+    if st['startFail']:code,err=st['startFail'].pop(0);r.fulfill(status=code,json={'error':err});return
+    r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/auth/verify':
+    if r.request.post_data_json['code']=='123456':st['session']=True;r.fulfill(json={'signedIn':True});return
+    r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri=='/api/auth/check/start':r.fulfill(status=202,json={'sent':True,'kind':'email'});return
+   if uri=='/api/auth/check/verify':
+    if r.request.post_data_json['code']=='654321':st['checked']=True;r.fulfill(json={'checked':True});return
+    r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri=='/api/account/contacts' and method=='GET':r.fulfill(json={'contacts':list(st['contacts']),'checkedAt':None,'checkRecent':False});return
+   if uri=='/api/account/contacts':r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/account/contacts/verify':
+    body=r.request.post_data_json
+    if body['code']!='777777':r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+    st['contacts'].append({'kind':body['kind'],'value':body['value'],'verified':True});r.fulfill(json={'verified':True,'signedOut':False});return
+   if uri=='/api/account/members/p2/contact':
+    if not st['checked']:r.fulfill(status=403,json={'error':'check_required'});return
+    r.fulfill(status=201,json={'contact':{'kind':'email','value':'x@example.invalid','verified':False},'token':'T'*43,'expiresAt':'2026-12-10T00:00:00.000Z'});return
+   if uri=='/api/account/positions':
+    if method=='GET':r.fulfill(json={'features':feats,'positions':poss});return
+    pos=dict(r.request.post_data_json,id='custom-id',version=1,builtin=False);poss.append(pos);r.fulfill(status=201,json={'position':pos});return
+   if uri=='/api/account/members':
+    if method=='GET':r.fulfill(json={'members':[dict(admin),dict(rachel),dict(sam)]});return
+    if not st['checked']:r.fulfill(status=403,json={'error':'check_required'});return
+    payload=r.request.post_data_json;target=rachel if payload['id']=='p2' else sam;target.update(status=payload['status'],version=target['version']+1);r.fulfill(json={'member':dict(target)});return
+   if uri=='/api/invites' and method=='GET':r.fulfill(json={'invites':list(st['invites'])});return
+   if uri=='/api/invites':
+    body=r.request.post_data_json;st['created']+=1
+    item={'id':'i%d'%st['created'],'email':body.get('email'),'phone':('61'+body['phone'].replace(' ','')[1:]) if body.get('phone') else None,'name':body.get('name',''),'role':body['role'],'positionId':body['positionId'],'status':'pending','expiresAt':'2026-12-31T22:00:00.000Z'}
+    st['invites'].insert(0,item);r.fulfill(status=201,json={'invite':item,'token':'c'*43});return
+   if uri.startswith('/api/invites/') and uri.endswith('/revoke'):
+    for i in st['invites']:
+     if i['id']==uri.split('/')[3]:i['status']='revoked'
+    r.fulfill(json={'ok':True});return
+   r.fulfill(body=html if uri.startswith('/home/') or uri.startswith('/join') or uri=='/' else '',content_type='text/html')
+  cx.route(base+'/**',handle)
+  fails=[]
+  def ck(name,ok,detail=''):
+   if not ok:fails.append(name+(' -> '+str(detail) if detail!='' else ''));print('  RED:',name,detail)
+  ACT="(()=>{const a=document.activeElement;return a===document.body?'body':a.tagName.toLowerCase()+(a.id?'#'+a.id:'')+(a.name?'['+a.name+']':'')+' '+(a.getAttribute('aria-label')||a.textContent||'').trim().slice(0,40)})()"
+  def act():return pg.evaluate(ACT)
+  def focus_is(want,ms=1500):
+   # polls: some focus moves happen after a request finishes
+   got=act()
+   for _ in range(ms//50):
+    if got.startswith(want):return True,got
+    pg.wait_for_timeout(50);got=act()
+   return got.startswith(want),got
+  def shot(name):
+   if shots and width==375:pg.screenshot(path=os.path.join(shots,'a11y-'+name+'.png'))
+  # -- sign-in: title, heading focus, focus back after a failed send and after a resend
+  pg.goto(base+'/');expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible()
+  ck('M4 sign-in page title names the screen','Sign in' in pg.title(),pg.title())
+  ck('M4 sign-in heading takes focus',focus_is('h1')[0],act())
+  pg.keyboard.press('Tab');field=pg.get_by_label('Phone number or email')
+  field.fill('0412 345 678');pg.get_by_role('button',name='Send code').click()
+  expect(pg.get_by_text('Sign-in is unavailable. Try again later.')).to_be_visible()
+  ck('M1 focus returns to the contact field after a failed send',focus_is('input[contact]')[0],act())
+  pg.get_by_role('button',name='Send code').click();code=pg.get_by_label('6-digit code');expect(code).to_be_visible()
+  pg.clock.run_for(61000);pg.get_by_role('button',name='Send code again').click();expect(pg.get_by_text('We sent a new code')).to_be_visible()
+  ck('M1 focus goes to the code field after Send code again',focus_is('input[code]')[0],act())
+  code.fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click()
+  expect(pg.get_by_role('heading',name='Admin home')).to_be_visible()
+  ck('M4 home page title names the page','Admin home' in pg.title(),pg.title())
+  ck('M4 home heading takes focus after sign-in',focus_is('h1')[0],act())
+  # -- members: list is not a live region, a short count is; names say who; colours
+  expect(pg.locator('[data-member-id="p2"]')).to_be_visible()
+  ck('M6 members list is not a live region',pg.locator('#members').get_attribute('aria-live') is None)
+  ck('M6 a short count is announced separately',pg.locator('[role=status]',has_text='3 members shown').count()==1,[pg.locator('[role=status]').all_inner_texts()])
+  row=pg.locator('[data-member-id="p2"]')
+  ck('M8 member buttons name the person',row.get_by_role('button',name='Save position for Rachel').count()==1 and row.get_by_role('button',name='Revoke access for Rachel').count()==1 and row.get_by_role('button',name='Replace contact for Rachel').count()==1,[x.get_attribute('aria-label') for x in row.get_by_role('button').all()])
+  ck('M8 pending member names the person',pg.locator('[data-member-id="p3"]').get_by_role('button',name='Approve access for Sam').count()==1)
+  pg.keyboard.press('Shift');pg.locator('#signout').focus()
+  lum=lambda c:pg.evaluate("""c=>{const m=c.match(/[\\d.]+/g).map(Number),f=v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4},l=(0.2126*f(m[0])+0.7152*f(m[1])+0.0722*f(m[2]));return l}""",c)
+  ratio=lambda a,bg:(max(lum(a),lum(bg))+.05)/(min(lum(a),lum(bg))+.05)
+  ring=pg.evaluate("getComputedStyle(document.getElementById('signout')).outlineColor")
+  ck('M7 focus ring on the dark header is at least 3:1',ratio(ring,'rgb(18, 37, 65)')>=3,(ring,ratio(ring,'rgb(18, 37, 65)')))
+  pg.keyboard.press('Tab');pg.locator('#member-search').focus()
+  ring=pg.evaluate("getComputedStyle(document.getElementById('member-search')).outlineColor")
+  ck('M7 focus ring on a white card is at least 3:1',ratio(ring,'rgb(255, 255, 255)')>=3 and ratio(ring,'rgb(245, 247, 250)')>=3,(ring,ratio(ring,'rgb(255, 255, 255)'),ratio(ring,'rgb(245, 247, 250)')))
+  edge=pg.evaluate("getComputedStyle(document.getElementById('member-search')).borderTopColor")
+  ck('M7 field border is at least 3:1 on white',ratio(edge,'rgb(255, 255, 255)')>=3,(edge,ratio(edge,'rgb(255, 255, 255)')))
+  edge=pg.evaluate("getComputedStyle(document.querySelector('#member-filter')).borderTopColor")
+  ck('M7 select border is at least 3:1 on white',ratio(edge,'rgb(255, 255, 255)')>=3,edge)
+  shot('1-focus-count')
+  # -- a cancelled extra check hands focus back; resend inside the check keeps focus in the dialog
+  row.get_by_role('combobox').select_option('organiser');row.locator('[data-save-member]').click()
+  dlg=pg.locator('#check-dialog');expect(dlg).to_be_visible();pg.clock.run_for(61000)
+  dlg.get_by_role('button',name='Send a new code').click();expect(dlg.get_by_role('button',name='Send a new code')).to_be_disabled()
+  ck('M1 focus stays in the check after Send a new code',focus_is('input[code]')[0],act())
+  dlg.get_by_role('button',name='Cancel').click();expect(dlg).to_have_count(0)
+  ck('M2 focus returns to Save position after the check is cancelled',focus_is('button Save position')[0],act())
+  expect(pg.get_by_text('The extra check was not completed. Nothing changed.')).to_be_visible()
+  # -- replace contact: the one-time link takes focus, Done returns to the member's button
+  row.locator('[data-replace-contact]').click();box=pg.locator('#replace-dialog');box.get_by_label('Kind').select_option('email')
+  box.get_by_label('New phone number or email').fill('x@example.invalid');box.get_by_role('button',name='Create link').click()
+  dlg=pg.locator('#check-dialog');expect(dlg).to_be_visible();dlg.get_by_label('6-digit code').fill('654321');dlg.get_by_role('button',name='Confirm').click()
+  expect(box.get_by_label('One-time link')).to_be_visible()
+  ck('M3 the one-time link takes focus',focus_is('input[link]')[0],act());shot('2-one-time-link')
+  box.get_by_role('button',name='Done').click();expect(box).to_have_count(0)
+  ck('M3 Done returns focus to the member\'s Replace contact button',focus_is('button Replace contact')[0],act())
+  # -- Revoke keeps keyboard place
+  pg.on('dialog',lambda d:d.accept())
+  row.locator('[data-revoke-member]').click();expect(row).to_contain_text('Revoked')
+  ck('M1 focus lands on the row\'s button after revoke',focus_is('button Restore access')[0],act())
+  # -- contacts: cancel and save keep focus, saving says so
+  pg.get_by_text('My account').click();cf=pg.locator('[data-contact-form]')
+  cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
+  vf=pg.get_by_label('6-digit code sent to the new contact');expect(vf).to_be_visible();pg.clock.run_for(61000)
+  pg.get_by_role('button',name='Send code again').click();expect(pg.get_by_text('We sent a new code if that value can be added.')).to_be_visible()
+  ck('M1 focus goes to the contact code field after Send code again',focus_is('input[code]')[0],act())
+  pg.get_by_role('button',name='Cancel').click();expect(pg.locator('[data-contact-form]')).to_be_visible()
+  ck('M1 focus lands on the contact form after Cancel',focus_is('select[kind]')[0],act())
+  cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
+  pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click()
+  expect(pg.locator('[data-account-contacts]')).to_contain_text('admin@example.invalid')
+  ck('M4 saving a contact says so',pg.locator('[data-contacts-status]',has_text='Contact saved and verified.').count()==1,pg.locator('[data-contacts-status]').all_inner_texts())
+  ck('M1 focus lands on the contact form after saving',focus_is('select[kind]')[0],act());shot('3-contact-saved')
+  # -- settings: title, heading, picker keeps focus, save puts focus on the message
+  pg.evaluate("location.hash='#positions'");expect(pg.get_by_role('heading',name='Settings',exact=True)).to_be_visible()
+  ck('M4 settings page title','Settings' in pg.title(),pg.title());ck('M4 settings heading takes focus',focus_is('h1')[0],act())
+  ck('M6 positions editor is not a live region',pg.locator('#positions-content').get_attribute('aria-live') is None)
+  picker=pg.locator('#position-picker');expect(picker).to_be_visible();picker.focus();pg.keyboard.press('ArrowDown');pg.wait_for_timeout(100)
+  ck('H1 the position picker keeps focus after a change',focus_is('select#position-picker')[0],act())
+  pg.keyboard.press('ArrowDown');pg.wait_for_timeout(100)
+  ck('H1 a second arrow key still changes the position',pg.locator('#position-picker').input_value()=='driver',pg.locator('#position-picker').input_value())
+  pg.get_by_role('button',name='Create position').click();pg.get_by_label('Position name',exact=True).fill('Stock Coordinator')
+  pg.get_by_role('button',name='Save position',exact=True).click();expect(pg.get_by_text('Position saved.')).to_be_visible()
+  ck('M1 focus lands on the saved message after saving a position',focus_is('p#position-feedback')[0],act())
+  # -- invitations
+  pg.evaluate("location.hash='#invite-people'");expect(pg.get_by_role('heading',name='Invite people')).to_be_visible()
+  ck('M4 invite heading takes focus',focus_is('h1')[0] and pg.locator('#invite-create').count()==1,act());ck('M4 invite page title','Invite people' in pg.title(),pg.title())
+  pg.get_by_role('button',name='Add recipient').click();pg.get_by_role('button',name='Add recipient').click()
+  pg.locator('[data-remove-invite-row]').nth(1).click()
+  ck('M1 focus stays in the recipients after Remove',focus_is('input')[0] and pg.evaluate("!!document.activeElement.closest('#invite-recipients')"),act())
+  ck('M8 Remove names the recipient',pg.get_by_role('button',name='Remove recipient 2').count()==1,[x.get_attribute('aria-label') for x in pg.locator('[data-remove-invite-row]').all()])
+  pg.locator('[data-remove-invite-row]').first.click()
+  r1=pg.locator('[data-invite-row]').first;r1.get_by_label('Phone').fill('0412 345 678');r1.get_by_label('Name (optional)').fill('Phone Person');r1.get_by_label('Position').select_option('driver')
+  pg.get_by_role('button',name='Create invitation links').click();expect(pg.locator('[data-invite-id]')).to_have_count(1)
+  ck('M1 focus lands on the invite status after creating links',focus_is('p#invite-status')[0],act())
+  r1=pg.locator('[data-invite-row]').first;r1.get_by_label('Email').fill('only@example.invalid');r1.get_by_label('Name (optional)').fill('Email Person');r1.get_by_label('Position').select_option('driver')
+  pg.get_by_role('button',name='Create invitation links').click();expect(pg.locator('[data-invite-id]')).to_have_count(2);shot('4-invites')
+  ck('M8 invitation buttons name the person',pg.get_by_role('button',name='Revoke invitation for Phone Person').count()==1 and pg.get_by_role('button',name='Copy link for Phone Person').count()==1 and pg.get_by_role('button',name='WhatsApp draft for Phone Person').count()==1,[x.get_attribute('aria-label') for x in pg.locator('[data-invite-id]').first.get_by_role('button').all()])
+  # the draft asks phone invitees to save the sender and message it once; email-only drafts do not
+  pg.evaluate("window.open=u=>{window.__wa=u}")
+  pg.locator('[data-invite-id="i1"] [data-invite-whatsapp]').click();phone_text=pg.evaluate("decodeURIComponent(window.__wa)")
+  pg.locator('[data-invite-id="i2"] [data-invite-whatsapp]').click();email_text=pg.evaluate("decodeURIComponent(window.__wa)")
+  ck('item 2 phone invite asks to save the sender and message it once','save that number' in phone_text and 'send it a message once' in phone_text,phone_text)
+  ck('item 2 email-only invite does not',('save that number' not in email_text) and 'save the sender' not in email_text,email_text)
+  pg.locator('[data-invite-id="i1"] [data-invite-revoke]').click();expect(pg.locator('[data-invite-id="i1"]')).to_contain_text('Revoked')
+  ck('M1 focus lands on the invite status after revoke',focus_is('p#invite-status')[0],act())
+  # -- live regions are never inserted with their text already in them
+  pg.evaluate("accountSignInRender({message:'Your session ended. Sign in again.'})");expect(pg.get_by_text('Your session ended. Sign in again.')).to_be_visible()
+  early=[x for x in pg.evaluate('window.__live') if not x.endswith('…')]  # loading placeholders are not outcomes
+  ck('M5 outcome regions are not inserted with their text already in them',early==[],early)
+  ck('no script errors',not errs,errs)
+  cx.close()
+  return fails
+ for w,h in((375,740),):
+  bad=a11y_scenario(w,h)
+ assert not bad,'accessibility checks failed:\n  '+'\n  '.join(bad)
+ print('PASS accessibility: focus after re-renders, page titles and headings, live regions, names for repeated buttons, focus and border contrast, invite draft asks phone invitees to save the sender (375 px)')
  assert not errors,errors
  print('PASS four canonical homes, active Admin-only sample, install controls, approve, revoke and restore, settings redirect')
  b.close()

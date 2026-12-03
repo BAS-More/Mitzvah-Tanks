@@ -90,27 +90,47 @@ async function rbSaveProfile(form,person){
 }
 // Another person's payment instructions need a fresh code (403 check_required). The account page has a guard for that
 // (accountSignInFetch); this page does not, so a small prompt does the same: ask, send the code once, repeat the request once.
+// Messages follow the server's error name, as the account page guard does.
+const rbCheckTexts={
+  sign_in_required:'Your session ended. Sign in again.',
+  check_unavailable:'We could not choose a saved contact to send the code to. Sign out, sign in again and retry.',
+  email_unavailable:'Email codes are unavailable right now. Try again later or use your phone.',
+  whatsapp_unavailable:'WhatsApp is unavailable. Use email instead.',
+  contacts_required:'Your account needs both a verified phone and a verified email. Open your workspace to add the missing one.',
+  wrong_or_expired_code:'That code is wrong or has expired. Check it and try again.'
+};
 function rbCheckPrompt(){
   return new Promise(resolve=>{
     dialog('Confirm it is you','<form id="rb-check"><p>Payment instructions need a fresh code. We are sending one to your saved phone or email.</p>'+
       '<label>6-digit code<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>'+
       '<p class="message" role="status" data-rb-check-status></p><div class="actions"><button class="primary" type="submit">Confirm</button><button type="button" data-rb-check-cancel>Cancel</button></div></form>');
-    const d=document.querySelector('#dlg'),form=d.querySelector('#rb-check'),status=form.querySelector('[data-rb-check-status]');
-    let confirmed=false;
+    const d=document.querySelector('#dlg'),body=d.querySelector('.modalBody'),form=d.querySelector('#rb-check'),status=form.querySelector('[data-rb-check-status]');
+    let confirmed=false,finished=false;
+    // #dlg is shared: if another dialog takes it over, this prompt can no longer be answered, so stop waiting and leave that dialog alone.
+    const watch=new MutationObserver(()=>{if(!form.isConnected)finish(false)});
+    function finish(value){if(finished)return;finished=true;watch.disconnect();d.removeEventListener('close',onClose);resolve(value)}
+    const onClose=()=>finish(confirmed);
     const post=(step,body)=>fetch('/api/auth/check/'+step,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    d.addEventListener('close',()=>resolve(confirmed),{once:true});
-    form.querySelector('[data-rb-check-cancel]').addEventListener('click',()=>d.close());
+    const reason=async reply=>{let error='';try{error=(await reply.json()).error}catch{}return error};
+    watch.observe(body,{childList:true});
+    d.addEventListener('close',onClose);
+    form.querySelector('[data-rb-check-cancel]').addEventListener('click',()=>{if(form.isConnected)d.close();else finish(false)});
     form.addEventListener('submit',async event=>{
       event.preventDefault();
       const button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
       try{
         const reply=await post('verify',{code:form.elements.code.value.trim()});form.elements.code.value='';
-        if(reply.ok){confirmed=true;d.close();return}
-        status.textContent=reply.status===401?'That code is wrong or has expired. Check it and try again.':'Could not confirm the code. Try again later.';
+        if(reply.ok){confirmed=true;if(form.isConnected)d.close();else finish(false);return}
+        const error=await reason(reply);
+        status.textContent=rbCheckTexts[error||(reply.status===401?'wrong_or_expired_code':'')]||'Could not confirm the code. Try again later.';
       }catch{status.textContent='Could not reach the workspace. Check your connection and try again.'}
-      button.disabled=false;
+      button.disabled=false;form.elements.code.focus();
     });
-    post('start',{}).then(reply=>{if(!reply.ok)status.textContent='Could not send a code. Cancel and try again in a minute.'}).catch(()=>{status.textContent='Could not reach the workspace. Check your connection and try again.'});
+    const failed=text=>{status.textContent=text;form.querySelector('[type=submit]').disabled=true}; // no code was sent, so there is nothing to confirm
+    post('start',{}).then(async reply=>{
+      if(reply.ok)return;
+      failed(rbCheckTexts[await reason(reply)]||'Could not send a code. Cancel and try again in a minute.');
+    }).catch(()=>failed('Could not reach the workspace. Check your connection and try again.'));
     form.elements.code.focus();
   });
 }

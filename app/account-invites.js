@@ -59,9 +59,11 @@ function accountInviteError(err) {
   return messages[err.message] || 'The request could not be completed. Check your connection and try again.';
 }
 
-function inviteStatus(text) {
+function inviteStatus(text, focus = false) {
   const el = document.getElementById('invite-status');
-  if (el) el.textContent = text;
+  if (!el) return;
+  el.textContent = text;
+  if (focus) el.focus(); // the button that was pressed is gone or disabled; the outcome is the next thing to read
 }
 
 function isInviteAdminPage() {
@@ -93,7 +95,7 @@ function inviteRowHtml(row, index) {
     '<label style="display:grid;gap:.3rem;flex:1 1 10rem">Phone<input style="width:100%" autocomplete="off" type="tel" name="phone" maxlength="40" value="'+e(row.phone)+'"></label>'+
     '<label style="display:grid;gap:.3rem;flex:1 1 9rem">Name (optional)<input style="width:100%" autocomplete="off" name="name" maxlength="100" value="'+e(row.name)+'"></label>'+
     '<label style="display:grid;gap:.3rem;flex:1 1 10rem">Position<select name="positionId" required><option value="">Choose a position</option>'+opts+'</select></label>'+
-    (inviteRows.length>1?'<button type="button" data-remove-invite-row>Remove</button>':'')+'</div>'+
+    (inviteRows.length>1?'<button type="button" data-remove-invite-row aria-label="Remove recipient '+(index+1)+'">Remove</button>':'')+'</div>'+
     '<small>Enter an email, a phone number, or both. Admin positions need both.</small>'+
     (row.error?'<p class="message" role="alert">'+e(row.error)+'</p>':'')+'</fieldset>';
 }
@@ -120,16 +122,17 @@ function inviteRenderHistory() {
     const positionName = item.positionName || invitePositionOptions.find(p=>p.id===item.positionId)?.name || 'Position unavailable';
     const status = {pending:'Pending',accepted:'Accepted',expired:'Expired',revoked:'Revoked'}[item.status] || 'Unavailable';
     const url = item.status==='pending' && accountInviteUrls.get(item.id);
+    const who = ' for '+e(item.name || inviteContacts(item) || 'this invitation');
     const sharing = url ? '<div class="actions">'+
-      (typeof navigator.share==='function'?'<button type="button" data-invite-share>Share</button>':'')+
-      '<button type="button" data-invite-copy>Copy link</button>'+(item.email?'<button type="button" data-invite-email>Email draft</button>':'')+
-      '<button type="button" data-invite-whatsapp>WhatsApp draft</button></div>':
+      (typeof navigator.share==='function'?'<button type="button" data-invite-share aria-label="Share'+who+'">Share</button>':'')+
+      '<button type="button" data-invite-copy aria-label="Copy link'+who+'">Copy link</button>'+(item.email?'<button type="button" data-invite-email aria-label="Email draft'+who+'">Email draft</button>':'')+
+      '<button type="button" data-invite-whatsapp aria-label="WhatsApp draft'+who+'">WhatsApp draft</button></div>':
       (item.status==='pending'?'<p class="muted">To issue a new link, revoke this invitation and create another.</p>':'');
     return '<div data-invite-id="'+e(item.id)+'" style="border-top:1px solid var(--line);padding:.9rem 0;overflow-wrap:anywhere">'+
       '<div class="row"><div><strong>'+e(item.name || inviteContacts(item) || 'Invitation')+'</strong>'+
       (item.name&&inviteContacts(item)?'<div data-invite-contacts>For '+e(inviteContacts(item))+'</div>':'')+
       '<small>'+e(positionName)+' · '+e(status)+(item.status==='pending'&&item.expiresAt?' · Expires '+e(inviteDate(item.expiresAt)):'')+'</small></div>'+
-      (item.status==='pending'?'<button type="button" class="danger" data-invite-revoke>Revoke</button>':'')+'</div>'+sharing+
+      (item.status==='pending'?'<button type="button" class="danger" data-invite-revoke aria-label="Revoke invitation'+who+'">Revoke</button>':'')+'</div>'+sharing+
       '<div data-invite-link></div></div>';
   }).join('');
 }
@@ -140,30 +143,33 @@ function inviteRenderAdminPage() {
     '<section class="card"><h2>New invitations</h2><p>Each person receives their own link for the phone number or email and the position you choose.</p>'+
     '<form id="invite-create"><div id="invite-recipients"></div><div class="actions">'+
     '<button type="button" data-add-invite-row>Add recipient</button><button type="submit" class="primary">Create invitation links</button></div></form></section>'+
-    '<p id="invite-status" role="status" aria-live="polite"></p>'+
+    '<p id="invite-status" role="status" aria-live="polite" tabindex="-1"></p>'+
     '<section class="card"><div class="row"><h2>Invitation history</h2><button type="button" data-reload-invites>Refresh</button></div>'+
     '<div id="invite-history"></div></section>';
   inviteRenderRows();
   inviteRenderHistory();
 }
 
-async function accountInviteAdmin() {
+async function accountInviteAdmin(refresh = false) {
   if (!isInviteAdminPage()) return;
+  const inPlace = refresh && !!document.getElementById('invite-status');
   if (inviteAdminId && inviteAdminId!==account.id) accountInviteForgetAdmin();
   inviteAdminId=account.id;
   const revision=++inviteAdminRevision;
   main.className='admin';
-  main.innerHTML='<h1>Invite people</h1><p role="status">Loading invitations…</p>';
+  if (!inPlace) main.innerHTML='<h1>Invite people</h1><p role="status">Loading invitations…</p>';
   try {
     const [positionResult,inviteResult]=await Promise.all([api('positions'),accountInviteApi()]);
     if (revision!==inviteAdminRevision || !isInviteAdminPage()) return;
     invitePositionOptions=positionResult.positions;
     inviteHistory=inviteResult.invites;
     if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
-    inviteRenderAdminPage();
+    if (inPlace) { inviteRenderRows(); inviteRenderHistory(); }
+    else { inviteRenderAdminPage(); pageShown('Invite people'); }
   } catch(err) {
     if (revision!==inviteAdminRevision || !isInviteAdminPage()) return;
     main.innerHTML='<h1>Invite people</h1>'+card('Invitations unavailable','<p>'+e(accountInviteError(err))+'</p><button data-reload-invites>Try again</button> <a href="/home/admin">Back to Admin home</a>');
+    pageShown('Invitations unavailable');
   }
 }
 
@@ -219,8 +225,9 @@ async function inviteCreateLinks(form) {
     inviteBusy=false;
     if (revision===inviteAdminRevision && isInviteAdminPage() && account.id===sender) {
       if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
-      inviteRenderAdminPage();
-      inviteStatus(created ? created+' invitation '+(created===1?'link is':'links are')+' ready below. Share each link with the matching person before leaving this tab.' : 'Review the recipients below.');
+      inviteRenderRows(); inviteRenderHistory();
+      for (const el of form.elements) el.disabled=false;
+      inviteStatus(created ? created+' invitation '+(created===1?'link is':'links are')+' ready below. Share each link with the matching person before leaving this tab.' : 'Review the recipients below.', true);
     }
   }
 }
@@ -236,15 +243,16 @@ async function inviteHistoryAction(button) {
     try {
       await accountInviteApi('/'+encodeURIComponent(item.id)+'/revoke',{method:'POST',body:'{}'});
       accountInviteUrls.delete(item.id);
-      await accountInviteAdmin();
-      inviteStatus('Invitation revoked.');
-    } catch(err) {inviteStatus(accountInviteError(err));button.disabled=false;}
+      await accountInviteAdmin(true);
+      inviteStatus('Invitation revoked.', true);
+    } catch(err) {inviteStatus(accountInviteError(err));button.disabled=false;button.focus();}
     return;
   }
   const url=accountInviteUrls.get(item.id);
   if (!url) return;
   const positionName=invitePositionOptions.find(p=>p.id===item.positionId)?.name || 'crew member';
-  const message='Join Mitzvah Tank Melbourne as '+positionName+'. Open your personal setup link in Safari on iPhone or Chrome on Android, then sign in with '+inviteContacts(item,' or ')+' and tap Finish setup.';
+  const message='Join Mitzvah Tank Melbourne as '+positionName+'. Open your personal setup link in Safari on iPhone or Chrome on Android, then sign in with '+inviteContacts(item,' or ')+' and tap Finish setup.'+
+    (item.phone?' '+(item.email?'If you sign in with your phone, your':'Your')+' code arrives on WhatsApp from one Mitzvah Tank number. When the first code arrives, save that number and send it a message once, for example "Hi".':'');
   if (button.hasAttribute('data-invite-share')) {
     try { await navigator.share({title:'Mitzvah Tank invitation',text:message,url}); }
     catch(err) { if(err.name!=='AbortError')inviteStatus('Sharing is unavailable. Use Copy link instead.'); }
@@ -293,6 +301,7 @@ async function accountInviteJoin(user, message = '') {
   const token=getAccountJoinToken();
   if (!token) {
     main.innerHTML=h+card('Open your personal setup link','<p>Reopen the original invitation from your Admin in the browser where you signed in. It carries the position they assigned to you.</p><a href="/">Go to workspace</a>');
+    pageShown('Join Mitzvah Tank Melbourne');
     return;
   }
   if (!user) {
@@ -314,14 +323,26 @@ async function accountInviteJoin(user, message = '') {
       '<p>Signed in as <strong>'+e(user.email||user.name)+'</strong>.</p>'+
       '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name" value="'+e(name.slice(0,100))+'"></label>'+
       '<div class="actions"><button type="submit" class="primary">Finish setup</button>'+switchAccount+'</div></form><p id="invite-status" role="status"></p>');
+    pageShown('Join Mitzvah Tank Melbourne');
   } catch(err) {
     if (revision!==joinRendering) return;
-    if (err.status===401) {accountInviteJoin(null,'Your sign-in ended before the position could be shown. Sign in again with the code we send.');return;}
+    if (err.status===401) {
+      // The server answers 401 both for an ended session and for an invitation that needs its own code. Ask which.
+      let still=null;
+      try { still=(await api('session')).account||null; } catch {}
+      if (revision!==joinRendering) return;
+      if (!still) {accountInviteJoin(null,'Your sign-in ended before the position could be shown. Sign in again with the code we send.');return;}
+      const who=String(still.name||still.email||'').trim();
+      main.innerHTML=h+card('This invitation needs its own code','<p id="invite-status" role="status">You are signed in'+(who?' as <strong>'+e(who)+'</strong>':'')+'. This invitation is for another person, or needs its own code. Use a different account to sign in with the phone number or email it was sent to; the invitation stays in this tab.</p><div class="actions">'+switchAccount+'</div>');
+      pageShown('Join Mitzvah Tank Melbourne');
+      return;
+    }
     const message=err.message==='already_active'?'Your account already has an active position. Open your workspace or contact the Admin to change it.':accountInviteError(err);
     let action=switchAccount;
     if (err.message==='already_active'||err.message==='invite_used') action='<a class="button primary" href="/">Go to workspace</a>';
     else if (!err.status || err.status>=500) action='<button data-invite-retry>Try again</button>';
     main.innerHTML=h+card('Invitation status','<p id="invite-status" role="status">'+e(message)+'</p><div class="actions">'+action+'</div>');
+    pageShown('Join Mitzvah Tank Melbourne');
   }
 }
 
@@ -343,6 +364,7 @@ async function accountInviteName() {
     '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name" value="'+e(String(invite?.name||'').slice(0,100))+'"></label>'+
     '<div class="actions"><button type="submit" class="primary">Finish setup</button>'+switchAccount+'</div></form><p id="invite-status" role="status"></p>');
   if (problem) inviteStatus(problem);
+  pageShown('Join Mitzvah Tank Melbourne', false);
   document.querySelector('#invite-redeem [name=name]').focus();
 }
 
@@ -388,7 +410,10 @@ main.addEventListener('click',event=>{
     document.querySelector('#invite-recipients fieldset:last-child input').focus();
   } else if (button.hasAttribute('data-remove-invite-row')) {
     if (inviteBusy) return;
-    inviteRows=inviteRows.filter(r=>r.key!==button.closest('[data-invite-row]').dataset.inviteRow);inviteRenderRows();
+    const key=button.closest('[data-invite-row]').dataset.inviteRow,at=inviteRows.findIndex(r=>r.key===key);
+    inviteRows=inviteRows.filter(r=>r.key!==key);inviteRenderRows();
+    const left=document.querySelectorAll('#invite-recipients [data-invite-row]');
+    left[Math.min(at,left.length-1)]?.querySelector('input')?.focus();
   } else if (button.hasAttribute('data-reload-invites')) {
     if (!inviteBusy) accountInviteAdmin();
   } else if (button.closest('[data-invite-id]')) {

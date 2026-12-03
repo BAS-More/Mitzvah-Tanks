@@ -116,6 +116,7 @@ function accountSignInRender(options = {}) {
   main.innerHTML = '<div class="lead"><h1>Sign in to your workspace</h1></div>' + (options.introHtml || '') +
     '<section class="card signin"><h2>Sign in to Mitzvah Tank Melbourne</h2><div id="signin-body"></div></section>';
   accountSignInEntry(options.message || '');
+  pageShown('Sign in');
 }
 
 async function accountSignInOptions() {
@@ -128,7 +129,7 @@ function accountSignInEntry(message = '') {
   document.getElementById('signin-body').innerHTML =
     '<form id="signin-start"><label>Phone number or email<input name="contact" required maxlength="300" autocomplete="username" autocapitalize="none" spellcheck="false"></label>' +
     '<small>Australian mobiles start with 04. Other countries start with +.</small>' +
-    '<div class="actions"><button class="primary" type="submit">Send code</button></div><p class="message" id="signin-status" role="status"></p></form>';
+    '<div class="actions"><button class="primary" type="submit">Send code</button></div><p class="message" id="signin-status" role="' + (message ? 'alert' : 'status') + '"></p></form>';
   accountSignInSay(message);
   if (!message) accountSignInOptions().then(available => {
     const status = document.getElementById('signin-status');
@@ -171,7 +172,7 @@ async function accountSignInStart(form) {
   if (!contact || button.disabled) return;
   button.disabled = true;
   const problem = await accountSignInRequestCode(contact);
-  if (problem) { accountSignInSay(problem); button.disabled = false; return; }
+  if (problem) { accountSignInSay(problem); button.disabled = false; form.elements.contact.focus(); return; }
   accountSignInContact = contact;
   accountSignInCodeStep();
 }
@@ -180,10 +181,12 @@ async function accountSignInResend(button) {
   if (button.disabled) return;
   button.disabled = true;
   const problem = await accountSignInRequestCode(accountSignInContact);
-  if (problem) { accountSignInSay(problem); button.disabled = false; return; }
+  const field = document.querySelector('#signin-verify [name=code]');
+  if (problem) { accountSignInSay(problem); button.disabled = false; field?.focus(); return; }
   accountSignInStopTimer();
   accountSignInStopTimer = accountSignInCountdown(document.getElementById('signin-resend-note'), button);
   accountSignInSay('We sent a new code if that number or email has access.');
+  field?.focus(); // the button just went quiet for a minute; the next thing to do is type the code
 }
 
 async function accountSignInVerify(form) {
@@ -243,6 +246,7 @@ function accountSignInCheckPrompt() {
         status.textContent = reply.ok ? '' : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.');
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       stop(); stop = accountSignInCountdown(note, resend);
+      if (dialog.isConnected) form.elements.code.focus();
     };
     dialog.addEventListener('close', () => { stop(); dialog.remove(); accountSignInCheckOpen = null; resolve(confirmed); });
     dialog.addEventListener('click', event => { if (event.target.closest('[data-check-cancel]')) dialog.close(); });
@@ -270,7 +274,7 @@ function accountSignInCheckPrompt() {
 
 // ---- My account: contacts ----
 let accountSignInKnown = [];
-async function accountSignInFillContacts() {
+async function accountSignInFillContacts(focusForm = false) {
   const box = document.querySelector('[data-account-contacts]');
   if (!box || !account) return;
   let contacts;
@@ -294,7 +298,10 @@ async function accountSignInFillContacts() {
   const out = accountSignInEl('div', '', {class: 'actions'});
   out.append(accountSignInEl('button', 'Sign out everywhere', {type: 'button', 'data-sign-out-everywhere': ''}));
   box.append(list, form, out);
+  if (focusForm) form.elements.kind.focus();
 }
+// Outcomes go in a line that is not rebuilt with the list, so a change of its text is announced.
+function accountSignInContactsSay(text) { const node = document.querySelector('[data-contacts-status]'); if (node) node.textContent = text; }
 
 function accountSignInContactSay(form, text) { form.querySelector('[data-contact-status]').textContent = text; }
 
@@ -317,9 +324,10 @@ async function accountSignInAddContact(form) {
   if (!value || button.disabled) return;
   button.disabled = true;
   const replacing = accountSignInKnown.some(c => c.kind === kind);
+  accountSignInContactsSay('');
   const problem = await accountSignInContactAsk(kind, value);
   if (problem === null) return;
-  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; return; }
+  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; form.elements.value.focus(); return; }
   form.innerHTML = '<p>' + (replacing ? 'Replacing your ' + kind + ' signs you out everywhere once it is confirmed. ' : '') + 'We sent a code if that value can be added.</p>' +
     '<label>6-digit code sent to the new contact<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
     '<div class="actions"><button type="submit">Verify contact</button><button type="button" data-contact-cancel>Cancel</button></div><p class="message" role="status" data-contact-status></p>' +
@@ -338,13 +346,14 @@ async function accountSignInContactResend(button) {
   button.disabled = true;
   const problem = await accountSignInContactAsk(form.dataset.kind, form.dataset.value);
   if (problem === null) return;
-  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; return; }
+  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; form.elements.code.focus(); return; }
   accountSignInContactStop();
   accountSignInContactStop = accountSignInCountdown(form.querySelector('[data-contact-note]'), button);
   accountSignInContactSay(form, 'We sent a new code if that value can be added.');
+  form.elements.code.focus();
 }
 
-function accountSignInContactCancel() { accountSignInContactStop(); accountSignInFillContacts(); }
+function accountSignInContactCancel() { accountSignInContactStop(); accountSignInFillContacts(true); }
 
 async function accountSignInVerifyContact(form) {
   const field = form.elements.code, button = form.querySelector('button');
@@ -359,9 +368,8 @@ async function accountSignInVerifyContact(form) {
     if (reply.status === 403 && result.error === 'check_required') {
       // The check replaces the pending contact code, so the old code is dead: restart the step, never retry it.
       await accountSignInCheckPrompt();
-      await accountSignInFillContacts();
-      const fresh = document.querySelector('[data-contact-form]');
-      if (fresh) accountSignInContactSay(fresh, 'The extra check replaced your code. Save the contact again to get a new one.');
+      await accountSignInFillContacts(true);
+      accountSignInContactsSay('The extra check replaced your code. Save the contact again to get a new one.');
       return;
     }
     if (reply.ok) {
@@ -374,13 +382,15 @@ async function accountSignInVerifyContact(form) {
         return;
       }
       if (accountSignInMissing) { accountSignInMissing = false; loadSession(); return; }
-      await accountSignInFillContacts();
+      await accountSignInFillContacts(true);
+      accountSignInContactsSay('Contact saved and verified.');
       return;
     }
     if (accountSignInEnded(result.error)) { account = null; accountSignInRender({message: accountSignInTexts.sign_in_required}); return; }
     accountSignInContactSay(form, accountSignInProblem(reply.status, result.error, 'The contact could not be confirmed. Try again later.'));
   } catch { accountSignInContactSay(form, 'Could not reach the workspace. Check your connection and try again.'); }
   button.disabled = false;
+  field.focus();
 }
 
 // ---- missing contact (Admin, WhatsApp on) ----
@@ -393,7 +403,8 @@ function accountSignInRenderMissing() {
   signout(true);
   main.innerHTML = '<div class="lead"><h1>Add your missing contact</h1></div>' +
     '<section class="card"><p>Admin tools stay locked until your account has both a verified phone and a verified email.</p><p>Add the one you are missing below.</p></section>' +
-    '<details class="card" open><summary>My account</summary><div data-account-contacts></div></details>';
+    '<details class="card" open><summary>My account</summary><div data-account-contacts></div><p class="message" role="status" data-contacts-status></p></details>';
+  pageShown('Add your missing contact');
   accountSignInFillContacts();
 }
 
@@ -428,7 +439,13 @@ function accountSignInReplaceDialog(memberId, name) {
   dialog.querySelector('#replace-title').textContent = 'Replace contact for ' + name;
   document.body.append(dialog);
   const form = dialog.querySelector('form'), status = dialog.querySelector('[data-replace-status]');
-  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    // The list was redrawn while the dialog was open, so the button that opened it may be gone.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const row = [...document.querySelectorAll('[data-member-id]')].find(r => r.dataset.memberId === memberId);
+    row?.querySelector('[data-replace-contact]')?.focus();
+  });
   dialog.addEventListener('click', event => { if (event.target.closest('[data-replace-close]')) dialog.close(); });
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -439,7 +456,7 @@ function accountSignInReplaceDialog(memberId, name) {
     try {
       response = await accountSignInFetch('/api/account/members/' + encodeURIComponent(memberId) + '/contact', {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: form.elements.kind.value, value})});
       try { result = await response.json(); } catch {}
-    } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; button.disabled = false; return; }
+    } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; button.disabled = false; button.focus(); return; }
     if (response.status === 201 && typeof result.token === 'string') {
       accountSignInShowLink(dialog, name, result.token);
       if (typeof loadMembers === 'function') loadMembers(); // the list shows the new contact state
@@ -451,6 +468,7 @@ function accountSignInReplaceDialog(memberId, name) {
       member_not_active: 'Only active members can have a contact replaced.', not_found: 'That member could not be found. Refresh the member list.'};
     status.textContent = messages[result.error] || accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The link could not be created. Check the number or email and try again.');
     button.disabled = false;
+    button.focus();
   });
   dialog.showModal();
   form.elements.value.focus();
@@ -464,6 +482,7 @@ function accountSignInShowLink(dialog, name, token) {
   form.querySelector('[data-name]').textContent = name;
   const input = form.elements.link;
   input.value = location.origin + '/join#contact=' + token;
+  input.focus(); input.select(); // the form was rebuilt, so focus went with the old button: land on the link itself
   form.querySelector('[data-replace-copy]').addEventListener('click', async () => {
     const status = form.querySelector('[data-replace-status]');
     try { await navigator.clipboard.writeText(input.value); status.textContent = 'Copied.'; }

@@ -17,15 +17,19 @@ base = 'http://127.0.0.1:16497'
 page_html = ('<dialog id="dlg"><h2 tabindex="-1"></h2><p class="dialogStatus" hidden></p><div class="modalBody"></div></dialog><div id="toast"></div><script>'
   + grab('e') + grab('dialog') + grab('toast') + grab('closeDialog')
   + 'let personId="viewer";const opMethodName=m=>m;\n' + script + '</script>')
-state = {'profile': 0, 'starts': 0, 'verifies': [], 'urls': [], 'checked': False}
+state = {'profile': 0, 'starts': 0, 'verifies': [], 'urls': [], 'checked': False, 'startFail': [], 'held': []}
 def serve(route):
     req = route.request
     path = req.url.removeprefix(base)
     state['urls'].append(path)
     if path == '/':return route.fulfill(content_type='text/html', body=page_html)
-    if path == '/api/auth/check/start':state['starts'] += 1;return route.fulfill(status=202, json={'sent': True})
+    if path == '/api/auth/check/start':
+        state['starts'] += 1
+        if state['startFail']:code, err = state['startFail'].pop(0);return route.fulfill(status=code, json={'error': err})
+        return route.fulfill(status=202, json={'sent': True})
     if path == '/api/auth/check/verify':
         state['verifies'].append(req.post_data_json)
+        if req.post_data_json['code'] == '999999':return state['held'].append(route)  # answered later, by the test
         if req.post_data_json['code'] == '654321':state['checked'] = True;return route.fulfill(json={'checked': True})
         return route.fulfill(status=401, json={'error': 'wrong_or_expired_code'})
     if path.startswith('/api/reimbursement-profile?'):
@@ -59,6 +63,44 @@ with sync_playwright() as pw:
       await rbOpenPaymentDetails({who:"person2",reimbursement:{profileRef:"ref1"}});return calls}''')
     assert len(seen) == 1 and seen[0].startswith('/api/reimbursement-profile?'), seen
     expect(dlg).to_contain_text('Hand it over')
+    pg.evaluate('delete window.accountSignInFetch;closeDialog()')
+    # 4. the start of the check answers with an error name: the message follows the name, and with no code sent Confirm is off
+    texts = {'sign_in_required': (401, 'Your session ended. Sign in again.'),
+             'check_unavailable': (409, 'We could not choose a saved contact to send the code to. Sign out, sign in again and retry.'),
+             'email_unavailable': (503, 'Email codes are unavailable right now. Try again later or use your phone.'),
+             'whatsapp_unavailable': (503, 'WhatsApp is unavailable. Use email instead.'),
+             'contacts_required': (403, 'Your account needs both a verified phone and a verified email. Open your workspace to add the missing one.')}
+    for name, (code, text) in texts.items():
+        state.update(profile=0, starts=0, checked=False, startFail=[(code, name)])
+        pg.evaluate('void rbOpenPaymentDetails(' + claim + ')');expect(dlg).to_contain_text('Confirm it is you')
+        expect(dlg.locator('[data-rb-check-status]')).to_have_text(text)
+        assert dlg.get_by_role('button', name='Confirm').is_disabled(), name + ': no code was sent, so there is nothing to confirm'
+        dlg.get_by_role('button', name='Cancel').click();expect(pg.locator('#toast')).to_contain_text('extra check was not completed')
+        assert state['profile'] == 1, name
+    # 5. a wrong code puts focus back in the field; a code that cannot be checked says why
+    state.update(profile=0, starts=0, checked=False, startFail=[])
+    pg.evaluate('void rbOpenPaymentDetails(' + claim + ')');expect(dlg).to_contain_text('Confirm it is you')
+    field = dlg.get_by_label('6-digit code');field.fill('000000');dlg.get_by_role('button', name='Confirm').click();expect(dlg).to_contain_text('wrong or has expired')
+    assert pg.evaluate('document.activeElement.name') == 'code', 'a wrong code returns focus to the field'
+    dlg.get_by_role('button', name='Cancel').click()
+    # 6. another dialog takes over #dlg while the prompt waits for the answer to Confirm: the request stops waiting,
+    #    is not repeated, and the answer arriving later does not close the other dialog
+    state.update(profile=0, starts=0, checked=False, startFail=[], held=[])
+    pg.evaluate("window.__done=null;void rbOpenPaymentDetails(" + claim + ").then(()=>{window.__done=true})");expect(dlg).to_contain_text('Confirm it is you')
+    dlg.get_by_label('6-digit code').fill('999999');dlg.get_by_role('button', name='Confirm').click()
+    for _ in range(40):
+        if state['held']:break
+        pg.wait_for_timeout(50)
+    assert state['held'], 'the confirm request reached the server'
+    pg.evaluate("dialog('Another dialog','<p>Something else</p>')");expect(dlg).to_contain_text('Another dialog')
+    for _ in range(40):
+        if pg.evaluate('window.__done'):break
+        pg.wait_for_timeout(50)
+    assert pg.evaluate('window.__done') is True, 'the request is no longer left waiting for a prompt nobody can see'
+    state['held'][0].fulfill(json={'checked': True});pg.wait_for_timeout(300)
+    assert pg.evaluate("document.querySelector('#dlg').open") and 'Another dialog' in dlg.inner_text(), 'the other dialog stays open'
+    assert state['profile'] == 1, 'the request was not repeated after the prompt was abandoned'
+    pg.evaluate('closeDialog()')
     assert not errors, errors
     browser.close()
-print('PASS payment instructions: extra-check prompt, wrong code, one repeat, cancel changes nothing, account-page guard used when present')
+print('PASS payment instructions: extra-check prompt, wrong code, one repeat, cancel changes nothing, account-page guard used when present, messages by error name, a replaced dialog is left alone')

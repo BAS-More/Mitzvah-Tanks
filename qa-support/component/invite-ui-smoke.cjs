@@ -2,6 +2,8 @@ const fs=require('node:fs'), assert=require('node:assert/strict'), {JSDOM}=requi
 const dir=(process.env.MT_APP_ROOT || process.cwd()) + '/';
 const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_SIGN_IN__*/',fs.existsSync(dir+'app/account-sign-in.js')?fs.readFileSync(dir+'app/account-sign-in.js','utf8'):'').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
 const interactive=(w,type,target)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));const pause=()=>new Promise(r=>setTimeout(r,10));
+// A window closed while its option check was still in flight rejects with a missing document; that is the test's doing, not the page's.
+process.on('unhandledRejection',err=>{if(!/reading 'getElementById'/.test(String(err)))throw err});
 (async()=>{
 const dom=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'});const w=dom.window;
 const options=[{id:'driver',name:'Driver',baseRole:'driver'},{id:'cust-1',name:'Stock lead',baseRole:'organiser'}], records=[],calls=[];
@@ -76,5 +78,14 @@ const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
  assert.equal(a.document.querySelectorAll('[data-invite-email]').length,0,'no email draft for a phone-only invitation');
  let wa='';a.open=u=>wa=u;await a.inviteHistoryAction(a.document.querySelector('[data-invite-whatsapp]'));assert.match(wa,/^https:\/\/wa\.me\/61412345678\?text=/);assert.doesNotMatch(decodeURIComponent(wa),/null/);assert.match(decodeURIComponent(wa),/\+61412345678/);
  assert.match(a.accountInviteError({message:'both_contacts_required'}),/both/);assert.match(a.accountInviteError({message:'invalid_phone'}),/phone/);a.close();}
+// Item 5: a 401 from the preview is not always an ended session. A member who is still signed in is told so and can switch account.
+{const mk=()=>new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
+ const fetcher=live=>async path=>path==='/api/invites/preview'?Response.json({error:'unauthenticated'},{status:401}):live?Response.json({account:{id:'m',status:'active',role:'driver',name:'Dana Driver',email:'dana@example.invalid'}}):Response.json({error:'unauthenticated'},{status:401});
+ const a=mk();a.fetch=fetcher(true);await a.accountInviteJoin({name:'Dana Driver',email:'dana@example.invalid'});await pause();
+ const text=a.document.querySelector('main').textContent;assert.match(text,/You are signed in as Dana Driver/);assert.match(text,/another person, or needs its own code/);assert.doesNotMatch(text,/sign-in ended/i);
+ assert.ok(a.document.querySelector('[data-signin-switch]'),'a way to use a different account');assert.equal(a.document.querySelector('#signin-start'),null,'still signed in: no sign-in form');
+ assert.equal(a.sessionStorage.getItem('mitzvah-pending-member-invite'),t,'the invitation stays in this tab');assert.doesNotMatch(text,/known|unknown|not found/i);await pause();a.close();
+ const z=mk();z.fetch=fetcher(false);await z.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();
+ assert.ok(z.document.querySelector('#signin-start'),'a session that really ended gets the sign-in screen');assert.match(z.document.querySelector('#signin-status').textContent,/sign-in ended/i);await pause();await pause();z.close();}
 j.close();console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
 })().catch(e=>{console.error(e);process.exitCode=1});
