@@ -129,6 +129,9 @@ const authTotalMs = 90 * authDayMs;
 const authLiveMax = 3, authHourMax = 5, authDayMax = 10, authAddressHourMax = 30;
 const authSiteHourMax = 60, authSiteDayMax = 300, authSiteEmailDayMax = 90;
 const authEmailTimeoutMs = 10000;
+// True while no Admin has ever existed: no active admin row and no row marked owner_bootstrap
+// (the marker stays through demotion and revocation; see members.mjs).
+const authNoAdminEver = "NOT EXISTS (SELECT 1 FROM account_members WHERE owner_bootstrap=1 OR role='admin')";
 const authTokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const authChallengePattern = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
 
@@ -177,12 +180,20 @@ function authReply(body, status, cookies = []) {
   return response;
 }
 
+// The one normalised address in FIELD_INITIAL_ADMIN_EMAIL, or null when unset or not an email.
+function authInitialAdmin(env) {
+  const contact = typeof env?.FIELD_INITIAL_ADMIN_EMAIL === 'string' ? authContact(env.FIELD_INITIAL_ADMIN_EMAIL) : null;
+  return contact?.kind === 'email' ? contact.value : null;
+}
+
 function authEmailReady(env) {
   return typeof env?.FIELD_EMAIL_API_KEY === 'string' && env.FIELD_EMAIL_API_KEY.length > 0 &&
     typeof env?.FIELD_EMAIL_FROM === 'string' && env.FIELD_EMAIL_FROM.length > 0;
 }
 
-// Resend over global fetch, 10 s limit. The key is read from env and never logged.
+// Resend over global fetch, 10 s limit. The key is read from env and never logged. Resolves true
+// only when the provider accepted the message; every failure (setting, network, timeout, status)
+// is false, so no error text, which could carry the address or the key, ever travels.
 export async function authSendEmail(env, to, code, challengeId) {
   if (!authEmailReady(env)) return false;
   const abort = new AbortController();
@@ -201,6 +212,8 @@ export async function authSendEmail(env, to, code, challengeId) {
       })
     });
     return response.ok;
+  } catch {
+    return false;
   } finally {
     clearTimeout(timer);
   }
@@ -275,13 +288,18 @@ function authStartStatements(env, d) {
   const count = (scope, window, bucket) =>
     '(SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0))';
   const invite = d.purpose === 'invite';
+  // `boot` is 1 only for FIELD_INITIAL_ADMIN_EMAIL while no Admin has ever existed (the owner_bootstrap
+  // marker, or any admin row) and no member holds that address. It is the same statement for every
+  // contact; only the bound flag differs.
   const known = invite
-    ? 'NULL AS member_id, (SELECT id FROM crew_invites WHERE token_hash=' + q(d.tokenHash) + " AND status='pending' AND expires_at>" + q(new Date(d.now).toISOString()) + ' AND ' + (d.contact.kind === 'email' ? 'email' : 'phone') + '=' + q(d.contact.value) + ') AS invite_id'
-    : '(SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE c.kind=' + q(d.contact.kind) + ' AND c.value=' + q(d.contact.value) + " AND c.verified_at IS NOT NULL AND m.status='active') AS member_id, NULL AS invite_id";
+    ? 'NULL AS member_id, (SELECT id FROM crew_invites WHERE token_hash=' + q(d.tokenHash) + " AND status='pending' AND expires_at>" + q(new Date(d.now).toISOString()) + ' AND ' + (d.contact.kind === 'email' ? 'email' : 'phone') + '=' + q(d.contact.value) + ') AS invite_id, 0 AS boot'
+    : '(SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE c.kind=' + q(d.contact.kind) + ' AND c.value=' + q(d.contact.value) + " AND c.verified_at IS NOT NULL AND m.status='active') AS member_id, NULL AS invite_id, " +
+      'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
   const email = d.contact.kind === 'email';
   const insert = 'WITH k AS (SELECT ' + known + ') INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,invite_id,browser_mac,code_mac,created_at,expires_at,deliver) SELECT ' +
     [q(d.id), q(d.purpose), q(d.contact.kind), q(d.contactMac)].join(',') + ',k.member_id,k.invite_id,' + [q(d.browserMac), q(d.codeMac), q(d.now), q(d.now + authCodeMs)].join(',') +
-    ',CASE WHEN (k.member_id IS NOT NULL OR k.invite_id IS NOT NULL) AND ' + count('site:all', 'hour', d.hourBucket) + '<' + q(authSiteHourMax) +
+    ',CASE WHEN (k.member_id IS NOT NULL OR k.invite_id IS NOT NULL OR k.boot=1) AND ' +
+    count('site:all', 'hour', d.hourBucket) + '<' + q(authSiteHourMax) +
     ' AND ' + count('site:all', 'day', d.dayBucket) + '<' + q(authSiteDayMax) +
     (email ? ' AND ' + count('site:email', 'day', d.dayBucket) + '<' + q(authSiteEmailDayMax) : '') + ' THEN 1 ELSE 0 END FROM k WHERE ' +
     'NOT EXISTS (SELECT 1 FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + ' AND created_at>' + q(d.now - authResendMs) + ') AND ' +
@@ -310,15 +328,18 @@ async function authStart(request, env, ctx) {
   if (inviteToken !== undefined && inviteToken !== null && (typeof inviteToken !== 'string' || inviteToken.length > 200)) return json({error: 'invalid_request'}, 400);
   const contact = authContact(rawContact);
   if (!contact) return json({error: 'invalid_contact'}, 400);
-  // Settings, not the contact, decide this answer, so it tells nothing about membership.
+  // Settings, not the contact, decide this answer, so it tells nothing about membership. It comes
+  // before any lookup or write.
   if (contact.kind === 'email' && !authEmailReady(env)) return json({error: 'email_unavailable'}, 503);
   if (contact.kind === 'phone' && !await authWhatsAppAvailable(env, Date.now())) return json({error: 'whatsapp_unavailable'}, 503);
+  const initialAdmin = authInitialAdmin(env);
   const now = Date.now();
   const id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
   const invited = typeof inviteToken === 'string';
   const address = authAddressKey(request);
   const statements = authStartStatements(env, {
     id, now, contact, purpose: invited ? 'invite' : 'signin',
+    initial: !invited && contact.kind === 'email' && initialAdmin === contact.value,
     tokenHash: invited ? await authSha256Hex(inviteToken) : null,
     contactMac: await authMac(env, 'contact', contact.kind + ':' + contact.value),
     browserMac: await authMac(env, 'browser', secret),
@@ -355,12 +376,16 @@ async function authVerify(request, env) {
   const now = Date.now();
   const [browserMac, codeMac, row] = await Promise.all([
     authMac(env, 'browser', secret), authMac(env, 'code', id + ':' + code),
-    env.DB.prepare('SELECT browser_mac,code_mac,member_id,contact_kind,contact_mac FROM account_challenges WHERE id=?').bind(id).first()
+    env.DB.prepare('SELECT browser_mac,code_mac,member_id,invite_id,purpose,deliver,contact_kind,contact_mac FROM account_challenges WHERE id=?').bind(id).first()
   ]);
   // A request that does not hold this browser's cookie cannot touch the challenge at all.
   if (!row || !authEqual(row.browser_mac, browserMac)) return wrong();
   const live = 'id=? AND used_at IS NULL AND verified_at IS NULL AND expires_at>? AND attempts<5';
   if (authEqual(row.code_mac, codeMac)) {
+    if (!row.member_id && !row.invite_id && row.purpose === 'signin' && row.deliver === 1 && row.contact_kind === 'email') {
+      const reply = await authClaimFirstAdmin(env, {id, now, browserMac, codeMac, contactMac: row.contact_mac});
+      if (reply) return reply;
+    }
     // Bind the code to the contact it was sent to: that contact must still be one of this member's
     // verified contacts, and not re-verified since the challenge was created (checked in the claim).
     let contactValue = '';
@@ -388,6 +413,56 @@ async function authVerify(request, env) {
   }
   await env.DB.prepare('UPDATE account_challenges SET attempts=attempts+1 WHERE ' + live).bind(id, now).run();
   return wrong();
+}
+
+// First Admin. Only a delivered code, held by the browser that asked for it, for exactly the
+// normalised FIELD_INITIAL_ADMIN_EMAIL (read again now), while no Admin has ever existed and no member
+// holds that address. One batch (one transaction): the member, its verified contact, the used challenge
+// and the session are all written or none are. Each statement is conditional on the one before, and
+// the "no Admin ever" test is in the first, so two simultaneous claims make exactly one Admin.
+// Returns a Response when the claim succeeded, else null (the caller answers like any wrong code).
+async function authClaimFirstAdmin(env, c) {
+  const email = authInitialAdmin(env);
+  if (!email || !authEqual(await authMac(env, 'contact', 'email:' + email), c.contactMac)) return null;
+  const memberId = crypto.randomUUID(), token = authRandomToken();
+  const challenge = "EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND purpose='signin' AND member_id IS NULL AND invite_id IS NULL AND deliver=1 AND contact_kind='email' AND contact_mac=? AND browser_mac=? AND code_mac=? AND used_at IS NULL AND verified_at IS NULL AND expires_at>? AND attempts<5)";
+  const created = 'EXISTS (SELECT 1 FROM account_members WHERE id=? AND owner_bootstrap=1)';
+  const batch = await env.DB.batch([
+    env.DB.prepare("INSERT INTO account_members(id,subject,name,email,status,role,version,owner_bootstrap) SELECT ?,?,?,?,'active','admin',1,1 WHERE " + authNoAdminEver +
+      ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=\'email\' AND value=?) AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=?) AND ' + challenge + ' RETURNING id')
+      .bind(memberId, 'member:' + memberId, email, email, email, email, c.id, c.contactMac, c.browserMac, c.codeMac, c.now),
+    env.DB.prepare("INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) SELECT ?,'email',?,?,? WHERE " + created).bind(memberId, email, c.now, c.now, memberId),
+    env.DB.prepare('UPDATE account_challenges SET used_at=?,verified_at=? WHERE id=? AND used_at IS NULL AND ' + created + ' RETURNING id').bind(c.now, c.now, c.id, memberId),
+    env.DB.prepare("INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at) SELECT ?,?,?,?,?,?,? WHERE " + created + ' AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND used_at=?) RETURNING id')
+      .bind(crypto.randomUUID(), await authSha256Hex(token), memberId, c.now, c.now, c.now + authTotalMs, c.now, memberId, c.id, c.now)
+  ]);
+  if (!batch[3].results?.[0]) return null;
+  return authReply({signedIn: true}, 200, [authCookie(authSessionCookie, token, authTotalMs / 1000), authCookie(authChallengeCookie, '', 0)]);
+}
+
+// Housekeeping, run by the jobs endpoint. Deletes only rows that are already dead, at most
+// authCleanupMax per table per run, so a backlog (a whole day's counters expire together) drains
+// over several runs and no one transaction grows without bound. Each table's batch is separate:
+// one failing does not stop the others, and the run still rejects so the jobs report says failed.
+// Code jobs go first, then the challenges of the very same capped set (no job outlives its
+// challenge); sessions past their 90-day end or 30 idle days (the tests authSession applies);
+// send counters whose window has closed. Members, contacts and invites are never touched.
+const authCleanupMax = 1000;
+export async function authCleanup(env) {
+  const now = Date.now(), cap = authCleanupMax;
+  const expired = 'SELECT id FROM account_challenges WHERE expires_at<=? ORDER BY rowid LIMIT ' + cap;
+  const groups = [
+    [env.DB.prepare('DELETE FROM account_code_jobs WHERE rowid IN (SELECT rowid FROM account_code_jobs WHERE expires_at<=? LIMIT ' + cap + ')').bind(now),
+      env.DB.prepare('DELETE FROM account_code_jobs WHERE challenge_id IN (' + expired + ')').bind(now),
+      env.DB.prepare('DELETE FROM account_challenges WHERE id IN (' + expired + ')').bind(now)],
+    [env.DB.prepare('DELETE FROM account_sessions WHERE rowid IN (SELECT rowid FROM account_sessions WHERE expires_at<=? OR last_used_at<=? LIMIT ' + cap + ')').bind(now, now - authIdleMs)],
+    [env.DB.prepare('DELETE FROM account_send_counts WHERE rowid IN (SELECT rowid FROM account_send_counts WHERE expires_at<=? LIMIT ' + cap + ')').bind(now)]
+  ];
+  let failed = false;
+  for (const group of groups) {
+    try { await env.DB.batch(group); } catch { failed = true; }
+  }
+  if (failed) throw new Error('auth_cleanup_failed');
 }
 
 // Inserts a session for an active member and returns the Set-Cookie value. checked_at is set

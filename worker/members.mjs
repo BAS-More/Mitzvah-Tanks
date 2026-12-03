@@ -78,7 +78,8 @@ export async function accountRequest(req, env) {
     // Admin authorization, optimistic concurrency and the last-admin invariant
     // are revalidated inside the same SQLite write, including self-demotion.
     const updated=await env.DB.prepare(`
-      UPDATE account_members SET status=?,role=?,position_id=?,version=version+1
+      UPDATE account_members SET status=?,role=?,position_id=?,version=version+1,
+        owner_bootstrap=CASE WHEN role='admin' THEN 1 ELSE owner_bootstrap END -- an Admin who ever was one: the first-Admin claim is closed for good (auth.mjs)
       WHERE id=? AND version=? AND `+activeAdmin+`
         AND (status!='active' OR role!='admin' OR ?=1 OR EXISTS (
           SELECT 1 FROM account_members AS other

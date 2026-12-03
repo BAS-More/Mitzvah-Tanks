@@ -1,6 +1,6 @@
 // Each job rechecks the current assignment, storage or delivery consent in its own handler.
 async function fieldRunJobs(env) {
-  const tasks={reminders:()=>fieldStatusTick(env),messaging:()=>fieldWhatsAppTick(env),archive:()=>fieldArchiveTick(env)};
+  const tasks={reminders:()=>fieldStatusTick(env),messaging:()=>fieldWhatsAppTick(env),archive:()=>fieldArchiveTick(env),signin:()=>authCleanup(env)};
   const results=await Promise.allSettled(Object.values(tasks).map(start=>start()));
   return Object.fromEntries(Object.keys(tasks).map((key,index)=>[key,results[index].status==='fulfilled'?'ok':'failed']));
 }
