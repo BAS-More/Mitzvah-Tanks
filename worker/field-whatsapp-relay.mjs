@@ -149,15 +149,16 @@ async function fieldWAHeartbeat(db,body,now) {
     !['paired','unpaired','unavailable'].includes(body.state)||
     !(body.engine===null||body.engine==='GOWS')||(body.state==='paired'&&body.engine!=='GOWS'))
     return json({error:'invalid_heartbeat'},400);
-  // good_at: the last check-in that was paired and reported codes (authWhatsAppOut in auth.mjs). A bad one keeps it.
+  // good_at: the last check-in that was paired and reported codes (authWhatsAppOut in auth.mjs). It has its own
+  // throttle, so bad check-ins can neither change it nor, by using up the one below, keep good ones out.
   const good=body.state==='paired'&&body.codes===true;
-  const row=await db.prepare(`INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes,good_at) VALUES(1,?,?,?,?,?)
-    ON CONFLICT(singleton) DO UPDATE SET state=excluded.state,engine=excluded.engine,seen_at=excluded.seen_at,codes=excluded.codes,
-      good_at=COALESCE(excluded.good_at,good_at)
+  const [saved]=await db.batch([db.prepare(`INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes,good_at) VALUES(1,?,?,?,?,?)
+    ON CONFLICT(singleton) DO UPDATE SET state=excluded.state,engine=excluded.engine,seen_at=excluded.seen_at,codes=excluded.codes
     WHERE seen_at<=excluded.seen_at-? OR (seen_at<=excluded.seen_at-5 AND
       (state<>excluded.state OR engine IS NOT excluded.engine OR codes<>excluded.codes)) RETURNING singleton`)
-    .bind(body.state,body.engine,now,body.codes===true?1:0,good?now:null,fieldWAHeartbeatInterval).first();
-  return json({recorded:!!row});
+    .bind(body.state,body.engine,now,body.codes===true?1:0,good?now:null,fieldWAHeartbeatInterval),
+    ...(good?[db.prepare('UPDATE field_wa_heartbeat SET good_at=? WHERE singleton=1 AND (good_at IS NULL OR good_at<=?)').bind(now,now-fieldWAHeartbeatInterval)]:[])]);
+  return json({recorded:!!saved.results?.length});
 }
 export async function fieldWARelayRequest(req,env) {
   const url=new URL(req.url);

@@ -574,6 +574,51 @@ await t('an outage never uses an unverified or another person\'s email', async (
     }
   }
 });
+const up = h => { h.sql.exec('DELETE FROM field_wa_heartbeat'); h.sql.prepare("INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes,good_at) VALUES(1,'paired','GOWS',99999999999,1,99999999999)").run(); };
+const fellBack = async (h, b, at = 'admin@example.com') => { assert.equal(expect(await b.call('/api/auth/check/start', {}), 202).json.fallback, 'whatsapp_unavailable'); expect(await b.call('/api/auth/check/verify', {code: mailed(at)}), 200); };
+const ownState = h => JSON.stringify(['account_challenges', 'account_send_counts', 'account_contacts'].map(x => h.sql.prepare('SELECT * FROM ' + x).all()));
+await t('a check passed by the outage fallback cannot change own contacts; other Admin actions work, a normal check clears it', async () => {
+  for (const off of Object.values(outages)) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); off(h); await fellBack(h, b);
+    const before = ownState(h); sent.length = 0;
+    for (const body of [{kind: 'email', value: 'mine@example.com'}, {kind: 'phone', value: '0499111222'}]) {
+      assert.deepEqual(expect(await b.call('/api/account/contacts', body), 403, 'normal_check_required').json, {error: 'normal_check_required'});
+      expect(await b.call('/api/account/contacts/verify', {...body, code: '135790'}), 403, 'normal_check_required');
+    }
+    assert.equal(ownState(h), before); assert.equal(sent.length, 0);
+    expect(await b.call('/api/account/positions', {name: 'One', baseRole: 'driver'}), 201); expect(await b.call('/api/account/members/' + h.ids.dana + '/contact', {kind: 'email', value: 'z@example.com'}), 201);
+  }
+  // the mark outlives the outage, and lasts until a normal check
+  sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); outages['no row'](h); await fellBack(h, b); up(h);
+  expect(await b.call('/api/account/contacts', {kind: 'email', value: 'mine@example.com'}), 403, 'normal_check_required');
+  clock += 2 * MIN; assert.equal(expect(await b.call('/api/auth/check/start', {}), 202).json.kind, 'phone'); expect(await b.call('/api/auth/check/verify', {code: await b.setCode()}), 200);
+  assert.equal(expect(await b.call('/api/account/contacts', {kind: 'email', value: 'mine@example.com'}), 202).json.sent, true);
+  assert.equal(expect(await b.call('/api/account/contacts/verify', {kind: 'email', value: 'mine@example.com', code: mailed('mine@example.com')}), 200).json.verified, true);
+});
+await t('a contact change started under a normal check cannot be finished under a fallback one, also in the claim itself', async () => {
+  for (const late of [false, true]) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: clock, signedInKind: 'email'}), value = 'mine@example.com';
+    expect(await b.call('/api/account/contacts', {kind: 'email', value}), 202); const code = mailed(value), kept = b.jar.get('__Host-mt_challenge');
+    const own = () => JSON.stringify(h.sql.prepare('SELECT * FROM account_contacts ORDER BY member_id,kind').all()), before = own();
+    if (late) h.beforeBatch = () => h.sql.prepare('UPDATE account_sessions SET checked_fallback=1').run();
+    else { outages['no row'](h); clock += 2 * MIN; await fellBack(h, b); b.jar.set('__Host-mt_challenge', kept); }
+    expect(await b.call('/api/account/contacts/verify', {kind: 'email', value, code}), 403, 'normal_check_required'); assert.equal(own(), before);
+    assert.equal(h.sql.prepare('SELECT used_at u FROM account_challenges WHERE id=?').get(kept.split('.')[0]).u, null);
+  }
+});
+await t('an email-only Admin still adds a first phone, in and out of an outage; that session is never marked', async () => {
+  for (const off of [() => {}, outages['silent 10:00'], outages['no row']]) {
+    sent.length = 0; const h = makeHost(); h.sql.prepare("DELETE FROM account_contacts WHERE member_id=? AND kind='phone'").run(h.ids.admin);
+    const b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); off(h);
+    assert.deepEqual(expect(await b.call('/api/auth/check/start', {}), 202).json, {sent: true, kind: 'email'}); expect(await b.call('/api/auth/check/verify', {code: mailed('admin@example.com')}), 200);
+    assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE checked_fallback=1'), 0);
+    up(h); clock += MIN; expect(await b.call('/api/account/contacts', {kind: 'phone', value: '0499111222'}), 202);
+    assert.deepEqual(expect(await b.call('/api/account/contacts/verify', {kind: 'phone', value: '0499111222', code: await b.setCode()}), 200).json, {verified: true, signedOut: false});
+  }
+  // two contacts, marked, then down to one: the mark stays
+  sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); outages['no row'](h); await fellBack(h, b); up(h);
+  h.sql.prepare("DELETE FROM account_contacts WHERE member_id=? AND kind='phone'").run(h.ids.admin); expect(await b.call('/api/account/contacts', {kind: 'phone', value: '0499111222'}), 403, 'normal_check_required');
+});
 await t('the outage email check is for active Admins only, and an Admin demoted before or during the claim is refused', async () => {
   // The server's own Admin definition: a role of admin with another position is not an Admin.
   const demote = {'role and position': "role='driver',position_id='driver'", 'position only': "position_id='driver'", 'role only, no position': "role='driver',position_id=NULL", revoked: "status='revoked',role=NULL,position_id=NULL"};

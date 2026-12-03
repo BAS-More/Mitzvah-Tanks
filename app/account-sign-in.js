@@ -38,6 +38,7 @@ const accountSignInTexts = {
   account_store_unavailable: 'The workspace is unavailable. Try again later.',
   invalid_contact: 'Enter a valid phone number or email for that kind.',
   invalid_request: 'Check what you typed and try again.',
+  normal_check_required: 'You confirmed by email because WhatsApp was unavailable. Changing your own contacts needs a normal check: once WhatsApp is back and 15 minutes have passed, try again. If you can no longer use a contact, use "I have lost this contact".',
   already_verified: 'That contact is already verified on your account.',
   contact_unavailable: 'That contact is held by another account. Use a different one.'
 };

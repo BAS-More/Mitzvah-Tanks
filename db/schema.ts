@@ -125,6 +125,7 @@ export const accountSessions = sqliteTable("account_sessions", {
   lastUsedAt: integer("last_used_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
   checkedAt: integer("checked_at"),
+  checkedFallback: integer("checked_fallback").notNull().default(0),
   signedInKind: text("signed_in_kind"),
   recoveryAt: integer("recovery_at"),
   recoveryKind: text("recovery_kind")
@@ -132,6 +133,7 @@ export const accountSessions = sqliteTable("account_sessions", {
   uniqueIndex("account_sessions_token_idx").on(table.tokenHash),
   index("account_sessions_member_idx").on(table.memberId),
   index("account_sessions_expiry_idx").on(table.expiresAt),
+  check("account_sessions_fallback", sql`checked_fallback IN (0,1)`),
   check("account_sessions_kind", sql`signed_in_kind IS NULL OR signed_in_kind IN ('phone','email')`),
   check("account_sessions_recovery", sql`recovery_kind IS NULL OR recovery_kind IN ('phone','email')`)
 ]);
