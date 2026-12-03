@@ -387,6 +387,18 @@ class CodeTests(unittest.TestCase):
         self.relay.send_code(code_job(30,'999999'))
         self.assertEqual(len(self.local.sent),30)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],30)
+    def test_cap_keeps_a_reservation_until_the_hour_is_really_over(self):
+        # created is whole seconds. A reservation made at 0.9 s is still inside the hour at 3600.1 s, when unixepoch() says 3600.
+        for _ in range(5):
+            t0=self.db.execute('SELECT unixepoch()').fetchone()[0]
+            self.db.execute('DELETE FROM codes');self.local.sent.clear();self.codes.calls.clear()
+            self.db.executemany("INSERT INTO codes(id,state,created) VALUES(?,'accepted',?)",[('old-%d'%i,t0-3600) for i in range(30)]);self.db.commit()
+            self.relay.send_code(code_job(40));self.codes.jobs=[code_job(41)];self.relay.tick_codes()
+            if self.db.execute('SELECT unixepoch()').fetchone()[0]==t0:break
+        self.assertEqual(self.local.sent,[]);self.assertEqual(self.codes.calls,[])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],30)
+        self.db.execute('UPDATE codes SET created=created-2');self.db.commit()
+        self.relay.send_code(code_job(42));self.assertEqual(len(self.local.sent),1)
     def test_cap_does_not_depend_on_send_outcome(self):
         self.local.lose_reply=True
         self.codes.jobs=[code_job(i,'%06d'%(200000+i)) for i in range(31)]
@@ -787,6 +799,99 @@ class PacingTests(unittest.TestCase):
         self.codes.jobs=[code_job(0)]
         code,out,err=self.main_run(['--once'])
         self.assertIsNone(code);self.assertEqual(out.strip(),'ready');self.assertEqual(err,'')
+    def test_a_later_good_checkin_clears_a_failed_one_but_a_skipped_one_does_not(self):
+        self.remote.job=None;clock=Clock(1000.0);fail=[True];real=self.remote.request
+        def request(path,data):
+            if data['action']=='heartbeat' and fail[0]:raise TimeoutError()
+            return real(path,data)
+        self.remote.request=request
+        with patch('relay.time.monotonic',clock):
+            self.assertEqual(self.relay.connection(defer=True),'paired');self.assertIsInstance(self.relay.beat_error,TimeoutError)
+            clock.now+=1;fail[0]=False
+            self.relay.connection(defer=True);self.assertIsInstance(self.relay.beat_error,TimeoutError)  # throttled: nothing was sent
+            clock.now+=5;self.relay.connection(defer=True);self.assertIsNone(self.relay.beat_error)
+        self.relay.raise_beat()
+    def test_a_failed_checkin_that_recovers_in_the_same_pass_is_not_raised(self):
+        clock=Clock(1000.0);self.remote.job=None;real=self.remote.request;beats=[0]
+        def request(path,data):
+            if data['action']=='heartbeat':
+                beats[0]+=1
+                if beats[0]==1:raise TimeoutError()
+            return real(path,data)
+        self.remote.request=request
+        real_local=self.local.request
+        def slow(path,data=None,accept='application/json'):clock.now+=4;return real_local(path,data,accept)
+        self.local.request=slow
+        with patch('relay.time.monotonic',clock):self.assertEqual(self.relay.tick(1700000000),'ready')
+        self.assertGreaterEqual(beats[0],2)
+    def test_a_report_failure_does_not_replace_the_link_error(self):
+        self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES('old','f',?,'unknown')",(PHONE,));self.db.commit()
+        real=self.remote.request
+        def request(path,data):
+            return {'recorded':False} if data['action']=='result' else real(path,data)
+        with patch.object(self.local,'request',side_effect=OSError('link')),patch.object(self.remote,'request',side_effect=request):
+            with self.assertRaises(OSError):self.relay.tick(1700000000)
+    def test_slow_successful_results_do_not_delay_codes_or_checkins(self):
+        clock=Clock(1000.0);self.remote.clock=clock;self.remote.job=None;log=[];real=self.remote.request;real_local=self.local.request
+        for i in range(6):self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES(?,'f',?,'unknown')",('old-%d'%i,PHONE))
+        self.db.commit()
+        def request(path,data):
+            if data['action']=='result':
+                clock.now+=10;log.append('result')
+                if log.count('result')==1:self.codes.jobs.append(code_job(0))
+            return real(path,data)
+        def local(path,data=None,accept='application/json'):
+            if path=='/api/sendText':log.append('code')
+            return real_local(path,data,accept)
+        self.remote.request=request;self.local.request=local
+        with patch('relay.time.monotonic',clock):self.relay.tick(1700000000)
+        self.assertIn('code',log)
+        self.assertLess(log.index('code'),len(log)-1-log[::-1].index('result'),log)
+        self.assertLess(max(b-a for a,b in zip([t for t,_ in self.remote.beats],[t for t,_ in self.remote.beats][1:])),60,self.remote.beats)
+    def batch(self,flip_after=None):
+        """Five slow sign-in codes (6 s to claim, 7 s to send): 65 s with no other request."""
+        clock=Clock(1000.0);self.remote.clock=clock;self.remote.job=None;seen={'depth':0,'max':0,'results':0,'sends':0}
+        self.codes.jobs=[code_job(i,'%06d'%(400000+i)) for i in range(5)]
+        self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES('old','f',?,'unknown')",(PHONE,));self.db.commit()
+        real_claim=self.codes.request;real_local=self.local.request;real_remote=self.remote.request;original=self.relay.claim_codes
+        def claim(path,data):clock.now+=6;return real_claim(path,data)
+        def local(path,data=None,accept='application/json'):
+            if path=='/api/sendText' and data['text']!='Synthetic pickup: 09:00':
+                clock.now+=7;seen['sends']+=1
+                if seen['sends']==flip_after:self.local.info['status']='SCAN_QR_CODE'
+            return real_local(path,data,accept)
+        def remote(path,data):
+            if seen['depth'] and data['action']=='result':seen['results']+=1
+            return real_remote(path,data)
+        def counted():
+            seen['depth']+=1;seen['max']=max(seen['max'],seen['depth'])
+            try:return original()
+            finally:seen['depth']-=1
+        self.codes.request=claim;self.local.request=local;self.remote.request=remote;self.relay.claim_codes=counted
+        return clock,seen
+    def test_a_full_code_batch_keeps_the_checkin_fresh_without_reentering_codes_or_results(self):
+        clock,seen=self.batch()
+        with patch('relay.time.monotonic',clock):self.relay.tick(1700000000)
+        self.assertEqual(seen['sends'],5);self.assertEqual(seen['max'],1);self.assertEqual(seen['results'],0)
+        times=[t for t,_ in self.remote.beats]
+        self.assertLess(max(b-a for a,b in zip(times,times[1:])),60,times)
+    def test_link_lost_during_a_code_batch_stops_it_and_still_reports_results(self):
+        clock,seen=self.batch(flip_after=2)
+        with patch('relay.time.monotonic',clock),self.assertRaises(relay_module.LinkLost):self.relay.tick(1700000000)
+        self.assertLess(seen['sends'],5);self.assertEqual(len(self.codes.jobs),5-seen['sends'])
+        self.assertEqual([r['id'] for r in self.remote.results],['old']);self.assertEqual(self.remote.beats[-1][1],'unpaired')
+    def test_once_exits_non_zero_for_a_refused_or_unknown_code_send(self):
+        real=FakeLocal.request
+        for how in ('refused','unknown'):
+            self.reset();self.codes.jobs=[code_job(0)]
+            def request(local,path,data=None,accept='application/json'):
+                if path=='/api/sendText' and data['text'].startswith('Your Mitzvah'):
+                    raise HttpFailure(429) if how=='refused' else TimeoutError()
+                return real(local,path,data,accept)
+            with patch.object(FakeLocal,'request',request):code,out,err=self.main_run(['--once'])
+            self.assertEqual(code,1,how);self.assertIn('Code send',err);self.assertNotIn('482915',err+out);self.assertNotIn('recovered',err)
+            self.assertEqual(self.db.execute("SELECT state FROM codes").fetchone()[0],'failed' if how=='refused' else 'unknown')
+            self.assertEqual([m['text'] for m in self.main_local.sent],['Synthetic pickup: 09:00'])
     def test_status_only_shares_the_error_tuple(self):
         for failure in (sqlite3.OperationalError(),KeyError('x'),HttpFailure(500),OSError()):
             err=io.StringIO();out=io.StringIO()
