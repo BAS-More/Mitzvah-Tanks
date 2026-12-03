@@ -10,9 +10,9 @@ from threading import Thread
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(os.environ.get('MT_APP_ROOT', Path(__file__).resolve().parents[2]))
-module = (root / 'app/field-offline.js').read_text()
-shell = (root / 'app/field-offline.html').read_text().replace('/*__FIELD_OFFLINE__*/', module)
-sw = (root / 'worker/sw.js').read_text().replace('/*__OFFLINE_SHELL__*/ null', json.dumps(shell))
+module = (root / 'app/field-offline.js').read_text(encoding='utf-8')
+shell = (root / 'app/field-offline.html').read_text(encoding='utf-8').replace('/*__FIELD_OFFLINE__*/', module)
+sw = (root / 'worker/sw.js').read_text(encoding='utf-8').replace('/*__OFFLINE_SHELL__*/ null', json.dumps(shell))
 actor = dict(id='member1', role='driver', status='active', email='driver@example.invalid', subject='test-driver')
 CONTACTS = {'member1': [dict(kind='phone', value='61412345678', verified=True), dict(kind='email', value='driver@example.invalid', verified=True), dict(kind='email', value='unverified@example.invalid', verified=False)]}
 other = dict(actor, id='member2', email='other@example.invalid')
@@ -167,15 +167,19 @@ def defect_scenarios(browser):
     ctx.close()
     # ---- Round 2: the member's own copies are found wherever they sit, and merged, never overwritten ----
     E1,E2,PH='old1@example.invalid','new2@example.invalid','61400000071'
-    WATCH='''()=>{window.__sawCard=false;const check=()=>{const t=document.querySelector('#offline-cards')?.textContent||'';if(t.includes('Private pickup')&&t.includes('Queued on this device'))window.__sawCard=true};check();new MutationObserver(check).observe(document,{subtree:true,childList:true,characterData:true})}'''
-    def posted(pg,member,login,phrase,ids):
-        """Unlock a copy that holds unsent actions: its saved card is shown on unlock, then the sync sends the actions and drops cards that are no longer on the roster.
-        The card with its queued action is watched from the page (the sync replaces it within milliseconds) instead of waiting for its text."""
-        state['posts'].clear();open_copy(pg,member,login,phrase);pg.evaluate(WATCH);pg.get_by_role('button',name='Unlock this device copy').click()
+    WATCH='''(shifts)=>{window.__saw=Object.fromEntries(shifts.map(id=>[id,false]));
+      const check=()=>{for(const article of document.querySelectorAll('#offline-cards article')){const t=article.textContent;
+        for(const id of shifts)if(article.querySelector('button[data-shift="'+id+'"]')&&t.includes('Private pickup')&&t.includes('Queued on this device'))window.__saw[id]=true}};
+      check();new MutationObserver(check).observe(document,{subtree:true,childList:true,characterData:true})}'''
+    def posted(pg,member,login,phrase,sent):
+        """Unlock a copy that holds unsent actions. `sent` maps each expected request id to the shift card that holds it.
+        Each of those cards must be shown on unlock with its pickup AND its queued action in the same article; then the sync sends every action and none is left queued.
+        The cards are watched from the page (the sync replaces them within milliseconds) instead of waiting for their text; the record is made fresh for each unlock."""
+        state['posts'].clear();open_copy(pg,member,login,phrase);pg.evaluate(WATCH,sorted(set(sent.values())));pg.get_by_role('button',name='Unlock this device copy').click()
         expect(pg.locator('#offline-message')).to_contain_text('action(s) confirmed')
-        assert pg.evaluate('window.__sawCard'),'the saved card and its queued action were shown after unlock'
-        expect(pg.locator('#offline-cards')).not_to_contain_text('Queued on this device') # the sync sent the action
-        assert sorted(b['requestId'] for b in state['posts'])==sorted(ids),state['posts']
+        saw=pg.evaluate('window.__saw');assert saw and all(saw.values()),('each saved card was shown after unlock with its queued action',saw)
+        expect(pg.locator('#offline-cards')).not_to_contain_text('Queued on this device') # the sync sent the actions
+        assert sorted(b['requestId'] for b in state['posts'])==sorted(sent),state['posts']
     # A1 (critical). Phone copy with a queued action for this shift, a second own copy under E2, then save with [E2, phone]: refused, nothing changes.
     ctx,pg=new_page()
     save_as(pg,A,[PH],P1);queue_for(pg,A,PH,P1);pg.goto(url);seed(pg,E2,A,P1,{'other':card('other')},{});before=raw(pg)
@@ -187,7 +191,7 @@ def defect_scenarios(browser):
     seed(pg,PH,A,P1,{'other':card('other')},pending(A,'other','r-a2'));seed(pg,E2,A,P1,{'third':card('third')},{});before=raw(pg)
     note=save_as(pg,A,[E2,PH],P1);assert 'combined' in note,note
     after=raw(pg);assert json.loads(after[slot(PH)])=={'alias':slot(E2)} and 'salt' in json.loads(after[slot(E2)]) and len(after)==2,after.keys()
-    posted(pg,A,PH,P1,['r-a2']);ctx.close()
+    posted(pg,A,PH,P1,{'r-a2':'other'});ctx.close()
     # B1 (finding 6). The only contact was replaced: the old copy is found by passphrase and moved. A queued action for this shift stops the save first.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'shift1':card()},pending(A,'shift1','r-b1'));before=raw(pg)
@@ -198,19 +202,19 @@ def defect_scenarios(browser):
     note=save_as(pg,A,[E2],P1);assert 'moved' in note.lower(),note
     after=raw(pg);assert slot(E1) not in after and 'salt' in json.loads(after[slot(E2)]) and len(after)==1,after.keys()
     open_copy(pg,A,E1,P1);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('No saved cards')
-    posted(pg,A,E2,P1,['r-b1b']);ctx.close()
+    posted(pg,A,E2,P1,{'r-b1b':'other'});ctx.close()
     # B2. Old format (email-only slot) whose email was replaced by a phone: found, moved, old slot freed, action sent from the new contact.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,'oldformat@example.invalid',A,P1,{'other':card('other')},pending(A,'other','r-b2'))
     note=save_as(pg,A,[PH],P1);assert 'moved' in note.lower(),note
     after=raw(pg);assert slot('oldformat@example.invalid') not in after and 'salt' in json.loads(after[slot(PH)]),after.keys()
-    posted(pg,A,'0400 000 071',P1,['r-b2']);ctx.close()
+    posted(pg,A,'0400 000 071',P1,{'r-b2':'other'});ctx.close()
     # C. Two copies each with a different unsent action: both survive the merge.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'p1':card('p1')},pending(A,'p1','r-c1'));seed(pg,E2,A,P1,{'p2':card('p2')},pending(A,'p2','r-c2'))
     note=save_as(pg,A,[E2,PH],P1);assert 'combined' in note,note
     after=raw(pg);assert slot(E1) not in after and json.loads(after[slot(PH)])=={'alias':slot(E2)},after.keys()
-    posted(pg,A,PH,P1,['r-c1','r-c2']);ctx.close()
+    posted(pg,A,PH,P1,{'r-c1':'p1','r-c2':'p2'});ctx.close()
     # D. A pending action for the same card in both copies cannot be merged: refused, records byte-identical.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'p1':card('p1')},pending(A,'p1','r-d1'));seed(pg,E2,A,P1,{'p1':card('p1')},pending(A,'p1','r-d2'));before=raw(pg)
@@ -257,7 +261,7 @@ def defect_scenarios(browser):
     changed=dict(memberId=A['id'],cards={'other':card('other')},pending=pending(A,'other','r-h'),requireActive=False)
     note=save_during(pg,A,[E2],P1,SEED,[slot(E1),P1,changed,SALT]);assert 'changed in another tab' in note,note
     after=raw(pg);same(before,after,[slot(E2)]);assert after[slot(E1)]!=before[slot(E1)] and set(after)==set(before),'the second tab\'s copy survives, nothing else moved'
-    posted(pg,A,E1,P1,['r-h']);ctx.close()
+    posted(pg,A,E1,P1,{'r-h':'other'});ctx.close()
     # H2. A second tab changes an alias slot that points at a copy being merged away: that slot is read and compared too, never deleted over the change.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'other':card('other')},{});seed(pg,E2,A,P1,{'third':card('third')},{});pg.evaluate(RAWPUT,[slot(OLDA),{'alias':slot(E1)}]);before=raw(pg)
