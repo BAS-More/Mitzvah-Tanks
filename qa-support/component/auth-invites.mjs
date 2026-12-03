@@ -465,14 +465,19 @@ await t('a channel that is off refuses check, own-contact and link sends before 
   sent.length = 0; const h = makeHost(), f = await sends.check(h, 'phone'); h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=1').run(); expect(await f.start(), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0);
 });
 await t('known and unknown links and contacts do the same database work and get the same reply', async () => {
-  const shape = (h, r, mark) => JSON.stringify([r.status, r.text, r.cookies.map(c => c.replace(/=[^;]+/, '=*')), h.log.slice(mark)]);
+  // Database statements AND AES-GCM seals (the stored code job is sealed): a refused start that skipped the seal would show in the timing.
+  let seals = 0, sealed = 0; const realEncrypt = crypto.subtle.encrypt; crypto.subtle.encrypt = function (...a) { seals++; return realEncrypt.apply(this, a); };
+  const shape = (h, r, mark) => { sealed = Math.max(sealed, seals); return JSON.stringify([r.status, r.text, r.cookies.map(c => c.replace(/=[^;]+/, '=*')), h.log.slice(mark), seals]); };
+  try {
   for (const kind of ['phone', 'email']) {
     const value = kind === 'phone' ? '+61412345678' : 'dana2@example.com', held = kind === 'phone' ? '+61400000001' : 'admin@example.com', seen = [];
-    for (const [good, contact] of [[true, value], [false, value], [true, held]]) { const h = makeHost(), {token} = expect(await replace(h, value, kind), 201).json, b = new Browser(h), mark = h.log.length; seen.push(shape(h, await b.call('/api/auth/contact-link/start', {token: good ? token : 'A'.repeat(43), contact}), mark)); }
+    for (const [good, contact] of [[true, value], [false, value], [true, held]]) { const h = makeHost(), {token} = expect(await replace(h, value, kind), 201).json, b = new Browser(h), mark = h.log.length; seals = 0; seen.push(shape(h, await b.call('/api/auth/contact-link/start', {token: good ? token : 'A'.repeat(43), contact}), mark)); }
     assert.equal(new Set(seen).size, 1, kind); seen.length = 0;
-    for (const v of [value, held]) { const h = makeHost(), b = await h.as('dana'), mark = h.log.length; seen.push(shape(h, await b.call('/api/account/contacts', {kind, value: v}), mark)); }
+    for (const v of [value, held]) { const h = makeHost(), b = await h.as('dana'), mark = h.log.length; seals = 0; seen.push(shape(h, await b.call('/api/account/contacts', {kind, value: v}), mark)); }
     assert.equal(new Set(seen).size, 1, kind);
   }
+  } finally { crypto.subtle.encrypt = realEncrypt; }
+  assert.ok(sealed >= 2, 'the spy saw the phone code job sealed (phone and code), so the count is not vacuous');
   assert.equal(read('worker/auth.mjs', 'utf8').match(/authRandomCode\(\)/g).length, 2, 'one definition, one use: the single send path');
 });
 await t('the first Admin session records that it signed in by email', async () => {
