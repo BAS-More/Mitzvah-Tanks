@@ -23,10 +23,21 @@ MACHINE_PATH='/api/linked-device/relay'
 SESSION_INFO='/api/sessions/default?expand=apps'
 PHONE=re.compile(r'[1-9][0-9]{7,14}\Z')
 SITES_TOKEN=re.compile(r'[\x21-\x7e]{16,4096}\Z')
+CODE_TOKEN=re.compile(r'[\x21-\x7e]{32,4096}\Z')
+CODE=re.compile(r'[0-9]{6}\Z')
+CODE_TEXT='Your Mitzvah Tank sign-in code is {}. It expires in 10 minutes. Do not share it.'
+CODE_HOURLY_CAP=30
+CODE_BATCH=5
 MAX_RESPONSE=2*1024*1024
 HEARTBEAT_INTERVAL=30
+WAKE_INTERVAL=5
+FULL_INTERVAL=15
 SESSION_CONFIG={'webhooks':[], 'gows':{'storage':{'messages':True,'chats':True,'contacts':True,
                                                   'groups':False,'labels':False,'messageSecrets':False}}}
+
+
+def full_due(last,now):
+    return now-last>=FULL_INTERVAL
 
 
 def reviewed_session(info,working=False):
@@ -40,6 +51,10 @@ def reviewed_session(info,working=False):
     if working and (info.get('engine') or {}).get('engine')!='GOWS':
         raise ValueError('Unexpected active WAHA engine')
 
+
+
+class CodeRejected(Exception):
+    pass
 
 
 class HttpFailure(Exception):
@@ -110,7 +125,20 @@ def read_config(state):
         raise ValueError('Choose a dedicated sender and different recipients')
     if len(cfg['relayToken'])<32 or len(cfg['wahaKey'])<32 or not isinstance(cfg['enableSends'],bool):
         raise ValueError('Invalid secrets or send flag')
+    code_settings(cfg)
     return cfg
+
+
+def code_settings(cfg):
+    # Sign-in codes are off unless switched on, and use their own token so the reminder token cannot claim them.
+    if not isinstance(cfg.get('enableCodes',False),bool):raise ValueError('Invalid enableCodes')
+    if 'codeToken' not in cfg:
+        if cfg.get('enableCodes'):raise ValueError('enableCodes needs a codeToken')
+        return
+    token=cfg['codeToken']
+    if (not isinstance(token,str) or not CODE_TOKEN.fullmatch(token) or
+        token in (cfg['relayToken'],cfg['wahaKey'],cfg.get('sitesToken'))):
+        raise ValueError('Invalid codeToken')
 
 
 def waha(cfg):
@@ -132,6 +160,8 @@ def ledger(state):
       CREATE UNIQUE INDEX IF NOT EXISTS job_provider ON jobs(provider) WHERE provider IS NOT NULL;
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,phone TEXT NOT NULL,payload TEXT,priority INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors(phone TEXT PRIMARY KEY,stamp INTEGER NOT NULL);
+      -- Sign-in codes: job id and outcome only. Never the code, a fingerprint of it, or the phone.
+      CREATE TABLE IF NOT EXISTS codes(id TEXT PRIMARY KEY,state TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
     ''')
     return db
 
@@ -157,19 +187,23 @@ def add_event(db,key,phone,evt,priority):
 
 
 class Relay:
-    def __init__(self,cfg,db,local,remote,heartbeat=None):
+    def __init__(self,cfg,db,local,remote,heartbeat=None,code_remote=None):
         self.cfg,self.db,self.local,self.remote=cfg,db,local,remote
+        self.code_remote=code_remote
         self.allowed=set(cfg['approvedNumbers'])
         self.heartbeat=heartbeat if heartbeat is not None else {}
     def worker(self,**payload):
         return self.remote.request(MACHINE_PATH,payload)
     def check_in(self,state,engine):
         now=time.monotonic()
-        delay=HEARTBEAT_INTERVAL if self.heartbeat.get('last')==(state,engine) else 5
+        # Only a relay that has codes switched on says anything about codes; older Workers never see the field.
+        report={'codes':state=='paired'} if self.cfg.get('enableCodes') is True else {}
+        key=(state,engine,report.get('codes'))
+        delay=HEARTBEAT_INTERVAL if self.heartbeat.get('last')==key else 5
         if now-self.heartbeat.get('attempt',float('-inf'))<delay:return
         self.heartbeat['attempt']=now
-        result=self.worker(action='heartbeat',state=state,engine=engine)
-        if result.get('recorded') is True:self.heartbeat['last']=(state,engine)
+        result=self.worker(action='heartbeat',state=state,engine=engine,**report)
+        if result.get('recorded') is True:self.heartbeat['last']=key
         elif result.get('recorded') is not False:raise ValueError('Worker did not acknowledge heartbeat')
     def connection(self):
         # This path reads only the private session and its own identity. It never claims jobs or reads chats.
@@ -334,12 +368,62 @@ class Relay:
             except (OSError,ValueError,http.client.HTTPException):state='unknown'
         with self.db:self.db.execute('UPDATE jobs SET state=?,provider=? WHERE id=?',(state,provider,jid))
         self.report()
+    def settle_codes(self):
+        # A code interrupted mid-send has an unknown result. It is never sent again.
+        with self.db:
+            self.db.execute("UPDATE codes SET state='unknown' WHERE state='sending'")
+            self.db.execute('DELETE FROM codes WHERE created<unixepoch()-172800')
+    def claim_code(self):
+        # The Worker's reply is untrusted: exact keys and types, then full-match values. Returns None for no job.
+        reply=self.code_remote.request(MACHINE_PATH,{'action':'claim-code'})
+        if type(reply) is not dict or set(reply)!={'job'}:raise CodeRejected()
+        job=reply['job']
+        if job is None:return None
+        if (type(job) is not dict or set(job)!={'id','phone','code'} or not all(type(v) is str for v in job.values()) or
+            not safe_id(job['id']) or not PHONE.fullmatch(job['phone']) or job['phone']==self.cfg['businessNumber'] or
+            not CODE.fullmatch(job['code'])):raise CodeRejected()
+        return job
+    def send_code(self,job):
+        jid=job['id']
+        if self.db.execute('SELECT 1 FROM codes WHERE id=?',(jid,)).fetchone():return
+        # Record before sending, inside the hourly cap, in one statement. A timeout or crash then cannot resend.
+        with self.db:
+            reserved=self.db.execute("INSERT OR IGNORE INTO codes(id,state) SELECT ?,'sending' WHERE (SELECT COUNT(*) FROM codes WHERE created>unixepoch()-3600)<?",
+                                     (jid,CODE_HOURLY_CAP)).rowcount==1
+        if not reserved:return
+        state='failed'
+        try:
+            response=self.local.request('/api/sendText',{'session':'default','chatId':job['phone']+'@c.us','text':CODE_TEXT.format(job['code']),
+                                                        'linkPreview':False,'linkPreviewHighQuality':False})
+            state='accepted' if safe_id(response.get('id')) else 'unknown'
+        except HttpFailure as e:
+            state='failed' if e.status in (400,401,403,404,422,429) else 'unknown'
+        except (OSError,ValueError,TypeError,AttributeError,http.client.HTTPException):state='unknown'
+        with self.db:self.db.execute('UPDATE codes SET state=? WHERE id=?',(state,jid))
+    def code_pass(self):
+        # Caller has confirmed the verified sender is paired. Check the cap first: a claimed code is erased at the Worker.
+        for _ in range(CODE_BATCH):
+            if self.db.execute('SELECT COUNT(*) FROM codes WHERE created>unixepoch()-3600').fetchone()[0]>=CODE_HOURLY_CAP:return
+            try:job=self.claim_code()
+            except CodeRejected:
+                print('Code job rejected',file=sys.stderr,flush=True);return
+            if job is None:return
+            self.send_code(job)
+    def tick_codes(self):
+        if self.cfg.get('enableCodes') is not True:return 'off'
+        self.settle_codes()
+        if self.connection()!='paired':return 'unavailable'
+        self.code_pass()
+        return 'ready'
     def tick(self,now=None):
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
         self.report()
         state=self.connection()
         if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
+        if self.cfg.get('enableCodes') is True:
+            # Codes go first so they never wait behind reminders, history reads or receipts.
+            self.settle_codes();self.code_pass()
         self.collect(int(time.time()) if now is None else now)
         self.flush()
         self.receipts()
@@ -362,22 +446,28 @@ def main():
         except (OSError,ValueError,HttpFailure,TypeError,KeyError,AttributeError,http.client.HTTPException):
             print('Connection check unavailable',file=sys.stderr);raise SystemExit(1)
         return
-    db=ledger(a.state);heartbeat={}
+    db=ledger(a.state);heartbeat={};last_full=float('-inf')
     with (a.state/'relay.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         while True:
             try:
                 cfg=read_config(a.state)
-                r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],worker_headers(cfg)),heartbeat)
-                result=r.tick()
-                if a.once:print(result,flush=True)
+                codes=Client(cfg['workerOrigin'],worker_headers(cfg,'codeToken')) if cfg.get('enableCodes') else None
+                r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],worker_headers(cfg)),heartbeat,codes)
+                # Wake every 5 s for sign-in codes; the full reminder pass runs every 15 s.
+                now=time.monotonic()
+                full=a.once or full_due(last_full,now)
+                if full:last_full=now
+                if full or cfg.get('enableCodes'):
+                    result=r.tick() if full else r.tick_codes()
+                    if a.once:print(result,flush=True)
             except (OSError,ValueError,HttpFailure,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error) as err:
                 # No raw receipt, URL, credential, message, recipient or QR enters logs.
                 cls='HTTP '+str(err.status) if isinstance(err,HttpFailure) else type(err).__name__
                 print('Relay unavailable ('+cls+')',file=sys.stderr,flush=True)
                 if a.once:raise SystemExit(1)
             if a.once:break
-            time.sleep(15)
+            time.sleep(WAKE_INTERVAL)
 
 
 if __name__=='__main__':

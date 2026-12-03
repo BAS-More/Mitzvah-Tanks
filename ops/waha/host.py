@@ -58,10 +58,13 @@ def init(state):
             'relayToken':token,'wahaKey':secrets.token_urlsafe(48),'enableSends':False}
     gate=getpass.getpass('ChatGPT Sites bypass token, or Enter if the endpoint has no sign-in gate (hidden): ')
     if gate:config['sitesToken']=gate
+    codes=getpass.getpass('Worker sign-in code token (different from the relay token), or Enter to skip (hidden): ')
+    # Sign-in codes stay off until the operator sets enableCodes to true in relay.json.
+    if codes:config.update(codeToken=codes,enableCodes=False)
     with (state/'relay.json').open('x') as f:json.dump(config,f,indent=2)
     try:read_config(state)
     except (ValueError,TypeError): (state/'relay.json').unlink();raise
-    print('Private config created. Outbound sends are disabled.')
+    print('Private config created. Outbound sends and sign-in codes are disabled.')
 
 
 def jobs_init(state):
@@ -206,6 +209,7 @@ def main():
     info=waha(cfg).request('/api/sessions/default');db=ledger(args.state)
     print('Session:',info.get('status','unknown'),' | Local sends:',cfg['enableSends'])
     print('Outbound jobs by state:',dict(db.execute('SELECT state,COUNT(*) FROM jobs GROUP BY state').fetchall()))
+    print('Sign-in codes:',bool(cfg.get('enableCodes')),' | Code sends by state:',dict(db.execute('SELECT state,COUNT(*) FROM codes GROUP BY state').fetchall()))
 
 
 if __name__=='__main__':

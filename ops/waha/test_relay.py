@@ -1,5 +1,6 @@
 """Fully synthetic relay tests: no network contact with WhatsApp, WAHA, the Worker or a real phone."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -15,7 +16,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler,HTTPServer
 from unittest.mock import patch
 
-from relay import Client,HttpFailure,MACHINE_PATH,SESSION_INFO,Relay,ledger,read_config,worker_headers
+from relay import Client,HttpFailure,MACHINE_PATH,SESSION_INFO,Relay,ledger,read_config,worker_headers,full_due,FULL_INTERVAL,WAKE_INTERVAL
 import jobs
 from host import DIGESTS,SESSION_CONFIG,pair,up,reviewed_container,container_env,NAME,NETWORK,VOLUME
 
@@ -276,6 +277,202 @@ class Tests(unittest.TestCase):
             thr=threading.Thread(target=srv.handle_request);thr.start()
             with self.assertRaises(OSError):Client('https://127.0.0.1:'+str(srv.server_port),{}).request('/must-reject')
             thr.join();self.assertEqual(calls,['/first'])
+
+
+CODE_TOKEN='c'*40
+CODE_CONFIG={**CONFIG,'enableCodes':True,'codeToken':CODE_TOKEN}
+CODE_TEXT='Your Mitzvah Tank sign-in code is {}. It expires in 10 minutes. Do not share it.'
+
+
+class FakeCodes:
+    """Stands in for the Worker's claim-code action. Jobs are handed out once, as the Worker erases them."""
+    def __init__(self):
+        self.jobs=[];self.calls=[]
+    def request(self,path,data):
+        assert path==MACHINE_PATH
+        self.calls.append(data)
+        if data!={'action':'claim-code'}:raise AssertionError(data)
+        return {'job':self.jobs.pop(0) if self.jobs else None}
+
+
+def code_job(n=0,code='482915',phone=PHONE):
+    return {'id':'code-job-%d'%n,'phone':phone,'code':code}
+
+
+class CodeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
+        self.local=FakeLocal();self.remote=FakeWorker();self.codes=FakeCodes()
+        self.relay=self.make()
+    def make(self,cfg=CODE_CONFIG):
+        return Relay(cfg,self.db,self.local,self.remote,None,self.codes)
+    def tearDown(self):self.db.close();self.temp.cleanup()
+    def private(self,value):
+        f=self.dir/'relay.json';f.write_text(json.dumps(value));f.chmod(0o600)
+    def test_text_is_fixed_and_goes_only_to_the_code_phone(self):
+        self.remote.job=None;self.codes.jobs=[code_job(0,'123456',OTHER)]
+        self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),1)
+        self.assertEqual(self.local.sent[0],{'session':'default','chatId':OTHER+'@c.us','text':CODE_TEXT.format('123456'),
+                                             'linkPreview':False,'linkPreviewHighQuality':False})
+        self.assertEqual(CODE_TEXT.format('123456'),'Your Mitzvah Tank sign-in code is 123456. It expires in 10 minutes. Do not share it.')
+        # The code action never touches the reminder endpoint token path.
+        self.assertNotIn('claim-code',self.remote.calls)
+    def test_bad_reply_sends_nothing(self):
+        bad_codes=['12345','1234567','12345a','123456\n','123456\x00',' 123456','123 456','\uff11\uff12\uff13\uff14\uff15\uff16','','1e5555',123456,None,['123456']]
+        bad_phones=['0412345678','+15550100101','1555010010x',PHONE+'\n',' '+PHONE,'1234567','1'*16,'05550100101',15550100101,None,SENDER]
+        jobs=[code_job(i,c) for i,c in enumerate(bad_codes)]+[code_job(50+i,'482915',p) for i,p in enumerate(bad_phones)]
+        jobs+=[{'id':'x1','phone':PHONE},{'id':'x2','phone':PHONE,'code':'482915','extra':1},{'phone':PHONE,'code':'482915'},
+               {'id':'','phone':PHONE,'code':'482915'},{'id':'a b','phone':PHONE,'code':'482915'},{'id':5,'phone':PHONE,'code':'482915'},
+               'job',['x'],5,True]
+        for j in jobs:
+            self.codes.jobs=[j]
+            with contextlib.redirect_stderr(io.StringIO()) as err:self.relay.tick_codes()
+            self.assertNotIn('482915',err.getvalue())
+        self.assertEqual(self.local.sent,[])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],0)
+    def test_bad_reply_envelope_sends_nothing(self):
+        for reply in ({'job':code_job(),'extra':1},{},{'jobs':[code_job()]},[code_job()],'x',None):
+            with patch.object(self.codes,'request',return_value=reply),contextlib.redirect_stderr(io.StringIO()):
+                self.relay.tick_codes()
+        self.assertEqual(self.local.sent,[])
+    def test_hourly_cap_is_rolling_and_survives_restart(self):
+        self.codes.jobs=[code_job(i,'%06d'%(100000+i)) for i in range(31)]
+        for _ in range(12):self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),30)
+        # The 31st stays unclaimed: refusing after claiming would waste a live code.
+        self.assertEqual(len(self.codes.jobs),1)
+        self.db.close();self.db=ledger(self.dir);self.relay=self.make()
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),30);self.assertEqual(len(self.codes.jobs),1)
+        # Sends age out of the window one at a time, not all at once.
+        self.db.execute("UPDATE codes SET created=unixepoch()-3601 WHERE id='code-job-0'");self.db.commit()
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),31);self.assertEqual(self.codes.jobs,[])
+        self.codes.jobs=[code_job(99)]
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),31)
+    def test_cap_does_not_depend_on_send_outcome(self):
+        self.local.lose_reply=True
+        self.codes.jobs=[code_job(i,'%06d'%(200000+i)) for i in range(31)]
+        for _ in range(12):self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),30)
+    def test_ledger_holds_neither_code_nor_hash(self):
+        code='907351';job=code_job(0,code)
+        self.codes.jobs=[job];err=io.StringIO();out=io.StringIO()
+        with contextlib.redirect_stderr(err),contextlib.redirect_stdout(out):self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),1)
+        self.db.execute('PRAGMA wal_checkpoint(FULL)')
+        needles=[code.encode()]+[getattr(hashlib,h)(code.encode()).hexdigest().encode() for h in ('md5','sha1','sha256','sha512')]
+        needles+=[getattr(hashlib,h)((job['id']+code).encode()).hexdigest().encode() for h in ('sha256',)]
+        found=0
+        for f in self.dir.iterdir():
+            data=f.read_bytes();found+=1
+            for n in needles:self.assertNotIn(n,data,f.name)
+        self.assertGreater(found,1)
+        self.assertEqual(sorted(r[1] for r in self.db.execute('PRAGMA table_info(codes)')),['created','id','state'])
+        self.assertNotIn(code,err.getvalue()+out.getvalue())
+    def test_timeout_is_never_resent(self):
+        self.local.lose_reply=True;self.codes.jobs=[code_job(0)]
+        self.relay.tick_codes()
+        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-0'").fetchone()[0],'unknown')
+        self.local.lose_reply=False
+        for _ in range(3):
+            self.codes.jobs=[code_job(0)];self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),1)
+    def test_crash_before_result_is_unknown_and_not_resent(self):
+        self.db.execute("INSERT INTO codes(id,state) VALUES('code-job-0','sending')");self.db.commit()
+        self.codes.jobs=[code_job(0)];self.relay.tick_codes()
+        self.assertEqual(self.local.sent,[])
+        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-0'").fetchone()[0],'unknown')
+    def test_job_is_recorded_before_the_send(self):
+        seen=[]
+        original=self.local.request
+        def request(path,data=None,accept='application/json'):
+            if path=='/api/sendText':seen.append(self.db.execute("SELECT state FROM codes WHERE id='code-job-0'").fetchone()[0])
+            return original(path,data,accept)
+        self.codes.jobs=[code_job(0)]
+        with patch.object(self.local,'request',side_effect=request):self.relay.tick_codes()
+        self.assertEqual(seen,['sending'])
+        self.assertEqual(self.db.execute("SELECT state FROM codes").fetchone()[0],'accepted')
+    def test_send_failures_are_final(self):
+        for n,status in enumerate((400,403,429,500)):
+            with patch.object(self.local,'request',side_effect=lambda p,d=None,a='application/json',s=status:
+                              (_ for _ in ()).throw(HttpFailure(s)) if p=='/api/sendText' else FakeLocal.request(self.local,p,d,a)):
+                self.codes.jobs=[code_job(n)];self.relay.tick_codes()
+        self.assertEqual([r[0] for r in self.db.execute('SELECT state FROM codes ORDER BY id')],['failed','failed','failed','unknown'])
+        self.assertEqual(self.local.sent,[])
+    def test_codes_go_while_a_reminder_is_pending(self):
+        self.codes.jobs=[code_job(0)]
+        self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state,reported) VALUES('old','f',?,'retry',1)",(PHONE,));self.db.commit()
+        self.relay.tick(1700000000)
+        texts=[m['text'] for m in self.local.sent]
+        self.assertEqual(texts,[CODE_TEXT.format('482915'),'Synthetic pickup: 09:00'])
+    def test_code_is_sent_even_if_the_reminder_pass_fails(self):
+        self.codes.jobs=[code_job(0)]
+        with patch.object(self.relay,'collect',side_effect=OSError):
+            with self.assertRaises(OSError):self.relay.tick(1700000000)
+        self.assertEqual([m['text'] for m in self.local.sent],[CODE_TEXT.format('482915')])
+    def test_reminder_allowlist_still_blocks_reminders_but_not_codes(self):
+        self.remote.job['phone']=OTHER;self.codes.jobs=[code_job(0,'482915',OTHER)]
+        self.relay.tick(1700000000)
+        self.assertEqual([(m['chatId'],m['text']) for m in self.local.sent],[(OTHER+'@c.us',CODE_TEXT.format('482915'))])
+        self.assertEqual(self.remote.results[-1]['state'],'failed')
+    def test_codes_off_never_claims(self):
+        for cfg in (CONFIG,{**CODE_CONFIG,'enableCodes':False}):
+            relay=self.make(cfg);self.codes.jobs=[code_job()]
+            relay.tick(1700000000);relay.tick_codes()
+        self.assertEqual(self.codes.calls,[]);self.assertEqual(len(self.codes.jobs),1)
+        self.assertEqual([m['text'] for m in self.local.sent],['Synthetic pickup: 09:00'])
+    def test_codes_not_claimed_unless_paired(self):
+        self.codes.jobs=[code_job()];self.local.info['status']='SCAN_QR_CODE'
+        self.relay.tick_codes();self.relay.tick(1700000000)
+        self.assertEqual(self.codes.calls,[]);self.assertEqual(self.local.sent,[])
+    def test_heartbeat_reports_codes_only_when_enabled(self):
+        beats=[]
+        def record(path,data):
+            beats.append(data);return {'recorded':True}
+        with patch.object(self.remote,'request',side_effect=record):
+            self.relay.connection()
+            self.local.info['status']='SCAN_QR_CODE';self.relay.heartbeat.clear();self.relay.connection()
+            plain=self.make(CONFIG);plain.connection()
+        self.assertEqual(beats,[{'action':'heartbeat','state':'paired','engine':'GOWS','codes':True},
+                                {'action':'heartbeat','state':'unpaired','engine':'GOWS','codes':False},
+                                {'action':'heartbeat','state':'unpaired','engine':'GOWS'}])
+    def test_same_job_id_twice_sends_once(self):
+        self.codes.jobs=[code_job(0),code_job(0,'111111')]
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),1)
+        self.assertEqual(self.local.sent[0]['text'],CODE_TEXT.format('482915'))
+    def test_config_rules(self):
+        base={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+        for cfg in ({**base,'codeToken':CODE_TOKEN,'enableCodes':True},{**base,'codeToken':CODE_TOKEN},{**base,'sitesToken':'s'*40,'codeToken':CODE_TOKEN,'enableCodes':False}):
+            self.private(cfg);self.assertEqual(read_config(self.dir).get('codeToken'),cfg['codeToken'])
+        self.private(base);self.assertFalse(read_config(self.dir).get('enableCodes',False))
+        for change in ({'codeToken':'short','enableCodes':True},{'codeToken':'r'*40},{'codeToken':'w'*40,'sitesToken':'w'*40},
+                       {'codeToken':CONFIG['wahaKey']},{'codeToken':'c'*31},{'codeToken':'c'*40+chr(10)+'X: 1'},{'codeToken':'c'*20+' '+'c'*20},
+                       {'codeToken':5},{'codeToken':None},{'codeToken':''},{'enableCodes':True},{'enableCodes':'yes','codeToken':CODE_TOKEN},
+                       {'enableCodes':1,'codeToken':CODE_TOKEN}):
+            self.private({**base,**change})
+            with self.assertRaises(ValueError,msg=str(change)):read_config(self.dir)
+        # Header for the code action carries the code token, never the reminder token.
+        self.private({**base,'sitesToken':'s'*40,'codeToken':CODE_TOKEN,'enableCodes':True})
+        cfg=read_config(self.dir)
+        self.assertEqual(worker_headers(cfg,'codeToken'),{'Authorization':'Bearer '+CODE_TOKEN,'OAI-Sites-Authorization':'Bearer '+'s'*40})
+        self.assertEqual(worker_headers(cfg)['Authorization'],'Bearer '+'r'*40)
+    def test_init_leaves_codes_off_with_their_own_token(self):
+        import host
+        old=os.umask(0o077);self.addCleanup(os.umask,old)
+        answers=iter(['https://fixture.invalid',SENDER,PHONE])
+        secrets_in=iter(['r'*40,'',CODE_TOKEN])
+        with patch('builtins.input',lambda *_:next(answers)),patch('host.getpass.getpass',lambda *_:next(secrets_in)),contextlib.redirect_stdout(io.StringIO()):
+            host.init(self.dir/'fresh')
+        cfg=read_config(self.dir/'fresh')
+        self.assertEqual((cfg['codeToken'],cfg['enableCodes'],cfg['enableSends']),(CODE_TOKEN,False,False))
+        answers=iter(['https://fixture.invalid',SENDER,PHONE]);secrets_in=iter(['r'*40,'','r'*40])
+        with patch('builtins.input',lambda *_:next(answers)),patch('host.getpass.getpass',lambda *_:next(secrets_in)):
+            with self.assertRaises(ValueError):host.init(self.dir/'same')
+        self.assertFalse((self.dir/'same'/'relay.json').exists())
+    def test_wake_and_full_pass_cadence(self):
+        self.assertEqual((WAKE_INTERVAL,FULL_INTERVAL),(5,15))
+        self.assertFalse(full_due(100,104.9));self.assertFalse(full_due(100,114.9));self.assertTrue(full_due(100,115))
+        self.assertTrue(full_due(float('-inf'),0))
 
 
 if __name__=='__main__':unittest.main()
