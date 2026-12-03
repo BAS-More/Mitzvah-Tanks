@@ -90,6 +90,61 @@ const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
  assert.equal(a.document.querySelectorAll('[data-invite-email]').length,0,'no email draft for a phone-only invitation');
  let wa='';a.open=u=>wa=u;await a.inviteHistoryAction(a.document.querySelector('[data-invite-whatsapp]'));assert.match(wa,/^https:\/\/wa\.me\/61412345678\?text=/);assert.doesNotMatch(decodeURIComponent(wa),/null/);assert.match(decodeURIComponent(wa),/\+61412345678/);
  assert.match(a.accountInviteError({message:'both_contacts_required'}),/both/);assert.match(a.accountInviteError({message:'invalid_phone'}),/phone/);await shut(a);}
+// A history refresh leaves the recipient form alone while the positions are unchanged; a changed list keeps the place and the value.
+{const q=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;let opts=[{id:'driver',name:'Driver',baseRole:'driver'}];
+ q.fetch=async path=>path==='/api/account/positions'?Response.json({positions:opts}):Response.json({invites:[]});
+ q.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'}");await q.accountInviteAdmin();
+ const field=()=>q.document.querySelector('[data-invite-row] [name="name"]'),type=v=>{const i=field();i.focus();i.value=v;interactive(q,'input',i)};
+ const before=field(),first=q.accountInviteAdmin(true);type('Half');await first;
+ assert.equal(field(),before,'the same field is still there');assert.equal(q.document.activeElement,before);assert.equal(field().value,'Half');
+ opts=[...opts,{id:'cust-1',name:'Stock lead',baseRole:'organiser'}];const second=q.accountInviteAdmin(true);type('Half typed');await second;
+ assert.equal(q.document.querySelectorAll('[data-invite-row] option[value="cust-1"]').length,1,'the new position is offered');
+ assert.equal(q.document.activeElement,field(),'focus is kept on the same field');assert.equal(field().value,'Half typed');await shut(q);}
+// Outcomes that are not known, and an action taken while links are made.
+{const q=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;let mode,hold=null;const asked=[];
+ const items=[{id:'old',status:'pending',email:'old@example.invalid',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'}];
+ const cut=(status,err)=>({ok:status<300,status,clone(){return this},json:async()=>{throw err}});
+ q.fetch=async(path,o)=>{if(path==='/api/account/positions')return Response.json({positions:[{id:'driver',name:'Driver',baseRole:'driver'}]});
+  if(o.method!=='POST')return Response.json({invites:[...items]});asked.push(path);
+  return mode()};
+ q.confirm=()=>true;q.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'}");await q.accountInviteAdmin();
+ const set=(n,v)=>{const i=q.document.querySelector('[data-invite-row] [name="'+n+'"]');i.value=v;interactive(q,'input',i)};
+ const create=()=>q.inviteCreateLinks(q.document.querySelector('#invite-create'));
+ set('email','new@example.invalid');set('positionId','driver');
+ for(const [name,m] of [['lost',()=>{throw new TypeError('lost')}],['stalled',()=>cut(201,new DOMException('x','AbortError'))],['cut',()=>cut(201,new TypeError('cut'))],['500',()=>Response.json({},{status:500})],['store',()=>Response.json({error:'invite_store_unavailable'},{status:503})],['no token',()=>Response.json({invite:{id:'n'}},{status:201})]]){
+  mode=m;await create();assert.match(q.document.querySelector('#invite-recipients').textContent,/not known whether this invitation was created/,name);assert.equal(q.document.querySelector('#invite-create [type=submit]').disabled,false,name);
+  q.document.querySelector('#invite-status').textContent='';await q.inviteHistoryAction(q.document.querySelector('[data-invite-revoke]'));
+  if(!['no token','stalled','cut'].includes(name))assert.match(q.document.querySelector('#invite-status').textContent,/not known whether the invitation was revoked/,name);}
+ // Revoke is ignored while links are made, and a page drawn again meanwhile works afterwards.
+ mode=()=>new Promise(r=>{hold=r});asked.length=0;const making=create();await pause();
+ const revoke=q.inviteHistoryAction(q.document.querySelector('[data-invite-revoke]'));await pause();assert.equal(asked.filter(p=>p.endsWith('/revoke')).length,0,'no revoke while links are made');await revoke;
+ q.accountInviteAdmin();await pause();hold(Response.json({invite:{id:'n1',status:'pending',email:'new@example.invalid',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'},token:'d'.repeat(43)},{status:201}));await making;await pause();
+ assert.equal(q.document.querySelector('[data-invite-row] [name="email"]').value,'','the finished row is gone');assert.ok([...q.document.querySelector('#invite-create').elements].every(el=>!el.disabled),'the form works');assert.ok(q.document.querySelector('[data-invite-id="n1"]'),'the new link is listed');
+ // a list that cannot be read is a failed read
+ q.fetch=async path=>path==='/api/account/positions'?cut(200,new TypeError('cut')):Response.json({invites:[]});await q.accountInviteAdmin();assert.match(q.document.querySelector('main').textContent,/Invitations unavailable/);await shut(q);
+ for(const answer of [()=>cut(200,new TypeError('cut')),()=>Response.json({})]){const s=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;s.fetch=async()=>answer();assert.equal((await s.accountInviteSessionState()).state,'unknown');await shut(s);}
+ const r=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;r.fetch=async path=>path==='/api/invites/preview'?Response.json({invite:{positionName:'Driver',name:'Dana'}}):cut(200,new DOMException('x','AbortError'));
+ await r.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();await r.inviteRedeem(r.document.querySelector('#invite-redeem'));assert.match(r.document.querySelector('#invite-status').textContent,/not known whether setup was finished/);await shut(r);}
+// A session read that fails says nothing about who is signed in: the one-time links and what was typed stay, also for a link being made.
+{const soft=[],so=async(n,f)=>{try{await f()}catch(err){soft.push(n+': '+String(err.message).split('\n')[0])}};
+ const me={id:'a',subject:'a',role:'admin',status:'active',positionId:'admin',name:'A'};
+ const mk=async()=>{const s={session:()=>Response.json({account:me}),signals:{}};const q=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;s.q=q;await pause();
+  q.fetch=async(path,o={})=>{if(path==='/api/account/session')return s.session();if(path==='/api/account/positions'){s.signals.positions=!!o.signal;return Response.json({positions:[{id:'driver',name:'Driver',baseRole:'driver'}]})}
+   if(path==='/api/invites'&&o.method==='POST')return new Promise(r=>{s.answer=()=>r(Response.json({invite:{id:'n1',status:'pending',email:'new@example.invalid',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'},token:'d'.repeat(43)},{status:201}))});
+   if(path==='/api/invites')return Response.json({invites:[{id:'n1',status:'pending',email:'new@example.invalid',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'}]});return Response.json({})};
+  q.eval('fieldOfflineLock=()=>{}');await q.loadSession();await pause();
+  const set=(n,v)=>{const i=q.document.querySelector('[data-invite-row] [name="'+n+'"]');i.value=v;interactive(q,'input',i)};s.set=set;set('email','new@example.invalid');set('positionId','driver');
+  s.create=()=>q.inviteCreateLinks(q.document.querySelector('#invite-create'));s.size=()=>q.eval('accountInviteUrls.size');s.fail=async()=>{s.session=()=>Response.json({},{status:503});await q.loadSession()};s.back=async(who=me)=>{s.session=()=>Response.json({account:who});await q.loadSession();await pause()};return s};
+ await so('link kept',async()=>{const s=await mk(),made=s.create();await pause();s.answer();await made;assert.equal(s.size(),1);s.set('name','Half');await s.fail();await s.back();assert.equal(s.size(),1);assert.equal(s.q.document.querySelector('[data-invite-row] [name="name"]').value,'Half');await shut(s.q)});
+ await so('link in flight kept',async()=>{const s=await mk(),made=s.create();await pause();await s.fail();s.answer();await made;assert.equal(s.size(),1);assert.equal(s.q.eval('!!inviteBusy'),false);await s.back();assert.equal(s.q.document.querySelector('[data-invite-row] [name="email"]').value,'');s.set('email','two@example.invalid');s.set('positionId','driver');const again=s.create();await pause();assert.equal(s.q.eval('!!inviteBusy'),true);s.answer();await again;await shut(s.q)});
+ await so('link in flight, read again before the answer',async()=>{const s=await mk(),made=s.create();await pause();await s.fail();await s.back();assert.equal(s.q.eval('!!inviteBusy'),true,'still busy');s.answer();await made;assert.equal(s.size(),1);assert.ok([...s.q.document.querySelector('#invite-create').elements].every(el=>!el.disabled));await shut(s.q)});
+ await so('a 401 forgets, also in flight',async()=>{const s=await mk(),made=s.create();await pause();await s.fail();s.session=()=>Response.json({error:'unauthenticated'},{status:401});await s.q.loadSession();s.answer();await made;assert.equal(s.size(),0);await s.back();assert.equal(s.q.eval('!!inviteBusy'),false);await shut(s.q)});
+ await so('an older batch does not release a newer one',async()=>{const s=await mk(),made=s.create();await pause();const first=s.answer;s.session=()=>Response.json({error:'unauthenticated'},{status:401});await s.q.loadSession();await s.back();s.set('email','two@example.invalid');s.set('positionId','driver');const second=s.create();await pause();first();await made;assert.equal(s.q.eval('!!inviteBusy'),true);assert.equal(s.size(),0);s.answer();await second;assert.equal(s.size(),1);await shut(s.q)});
+ for(const [n,who] of [['another person',{...me,id:'b',subject:'b'}],['another role',{...me,role:'driver',status:'pending'}]])await so(n+' forgets',async()=>{const s=await mk(),made=s.create();await pause();s.answer();await made;s.set('name','Half');await s.fail();await s.back(who);assert.equal(s.size(),0);await shut(s.q)});
+ await so('another person forgets a link in flight',async()=>{const s=await mk(),made=s.create();await pause();await s.fail();await s.back({...me,id:'b',subject:'b'});s.answer();await made;assert.equal(s.size(),0);await shut(s.q)});
+ await so('a position that is gone',async()=>{const s=await mk();s.q.eval('invitePositionOptions=[]');await s.create();const t=s.q.document.querySelector('[data-invite-row]').textContent;assert.match(t,/Choose a current position/);assert.doesNotMatch(t,/not known/);await shut(s.q)});
+ await so('limit on the positions read',async()=>{const s=await mk();assert.equal(s.signals.positions,true);await shut(s.q)});
+ assert.deepEqual(soft,[]);}
 // Item 5: a 401 from the preview is not always an ended session. A member who is still signed in is told so and can switch account.
 {const mk=()=>new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
  const fetcher=live=>async path=>path==='/api/invites/preview'?Response.json({error:'unauthenticated'},{status:401}):live?Response.json({account:{id:'m',status:'active',role:'driver',name:'Dana Driver',email:'dana@example.invalid'}}):Response.json({error:'unauthenticated'},{status:401});

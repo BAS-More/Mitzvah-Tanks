@@ -98,6 +98,9 @@ class Browser {
 const R = '/api/account/contacts/recovery';
 const expect = (r, status, error) => { assert.equal(r.status, status, r.text); if (error) assert.equal(r.error, error, r.text); return r; };
 let passed = 0;
+// Waits, in real time (the test clock is frozen), until a hook has been reached. A hook that never fires fails that test within seconds, so ALL mode goes on.
+const until = async (ready, what, ms = 3000) => { const end = performance.now() + ms; while (!ready()) { if (performance.now() > end) throw new Error('the hook was never reached: ' + what); await new Promise(r => setImmediate(r)); } };
+await assert.rejects(until(() => false, 'self-check', 20), /never reached: self-check/);
 async function t(name, fn) { clock = T0; mail = []; mailMode = 'ok'; onMail = null; try { await fn(); passed++; } catch (e) { e.message = '[' + name + '] ' + e.message; if (process.env.ALL) { console.log('FAIL', e.message.slice(0, 400).replace(/\n/g, ' ')); process.exitCode = 1; } else throw e; } }
 
 // A code entered on the remaining contact, for a lost contact of kind `lost`.
@@ -265,11 +268,13 @@ await t('bad input, unknown routes, wrong methods and cross-site requests', asyn
   expect(await b.call(R, {kind: 'phone', value: NEW.phone}, 'POST', {'Content-Type': 'text/plain'}), 415, 'expected_json');
   expect(await b.call(R + '/nope', {}), 404); expect(await b.call(R + '/start'), 404);
   expect(await b.call(R + '/cancel'), 405); expect(await b.call(R, {}, 'PUT'), 405); expect(await b.call(R + '/complete', {}, 'DELETE'), 405);
-  const before = h.world();
+  // Recoveries, contacts, members, sessions, allowances and the proof (the challenges) are all compared, right after the six cross-site requests.
+  const state = () => h.world() + JSON.stringify(h.sql.prepare('SELECT * FROM account_challenges ORDER BY rowid').all()), before = state();
   for (const p of ['', '/code', '/check', '/new-code', '/complete', '/cancel']) expect(await b.call(R + p, {kind: 'phone', value: NEW.phone, code: '123456'}, 'POST', {origin: 'https://evil.test'}), 403, 'origin_mismatch');
-  const ben = await h.as('ben', {checkedAt: T0}), mark = h.world();
+  assert.equal(state(), before, 'cross-site requests changed nothing: no proof used, no allowance charged, no row written'); assert.equal(h.rows(), 0);
+  const ben = await h.as('ben', {checkedAt: T0}), mark = state();
   expect(await ben.call('/api/account/members/' + h.ids.ava + '/recovery/cancel', {}, 'POST', {origin: 'https://evil.test'}), 403, 'origin_mismatch');
-  assert.equal(h.world(), mark); assert.equal(h.rows(), 0); assert.equal(JSON.parse(before)[0].length, 0);
+  assert.equal(state(), mark); assert.equal(h.rows(), 0);
   h.env.FIELD_AUTH_SECRET = 'short'; expect(await b.call(R, {kind: 'phone', value: NEW.phone}), 503, 'sign_in_unavailable');
 });
 
@@ -372,7 +377,7 @@ await t('the start is handed to waitUntil before the notice goes, until the requ
     clock = T0; mail = []; mailMode = 'ok'; const h = makeHost(), b = await proof(await h.as('ava')), held = []; let release, seen = null; mailMode = mode;
     onMail = async body => { if (!Array.isArray(body)) return; seen = held.length; await new Promise(r => { release = r; }); };
     const reply = W.authContactsRequest(new Request(origin + R, {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: [...b.jar].map(([k, v]) => k + '=' + v).join('; ')}, body: JSON.stringify({kind: 'phone', value: NEW.phone})}), h.env, {waitUntil: p => held.push(p)});
-    while (!release) await new Promise(r => setImmediate(r));
+    await until(() => release, 'the notice mail');
     assert.equal(seen, 1); onMail = null; let done = false; held[0].then(() => { done = true; }); await new Promise(r => setImmediate(r)); assert.equal(done, false); assert.equal(h.row().state, 'pending');
     release(); await held[0]; assert.equal(h.row().state, state); await reply;
   };
@@ -632,7 +637,7 @@ await t('an address is dropped only once another was accepted; a notice refused 
   clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(mail.length, 40); assert.equal(new Set(singles().map(to)).size, 33); assert.equal(JSON.parse(h.row().notice_to).length, 33);
   // The Worker dies after a refusal and an acceptance: the refused one is already dropped and will be reported.
   [h, b] = await prep(); let seen = 0; onMail = async body => { if (Array.isArray(body)) return 422; seen++; if (seen === 1) return 422; if (seen === 3) await new Promise(() => {}); };
-  await complete(b, '246802', {hold: true}); while (seen < 3) await new Promise(r => setImmediate(r)); assert.equal(JSON.parse(h.row().notice_to).length, 1); assert.deepEqual([h.row().notice_refused, h.row().notice_accepted], [1, 1]); onMail = null;
+  await complete(b, '246802', {hold: true}); await until(() => seen >= 3, 'three mails'); assert.equal(JSON.parse(h.row().notice_to).length, 1); assert.deepEqual([h.row().notice_refused, h.row().notice_accepted], [1, 1]); onMail = null;
 });
 await t('a call starts only if its full timeout ends inside 30 seconds', async () => {
   for (const [took, calls] of [[17_999, 2], [18_000, 1]]) {
@@ -664,7 +669,7 @@ await t('a retry sends only to the addresses still open, with the same keys, and
   // The Worker dies half way: what was done is kept.
   clock = T0; mail = []; onMail = null; const g = makeHost(), c = await opened(g); await ready(g, c); mail = []; let seen = 0;
   onMail = async body => { if (Array.isArray(body)) return 422; if (++seen === 2) await new Promise(() => {}); };
-  await complete(c, '246802', {hold: true}); while (seen < 2) await new Promise(r => setImmediate(r));
+  await complete(c, '246802', {hold: true}); await until(() => seen >= 2, 'two mails');
   assert.equal(JSON.parse(g.row().notice_to).length, 2); onMail = null; mail = []; clock += 15 * MIN; await W.authRecoveryTick(g.env); assert.equal(singles().length, 2); assert.equal(notices().length, 0); assert.notEqual(g.row().notice_sent_at, null);
   // Given up after seven days with one still open.
   clock = T0; mail = []; const k = makeHost(), d = await opened(k); await ready(k, d); answers(422, {'ben@example.com': 500}); expect(await complete(d), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authRecoveryTick(k.env)); assert.equal(k.rows(), 0); onMail = null;
@@ -925,7 +930,8 @@ await t('both code sends use the existing limits: 60 seconds, five an hour, thre
   h.sql.exec('UPDATE account_challenges SET used_at=1'); for (let i = 0; i < 6; i++) { clock += 61_000; await b.call(R + '/code', {kind: 'phone'}); h.sql.exec('UPDATE account_challenges SET used_at=1'); } assert.equal(n(), 5, 'five an hour'); assert.equal(expect(await b.call(R + '/code', {kind: 'phone'}), 429).json.retryAt, new Date(T0 + HOUR).toISOString());
   clock = T0; const g = makeHost(), c = await opened(g); clock = DUE; await proof(c);
   const m = () => g.n("SELECT count(*) n FROM account_challenges WHERE purpose='recovery_new'"); expect(await c.call(R + '/new-code', {}), 202); assert.equal(expect(await c.call(R + '/new-code', {}), 429, 'too_many_requests').json.retryAt, new Date(DUE + MIN).toISOString()); assert.equal(m(), 1);
-  for (let i = 0; i < 8; i++) { clock += 61_000; await c.call(R + '/new-code', {}); g.sql.exec("UPDATE account_challenges SET used_at=1 WHERE purpose='recovery_new'"); } assert.equal(m(), 5, 'five an hour on the new contact');
+  for (let i = 0; i < 8; i++) { clock += 211_000; await c.call(R + '/new-code', {}); // 3.5 minutes apart: a member's own requests count for the whole ten minutes, used or not
+    g.sql.exec("UPDATE account_challenges SET used_at=1 WHERE purpose='recovery_new'"); } assert.equal(m(), 5, 'five an hour on the new contact');
   clock = T0; mail = []; const k = makeHost(), d = await k.as('ava'); k.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES('site:all','hour',?,60,1,?)").run(Math.floor(T0 / HOUR) * HOUR, END);
   assert.equal(expect(await d.call(R + '/code', {kind: 'phone'}), 429, 'too_many_requests').json.retryAt, new Date(T0 + HOUR).toISOString()); assert.equal(mail.length, 0, 'site cap');
   // The new contact held by someone else by now, or its holder asking for codes: the same answers as a free one.

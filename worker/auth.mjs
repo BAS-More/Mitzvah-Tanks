@@ -306,11 +306,24 @@ function authKnownSql(q, d) {
     'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
 }
 
+// The member's own limits for one contact, as a condition on their own recorded requests ('member:' scope): none in the last
+// 60 s, fewer than three in the last ten minutes (the life of a code), and under the hour and day caps.
+function authOwnOk(q, d) {
+  const scope = 'member:' + d.memberMac;
+  const since = ms => "(SELECT COALESCE(SUM(count),0) FROM account_send_counts WHERE scope=" + q(scope) + " AND window='minute' AND bucket>" + q(d.now - ms) + ')';
+  const total = (window, bucket) => '(SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0))';
+  // The address limit does not depend on the contact, but a request it refuses is not one of the member's own: it is not recorded.
+  const address = () => d.addressMac ? ' AND (SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q('addr:' + d.addressMac) + " AND window='hour' AND bucket=" + q(d.hourBucket) + '),0))<' + q(authAddressHourMax) : '';
+  return since(authResendMs) + '=0 AND ' + since(authCodeMs) + '<' + q(authLiveMax) + ' AND ' + total('hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + total('day', d.dayBucket) + '<' + q(authDayMax) + address();
+}
+
 // One batch (one transaction) holds every limit check and write, so concurrent requests
 // cannot both slip under a limit. The challenge row is inserted only if the rolling 60 s,
 // three-live, per-hour and per-day limits all pass; counters move only if it was inserted,
 // and the site counters only if a delivery was reserved (a known contact, under the site caps).
 // Known and unknown contacts run the same statements, differing only in bound values.
+// A signed-in member's own-contact request is the exception to "only if inserted": it is recorded under the member's own
+// 'member:' scope whenever their own limits and the address limit pass, even if the shared limits then make no challenge.
 function authStartStatements(env, d) {
   const params = [];
   const q = value => { params.push(value); return '?'; };
@@ -328,6 +341,7 @@ function authStartStatements(env, d) {
     '(SELECT count(*) FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL)<' + q(authLiveMax) + ' AND ' +
     count('contact:' + d.contactMac, 'hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + count('contact:' + d.contactMac, 'day', d.dayBucket) + '<' + q(authDayMax) +
     (d.addressMac ? ' AND ' + count('addr:' + d.addressMac, 'hour', d.hourBucket) + '<' + q(authAddressHourMax) : '') +
+    (d.memberMac ? ' AND ' + authOwnOk(q, d) : '') +
     ' RETURNING id,member_id,invite_id,deliver';
   const statements = [env.DB.prepare(insert).bind(...params)];
   const bump = (scope, window, bucket, lifetime, onlyDelivered) =>
@@ -335,6 +349,20 @@ function authStartStatements(env, d) {
       (onlyDelivered ? ' AND deliver=1' : '') + ') ON CONFLICT(scope,window,bucket) DO UPDATE SET count=count+1,updated_at=excluded.updated_at')
       .bind(scope, window, bucket, d.now, bucket + lifetime + authHourMs, d.id);
   statements.push(bump('contact:' + d.contactMac, 'hour', d.hourBucket, authHourMs, false), bump('contact:' + d.contactMac, 'day', d.dayBucket, authDayMs, false));
+  // This member's own request for this contact is recorded whenever their own limits let it through, whether or not the shared
+  // limits then let a challenge be made: what they are told depends on their own requests alone. A 'minute' row per request
+  // (its time is the bucket) serves the 60 second and three-live rules. The hour and day counters follow it, each only if the
+  // statement just before it changed a row (changes()), so they move exactly when the request was recorded.
+  if (d.memberMac) {
+    const own = 'member:' + d.memberMac;
+    const ownParams = [];
+    const oq = value => { ownParams.push(value); return '?'; };
+    statements.push(env.DB.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) SELECT " + [oq(own), "'minute'", oq(d.now), '1', oq(d.now), oq(d.now + authCodeMs)].join(',') + ' WHERE ' + authOwnOk(oq, d)).bind(...ownParams));
+    const marked = (window, bucket, lifetime) => env.DB.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) SELECT ?,?,?,1,?,? WHERE changes()>0 ON CONFLICT(scope,window,bucket) DO UPDATE SET count=count+1,updated_at=excluded.updated_at")
+      .bind(own, window, bucket, d.now, bucket + lifetime + authHourMs);
+    statements.push(marked('hour', d.hourBucket, authHourMs), marked('day', d.dayBucket, authDayMs));
+  }
+  // After the member's own rows: their check of the address limit must see the count the challenge insert saw.
   if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
@@ -345,7 +373,8 @@ function authStartStatements(env, d) {
 // When a signed-in person's send is refused: the time to try again (ms), or null when no limit refuses it. It is read in the
 // same batch, just before authStartStatements, from the same limits. An own verified contact (check, recovery) is judged by
 // its own counts. A new contact value may be another person's, so its per-contact limits are judged only by codes this member
-// asked for: what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address
+// asked for, counted per member and contact for the whole hour and day (the challenge rows are cleaned up long before):
+// what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address
 // and site limits do not depend on the contact. A send refused only by other people's use keeps the plain reply.
 function authLimitStatement(env, d) {
   const params = [];
@@ -353,16 +382,17 @@ function authLimitStatement(env, d) {
   const full = (scope, window, bucket, max, until) =>
     'CASE WHEN COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0)>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END';
   const mine = d.purpose === 'contact' || d.purpose === 'recovery_new';
-  const rows = () => ' FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + (mine ? ' AND session_id IN (SELECT id FROM account_sessions WHERE member_id=' + q(d.memberId) + ')' : '');
-  const used = (window, bucket, max, until) => mine
-    ? 'CASE WHEN (SELECT count(*)' + rows() + ' AND created_at>=' + q(bucket) + ')>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END'
-    : full('contact:' + d.contactMac, window, bucket, max, until);
+  const rows = () => ' FROM account_challenges WHERE contact_mac=' + q(d.contactMac);
+  const own = () => ' FROM account_send_counts WHERE scope=' + q('member:' + d.memberMac) + " AND window='minute'";
+  const used = (window, bucket, max, until) => full((mine ? 'member:' + d.memberMac : 'contact:' + d.contactMac), window, bucket, max, until);
   const hourEnd = d.hourBucket + authHourMs, dayEnd = d.dayBucket + authDayMs;
   // A send stopped by a site limit still starts the 60 seconds.
   const site = end => Math.max(end, d.now + authResendMs);
   const times = [
-    'COALESCE((SELECT max(created_at)+' + q(authResendMs) + rows() + ' AND created_at>' + q(d.now - authResendMs) + '),0)',
-    'COALESCE((SELECT expires_at' + rows() + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)',
+    mine ? 'COALESCE((SELECT max(bucket)+' + q(authResendMs) + own() + ' AND bucket>' + q(d.now - authResendMs) + '),0)'
+      : 'COALESCE((SELECT max(created_at)+' + q(authResendMs) + rows() + ' AND created_at>' + q(d.now - authResendMs) + '),0)',
+    mine ? 'COALESCE((SELECT bucket+' + q(authCodeMs) + own() + ' AND bucket>' + q(d.now - authCodeMs) + ' ORDER BY bucket DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)'
+      : 'COALESCE((SELECT expires_at' + rows() + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)',
     used('hour', d.hourBucket, authHourMax, hourEnd), used('day', d.dayBucket, authDayMax, dayEnd),
     full('site:all', 'hour', d.hourBucket, authSiteHourMax, site(hourEnd)), full('site:all', 'day', d.dayBucket, authSiteDayMax, site(dayEnd))
   ];
@@ -405,6 +435,7 @@ async function authSendCode(request, env, ctx, d) {
     browserMac: await authMac(env, 'browser', secret),
     codeMac: await authMac(env, 'code', id + ':' + code),
     addressMac: address ? await authMac(env, 'address', address) : null,
+    memberMac: d.sessionId && (d.purpose === 'contact' || d.purpose === 'recovery_new') ? await authMac(env, 'member', d.memberId + ':' + contact.kind + ':' + contact.value) : null,
     hourBucket: Math.floor(now / authHourMs) * authHourMs,
     dayBucket: Math.floor(now / authDayMs) * authDayMs,
     job: await authJobDraft(env, contact, id, code)
@@ -418,7 +449,10 @@ async function authSendCode(request, env, ctx, d) {
   // Refused by a limit: the same reply. A browser with no challenge cookie gets a decoy of the
   // same shape (it never matches a stored challenge); one that has a cookie keeps its live one.
   if (!saved) {
-    const decoy = authCookieValue(request, authChallengeCookie) ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
+    // Anonymous: a browser that already holds a challenge keeps it (a double click must not replace a live one), so a refused send
+    // shows as "no Set-Cookie" there: a known signal that someone asked for this contact recently. A signed-in own-contact request
+    // (memberMac) always gets the decoy, so its reply looks exactly like an accepted one.
+    const decoy = authCookieValue(request, authChallengeCookie) && !send.memberMac ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
     return authReply({sent: true}, 202, decoy);
   }
   if (saved.deliver === 1) {
@@ -465,8 +499,10 @@ async function authVerify(request, env) {
     const token = authRandomToken();
     const [made, claim] = await env.DB.batch([authClaimSession(env, id, contactValue, await authSha256Hex(token), now), env.DB.prepare('UPDATE account_challenges SET used_at=CASE WHEN purpose=\'invite\' THEN NULL ELSE ? END,verified_at=? WHERE ' + live +
       " AND purpose IN ('signin','invite') AND (member_id IS NOT NULL OR invite_id IS NOT NULL)" +
+      // An invite proof is recorded only while its invitation is still pending and unexpired, so it is refused here, not at redemption.
+      " AND (invite_id IS NULL OR EXISTS (SELECT 1 FROM crew_invites i WHERE i.id=account_challenges.invite_id AND i.status='pending' AND i.expires_at>?))" +
       ' AND (member_id IS NULL OR EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=account_challenges.member_id AND k.kind=account_challenges.contact_kind AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=account_challenges.created_at)) RETURNING purpose,member_id')
-      .bind(now, now, id, now, contactValue)]);
+      .bind(now, now, id, now, new Date(now).toISOString(), contactValue)]);
     const claimed = claim.results?.[0];
     if (claimed) {
       if (claimed.purpose === 'invite') return authReply({verified: true}, 200);
@@ -581,9 +617,12 @@ async function authSignOutEverywhere(request, env) {
 const authHeartbeatFreshS = 60;
 const authClaimTries = 10;
 
+const authRelayTokenShape = /^[!-~]{32,512}$/;
 export function authRelayReady(env) {
   const token = env?.FIELD_AUTH_RELAY_TOKEN;
-  if (typeof token !== 'string' || token.length < authSecretMin || !authSecretReady(env)) return false;
+  // The same shape authRelayAuthorized accepts from the relay (32 to 512 printable ASCII characters, no space), so a token
+  // that makes WhatsApp available is always one the relay can present.
+  if (typeof token !== 'string' || !authRelayTokenShape.test(token) || !authSecretReady(env)) return false;
   for (const name of Object.keys(env)) {
     if (name !== 'FIELD_AUTH_RELAY_TOKEN' && authOtherSecretName.test(name) && env[name] === token) return false;
   }
@@ -592,7 +631,7 @@ export function authRelayReady(env) {
 
 // Constant time: both sides are hashed to equal length before the byte-wise comparison.
 export async function authRelayAuthorized(request, env) {
-  const provided = (request.headers.get('Authorization') || '').match(/^Bearer ([^\s]{32,512})$/);
+  const bearer = /^Bearer (.*)$/.exec(request.headers.get('Authorization') || ''), provided = bearer && authRelayTokenShape.test(bearer[1]) ? bearer : null;
   if (!provided || !authRelayReady(env)) return false;
   const [left, right] = await Promise.all([authSha256Hex(env.FIELD_AUTH_RELAY_TOKEN), authSha256Hex(provided[1])]);
   return authEqual(left, right);
@@ -660,7 +699,7 @@ const authJobErase = "UPDATE account_code_jobs SET status='expired',sealed_phone
 // Sign-in and check: the phone is still a verified contact of the member, not re-verified since the
 // challenge (the same binding as verify). Check and own contact: the session that asked is still live, so
 // signing out stops delivery; the same for both codes of a contact replacement. Own contact: nobody else holds the phone. Contact link: the unverified
-// contact with a live link, not replaced since the challenge. Invite challenges have no member.
+// contact with a live link, not replaced since the challenge. Invite challenges have no member; their invitation must still be pending and unexpired.
 function authClaimRules(q, phone, now) {
   const own = () => "EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=c.member_id AND k.kind='phone' AND k.value=" + q(phone);
   const verified = () => own() + ' AND k.verified_at IS NOT NULL AND k.verified_at<=c.created_at)';
@@ -668,7 +707,9 @@ function authClaimRules(q, phone, now) {
   const free = () => "NOT EXISTS (SELECT 1 FROM account_contacts k WHERE k.kind='phone' AND k.value=" + q(phone) + ' AND k.member_id<>c.member_id)';
   const link = () => own() + ' AND k.verified_at IS NULL AND k.created_at<=c.created_at AND k.link_hash IS NOT NULL AND k.link_expires_at>' + q(now) + ')';
   const active = "EXISTS (SELECT 1 FROM account_members m WHERE m.id=c.member_id AND m.status='active')";
-  return "((c.purpose='invite' AND c.member_id IS NULL) OR (" + active + ' AND (' + [
+  // An invite challenge: the invitation it was made for is still pending and unexpired (checked now, as at verify and redeem).
+  const invite = "(c.purpose='invite' AND c.member_id IS NULL AND EXISTS (SELECT 1 FROM crew_invites i WHERE i.id=c.invite_id AND i.status='pending' AND i.expires_at>" + q(new Date(now).toISOString()) + '))';
+  return '(' + invite + ' OR (' + active + ' AND (' + [
     "(c.purpose='signin' AND " + verified() + ')',
     "(c.purpose='check' AND " + verified() + ' AND ' + session() + ')',
     "(c.purpose='contact' AND c.session_id IS NOT NULL AND " + session() + ' AND ' + free() + ')',
@@ -912,6 +953,9 @@ async function authOwnContactVerify(request, env, session, contact, code) {
       ' AND ' + authFreeSql(q, contact, member) + ' RETURNING id'),
     authSql(env, q => 'DELETE FROM account_sessions WHERE member_id=' + q(member) + ' AND ' + replaces(q) + ' RETURNING id'),
     authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ' WHERE used_at IS NULL AND member_id=' + q(member) + ' AND ' + replaces(q)),
+    // A second contact: checks made under the one-contact rule end, so the next one goes to the other contact. Before the insert below.
+    authSql(env, q => 'UPDATE account_sessions SET checked_at=NULL WHERE member_id=' + q(member) + ' AND ' + done(q) +
+      ' AND NOT EXISTS (SELECT 1 FROM account_contacts o WHERE o.member_id=' + q(member) + ' AND o.kind=' + q(contact.kind) + ' AND o.verified_at IS NOT NULL)'),
     ...(contact.kind === 'email' ? [authSql(env, q => 'UPDATE account_members SET email=' + q(contact.value) + ' WHERE id=' + q(member) + ' AND ' + done(q))] : []),
     authSql(env, q => 'UPDATE account_contacts SET value=' + q(contact.value) + ',verified_at=' + q(now) + ',created_at=' + q(now) + ',link_hash=NULL,link_expires_at=NULL WHERE member_id=' + q(member) + ' AND kind=' + q(contact.kind) + ' AND ' + done(q)),
     authSql(env, q => 'INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) SELECT ' + [q(member), q(contact.kind), q(contact.value), q(now), q(now)].join(',') +
@@ -1005,6 +1049,8 @@ async function authLinkRedeem(request, env) {
     authSql(env, q => 'INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at,signed_in_kind) SELECT h.id,' + [q(sessionHash), 'm.id', q(now), q(now), q(now + authTotalMs)].join(',') +
       ',CASE WHEN NOT EXISTS (SELECT 1 FROM account_contacts o WHERE o.member_id=m.id AND o.verified_at IS NOT NULL) THEN ' + q(now) + ' END,h.contact_kind' + tables + open(q) + ' RETURNING id'),
     authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ',verified_at=' + q(now) + ' WHERE id=' + q(row.id) + ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.token_hash=' + q(sessionHash) + ')'),
+    // As for an own second contact: checks that other sessions made under the one-contact rule end.
+    authSql(env, q => 'UPDATE account_sessions SET checked_at=NULL WHERE member_id=' + q(row.member_id) + ' AND token_hash<>' + q(sessionHash) + ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.token_hash=' + q(sessionHash) + ')'),
     authSql(env, q => 'UPDATE account_contacts SET verified_at=' + q(now) + ',link_hash=NULL,link_expires_at=NULL WHERE link_hash=' + q(hash) + ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.token_hash=' + q(sessionHash) + ')')
   ]);
   if (!result[0].results?.length) return authMiss(env, row.id);

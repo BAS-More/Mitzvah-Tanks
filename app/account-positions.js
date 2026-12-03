@@ -17,8 +17,9 @@ function forgetAccountPositions(){
 }
 async function readAccountPositions(){
   const seq=++accountPositionRead;
-  const data=await api('positions');
+  const data=await api('positions',{limit:accountSignInTimeoutMs});
   if(!currentAdmin()||seq!==accountPositionRead)return false;
+  if(!Array.isArray(data.positions)||!Array.isArray(data.features))throw new Error('unreadable');
   accountPositions=data.positions;accountFeatures=data.features;
   return true;
 }
@@ -51,19 +52,22 @@ function accountPositionForm(){
     }).join('')+'</details>';
   }).join('');
   const bases={organiser:'Organiser',driver:'Driver',bochur:'Bochur'};
-  host.innerHTML='<form id="position-form"><h3>'+e(creating?'New custom position':position.name)+'</h3><div class="position-fields">'+
+  host.innerHTML='<form id="position-form" data-version="'+e(String(position.version??''))+'"><h3>'+e(creating?'New custom position':position.name)+'</h3><div class="position-fields">'+
     field('Position name','<input name="positionName" required maxlength="80" value="'+e(position.name)+'">')+
     field('Home workspace','<select name="baseRole"'+(creating?'':' disabled')+'>'+scopeOptions(bases,position.baseRole)+'</select>')+
     field('Tank ID (optional)','<input name="tank" maxlength="80" pattern="[A-Za-z0-9_\\-]{1,80}" title="Use the tank ID with letters, numbers, hyphens or underscores." value="'+e(position.tank||'')+'" placeholder="All tanks">')+
     '</div><h3>Feature permissions</h3><p>Choose an access level and which records it covers. Permissions for practice-only workflows are saved for when those workflows go live.</p>'+
     allRows+'<div class="actions"><button class="primary" type="submit">Save position</button></div></form>';
 }
+function positionPickerOptions(){
+  return accountPositionOptions(accountPositionSelection)+(accountPositionSelection==='new'?'<option value="new" selected>New custom position</option>':'');
+}
 function paintPositionSettings(){
   const host=document.getElementById('positions-content');if(!host||!currentAdmin())return;
   const old=document.getElementById('position-feedback');if(old)old.textContent='';
   if(!accountPositions.some(x=>x.id===accountPositionSelection)&&accountPositionSelection!=='new')accountPositionSelection='admin';
   host.innerHTML='<div class="position-toolbar"><label>Position to edit<select id="position-picker" aria-label="Position to edit">'+
-    accountPositionOptions(accountPositionSelection)+(accountPositionSelection==='new'?'<option value="new" selected>New custom position</option>':'')+
+    positionPickerOptions()+
     '</select></label><button type="button" data-add-position>Create position</button></div><div id="position-editor"></div>';
   accountPositionForm();
 }
@@ -76,7 +80,8 @@ async function showAccountPositions(){
   try{if(await readAccountPositions())paintPositionSettings()}catch(err){
     if(err.status===401||err.status===403){loadSession();return}
     const h=document.getElementById('positions-content');
-    if(h)h.innerHTML='<p>Positions could not be loaded.</p><button type="button" data-reload-positions>Try again</button>';
+    if(h)h.innerHTML='<button type="button" data-reload-positions>Try again</button>';
+    const said=document.getElementById('position-feedback');if(said)said.textContent='Positions could not be loaded.'; // the live line, so it is announced
   }
 }
 async function saveAccountPosition(form){
@@ -92,30 +97,45 @@ async function saveAccountPosition(form){
   const payload={name:fields.positionName.value.trim(),tank:fields.tank.value.trim(),grants};
   if(!payload.name){fields.positionName.focus();return}
   if(creating)payload.baseRole=fields.baseRole.value;
-  else payload.version=original.version;
+  else payload.version=Number(form.dataset.version); // the version this form was drawn from: the list may have been read again since
   // The message line is not part of the form, so it survives the repaint and its text change is announced.
-  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper();
+  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper(),who=account.id;
+  let held=[];
   feedback.textContent='';save.disabled=true;
   try{
-    const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload)});
-    if(!form.isConnected||!currentAdmin())return;
-    accountPositionSelection=result.position.id;
+    const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload),limit:accountSignInTimeoutMs});
+    if(!result.position)throw new Error('unreadable');
+    if(!feedback.isConnected||!currentAdmin()||account.id!==who)return;
     // Use the acknowledged record immediately, even if a later refresh is unavailable.
     accountPositions=accountPositions.filter(p=>p.id!==result.position.id).concat(result.position);
+    if(!form.isConnected){ // another position was opened meanwhile: its form stays
+      const picker=document.getElementById('position-picker');if(picker)picker.innerHTML=positionPickerOptions();
+      feedback.textContent=result.position.name+' was saved.';return;
+    }
+    accountPositionSelection=result.position.id;
     paintPositionSettings();
     feedback.textContent='Position saved.';back(document.querySelector('#position-form [type="submit"]'));
   }catch(err){
-    if(!form.isConnected)return;
+    const unknown=accountSignInUnknown(err.status,err.message);
+    if(!form.isConnected){
+      // Another position was opened meanwhile: say what became of this one, without touching that form.
+      if(feedback.isConnected&&account?.id===who&&currentAdmin())feedback.textContent=unknown?'It is not known whether '+payload.name+' was saved. Open it again to check.':payload.name+' could not be saved. Open it again to try once more.';
+      return;
+    }
+    if(unknown){feedback.textContent='It is not known whether the position was saved. Your edits are still here. Open Settings in a new tab to check before you save again.';return}
     if(err.message==='check_required'){feedback.textContent='The extra check was not completed. Nothing changed. Your edits are still here.';return}
     if(err.status===401||err.status===403){loadSession();return}
     if(err.message==='stale_version'){
-      try{if(await readAccountPositions()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}
+      // The list may arrive after another position was opened: then that form and what is typed in it stay.
+      held=[...form.elements].filter(el=>!el.disabled);for(const el of held)el.disabled=true; // nothing can be typed that the latest settings would replace
+      const here=()=>form.isConnected&&accountPositionSelection===original?.id;
+      try{if(await readAccountPositions()&&here()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{if(here())feedback.textContent='This position has changed. Reopen Settings before saving again.'}
     }else{
       const messages={reserved_position_name:'That name is reserved for a default position.',duplicate_position_name:'A position with that name already exists. Choose another name.',invalid_tank:'Use a tank ID made up of letters, numbers, hyphens or underscores.'};
       feedback.textContent=messages[err.message]||'The position could not be saved. Check its name and permissions, then try again.';
     }
   }finally{
-    save.disabled=false;
+    save.disabled=false;for(const el of held)el.disabled=false;
     // Disabling the focused Save button dropped focus; the repaint path above already moved it to the message.
     if(save.isConnected)back(save);
   }

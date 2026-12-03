@@ -28,7 +28,8 @@ dialog{border:1px solid var(--line);border-radius:12px;padding:1.25rem;width:min
 <script>
 const roles={admin:'Admin',organiser:'Organiser',driver:'Driver',bochur:'Bochur'};
 const main=document.getElementById('main');
-let account=null,members=[],sessionRead=0,membersRead=0;
+let account=null,members=[],sessionRead=0,membersRead=0,sessionReading=0;
+let lastAccount=null,sessionUnread=false; // who the last readable session was for; true while someone was signed in but the session cannot be read
 const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function field(label,html){return '<label>'+e(label)+html+'</label>'}
 // After the page body is replaced: name the page in the title and move focus to its heading, so a keyboard or screen reader user starts at the top.
@@ -57,7 +58,7 @@ function dialog(title,html){
 async function api(path,options={}){
   const headers=options.body?{'Content-Type':'application/json'}:{};
   const response=await accountSignInFetch('/api/account/'+path,{cache:'no-store',credentials:'same-origin',...options,headers});
-  let result={};try{result=await response.json()}catch{}
+  let result={};try{result=await response.json()}catch(err){if(response.ok)throw err} // an answer cut short is a failed request
   if(!response.ok){const err=new Error(result.error||'request_failed');err.status=response.status;throw err}
   return result;
 }
@@ -112,8 +113,9 @@ function memberRows(){
 async function loadMembers(){
   const key=++membersRead;
   try{
-    const [result,loadedPositions]=await Promise.all([api('members'),readAccountPositions()]);
+    const [result,loadedPositions]=await Promise.all([api('members',{limit:accountSignInTimeoutMs}),readAccountPositions()]);
     if(!loadedPositions||key!==membersRead||!currentAdmin())return;
+    if(!Array.isArray(result.members))throw new Error('unreadable');
     members=result.members;memberRows();
   }catch(err){
     if(key!==membersRead)return;
@@ -137,14 +139,14 @@ async function updateMember(button,revoke){
   const back=focusKeeper();
   for(const control of row.querySelectorAll('button,select'))control.disabled=true;
   try{
-    await api('members',{method:'PATCH',body:JSON.stringify(payload)});
+    await api('members',{method:'PATCH',body:JSON.stringify(payload),limit:accountSignInTimeoutMs});
     if(account?.id===m.id){await loadSession();return}
     await loadMembers();notice('Access updated for '+(m.name||m.email)+'.');
   }catch(err){
     if(err.message==='check_required'){notice('The extra check was not completed. Nothing changed.');return}
     if(err.status===401||err.status===403){await loadSession();return}
     const notices={stale_version:'Another Admin changed this account. The current details have been reloaded.',last_admin:'Keep at least one active Admin. Assign another Admin before changing this account.'};
-    await loadMembers();notice(notices[err.message]||'Access could not be updated. Check the current details and try again.');
+    await loadMembers();notice(accountSignInUnknown(err.status,err.message)?'It is not known whether the access of '+(m.name||m.email)+' was changed. Check the details below before you try again.':notices[err.message]||'Access could not be updated. Check the current details and try again.');
   }finally{for(const control of row.querySelectorAll('button,select'))control.disabled=false;memberFocus(m.id,revoke?'data-revoke-member':'data-save-member',back)}
 }
 function renderHome(){
@@ -167,25 +169,40 @@ function renderHome(){
   loadFieldHome();
   if(r==='admin'){loadMembers();if(location.hash==='#members')document.getElementById('members-heading')?.scrollIntoView()}
 }
+// Every way a session ends comes here. lastAccount stays: whoever signs in next is compared with it.
+function accountSessionOver(){
+  if(typeof fieldOfflineLock==='function')fieldOfflineLock();
+  sessionRead++;sessionUnread=false;account=null;members=[];membersRead++;
+  forgetAccountPositions();accountInviteForgetAdmin();accountRecoveryForget();
+}
 async function loadSession(onlyChanges=false){
   const key=++sessionRead;
+  sessionReading++;
   try{
-    const result=await api('session');if(key!==sessionRead)return;
-    const previous=account;
-    account=result.account;
-    accountRecoverySeen(account?.role==='admin'?(result.recovery||null):null);
-    if(previous&&(previous.id!==account?.id||account?.status!=='active'||previous.role!==account?.role))fieldOfflineLock();
+    const writes=accountRecoveryWrites;
+    const result=await api('session',{limit:accountSignInTimeoutMs});if(key!==sessionRead)return;
+    if(!result.account)throw new Error('unreadable'); // nobody signed in is a 401
+    const previous=account,before=previous||lastAccount;
+    account=lastAccount=result.account;sessionUnread=false;accountSignInOver=false;accountSignInDropDialogs(account.id);
+    const changed=before&&(before.subject!==account.subject||(before.role==='admin'&&(account.role!=='admin'||account.status!=='active')));
+    if(changed)accountRecoveryForget(); // before the new person's own request is taken in
+    if(changed||writes===accountRecoveryWrites)accountRecoverySeen(account.role==='admin'?(result.recovery||null):null); // not what was read before a request changed it
+    if(before&&(before.id!==account.id||account.status!=='active'||before.role!==account.role))fieldOfflineLock();
     if(onlyChanges&&previous&&account&&['id','subject','name','email','status','role','version','positionId','positionName'].every(key=>previous[key]===account[key]))return;
-    if(previous&&(previous.subject!==account?.subject||(previous.role==='admin'&&(account?.role!=='admin'||account.status!=='active')))){forgetAccountPositions();accountInviteForgetAdmin();accountRecoveryForget()}
+    if(changed){forgetAccountPositions();accountInviteForgetAdmin()}
     if(location.pathname.replace(/\/$/,'')==='/join'){signout(!!account);accountInviteJoin(account);return}
     if(account?.role!=='admin'||account.status!=='active'){members=[];membersRead++}
     if(account?.status==='active'&&Object.hasOwn(roles,account.role))renderHome();else renderAccess();
   }catch(err){
     if(key!==sessionRead)return;
-    fieldOfflineLock();members=[];membersRead++;account=null;forgetAccountPositions();accountInviteForgetAdmin();accountRecoveryForget();
+    const shown=!account&&!!main.querySelector('[data-refresh]'); // this failure is on screen already
+    if(err.status===401||err.status===403)accountSessionOver();
+    else{ // says nothing about who is signed in: links, drafts and answers on their way stay for the same person
+      sessionUnread=sessionUnread||!!account;members=[];membersRead++;account=null;forgetAccountPositions();
+    }
     if(err.status===401&&location.pathname.replace(/\/$/,'')==='/join'){signout(false);accountInviteJoin(null)}
-    else if(err.status===401)renderAccess();else renderFailure();
-  }
+    else if(err.status===401)renderAccess();else if(!(onlyChanges&&shown))renderFailure();
+  }finally{sessionReading--}
 }
 main.addEventListener('click',async event=>{
   const button=event.target.closest('button');if(!button)return;
@@ -198,10 +215,10 @@ main.addEventListener('input',event=>{if(event.target.id==='member-search')membe
 main.addEventListener('change',event=>{if(event.target.id==='member-filter')memberRows()});
 window.addEventListener('hashchange',()=>{if(account?.status==='active'&&location.pathname.startsWith('/home/'))renderHome()});
 window.addEventListener('pageshow',event=>{if(event.persisted)loadSession()});
-function recheckAccess(){if(document.visibilityState==='visible'&&account)loadSession(true)}
+function recheckAccess(){if(document.visibilityState==='visible'&&(account||sessionUnread))loadSession(true)}
 window.addEventListener('focus',recheckAccess);
 document.addEventListener('visibilitychange',recheckAccess);
-window.setInterval(recheckAccess,30000);
+window.setInterval(()=>{if(!sessionReading)recheckAccess()},30000); // a read on its way ends by itself at the limit
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 loadSession();
 </script>
