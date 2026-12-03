@@ -3,6 +3,8 @@ from harness import server,fixture,member,mail_code,mail_count
 from playwright.sync_api import sync_playwright,expect
 from urllib.parse import urlparse,parse_qs
 import re
+import json
+import http.client
 with server({},members=[member('driver','driver'),member('other','driver')],real=True) as (origin,req),sync_playwright() as api:
  browser=api.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'])
  errs=[]
@@ -101,6 +103,22 @@ with server({},members=[member('driver','driver'),member('other','driver')],real
  expect(np.locator('h1')).to_have_text('Driver home');assert len(session_cookies(nc))==1
  assert np.evaluate("fetch('/api/account/session').then(r=>r.json())")['account']['name']=='Bochur Example'
  old,oldp=plain();oldp.goto(origin);ask(oldp,'bochur@example.invalid');assert mail_count(origin,'bochur@example.invalid')==before,'the replaced address no longer gets codes'
+
+ # A code proved for one invitation is no key to another: same address, first invitation revoked, a second one issued. The old browser state must not redeem the new token.
+ def post(path,body,jar):
+  c=http.client.HTTPConnection(origin.split('//')[1]);c.request('POST',path,json.dumps(body),{'Content-Type':'application/json','Origin':origin,'Cookie':'; '.join(k+'='+v for k,v in jar.items())});r=c.getresponse();text=r.read()
+  for h in r.headers.get_all('Set-Cookie') or []:
+   k,_,v=h.split(';')[0].partition('=')
+   if 'Max-Age=0' in h:jar.pop(k,None)
+   else:jar[k]=v
+  return r.status,(json.loads(text) if text else {})
+ firstid,firsttok=new_invite('twice@example.invalid');jar={}
+ assert post('/api/auth/start',{'contact':'twice@example.invalid','inviteToken':firsttok},jar)[0]==202
+ assert post('/api/auth/verify',{'code':mail_code(origin,'twice@example.invalid')},jar)[0]==200
+ assert req('owner','/api/invites/'+firstid+'/revoke','POST',{})[0]==200
+ _,secondtok=new_invite('twice@example.invalid')
+ st,body=post('/api/invites/redeem',{'token':secondtok,'name':'Twice'},jar);assert (st,body.get('error'))==(403,'wrong_account'),(st,body)
+ assert '__Host-mt_session' not in jar and 'twice@example.invalid' not in str(req('owner','/api/account/members')[1])
  assert not errs,errs
  print('PASS Admin created two separate invitations through actual UI; tokens absent from list endpoint; anonymous sign-in link; redemption without a session refused; revoke through the UI; invitation history accurate. Real sign-in end to end: wrong then right code, Finish setup, retry after a dropped request, used and revoked invitations (410), uninvited and revoked links send nothing, history, contact link. No real emails or WhatsApps sent.')
  browser.close()

@@ -47,6 +47,28 @@ with server({},members=[member('viewer','driver')],real=True) as (url,req):
  s,cookies=post('/api/invites/redeem',{'token':inv['token'],'name':'Cookie Person'},jar)
  assert s==200 and sorted(c.split('=')[0] for c in cookies)==['__Host-mt_challenge','__Host-mt_session'],(s,cookies)  # both Set-Cookie headers reach the browser
  assert 'Max-Age=0' in [c for c in cookies if c.startswith('__Host-mt_challenge')][0]
+with server({},members=[],real=True) as (url,req):
+ def raw(path,headers):
+  c=http.client.HTTPConnection(url.split('//')[1]);c.putrequest('GET',path,skip_host='Host' in headers)
+  for k,v in headers.items():c.putheader(k,v)
+  c.endheaders();r=c.getresponse();r.read();return r.status
+ mail='/__preview/mail?to=x@example.invalid'
+ assert raw(mail,{})==404  # reachable on a direct loopback request (nothing captured yet)
+ for h in ({'X-Forwarded-For':'203.0.113.9'},{'Forwarded':'for=203.0.113.9'},{'X-Forwarded-Host':'evil.example'},{'X-Forwarded-Proto':'https'},{'Host':'evil.example'}):
+  assert raw(mail,h)==403,h  # the mail read-back sits behind the loopback-only check
+# The outbound-call stub is a closed list: only the Resend send is answered; every other request throws, in all three input forms.
+probe="""process.argv.push('--local-admin-fixture','--real-sign-in','--host','127.0.0.1','--port','0');
+const log=[];const server=await import('./scripts/preview.mjs');
+const blocked=async f=>{try{await f();return false}catch(e){return e instanceof TypeError&&/blocks outbound/.test(e.message)}};
+const other='https://example.com/x',resend='https://api.resend.com/emails',body=JSON.stringify({to:['a@example.invalid'],text:'code 123456'});
+const post={method:'POST',body};
+const r={
+ str:await blocked(()=>fetch(other)),url:await blocked(()=>fetch(new URL(other))),req:await blocked(()=>fetch(new Request(other))),
+ resendGet:await blocked(()=>fetch(resend)),resendOtherHost:await blocked(()=>fetch('https://api.resend.com.evil.example/emails',post)),
+ okStr:(await fetch(resend,post)).status,okUrl:(await fetch(new URL(resend),post)).status,okReq:(await fetch(new Request(resend,post))).status};
+console.log(JSON.stringify(r));process.exit(0)"""
+out=subprocess.run(['node','--input-type=module','-e',probe],cwd=ROOT,capture_output=True,timeout=20,text=True)
+got=json.loads(out.stdout.strip().splitlines()[-1]);assert got=={'str':True,'url':True,'req':True,'resendGet':True,'resendOtherHost':True,'okStr':200,'okUrl':200,'okReq':200},(got,out.stderr[-300:])
 r=subprocess.run(['node','scripts/preview.mjs','--host','127.0.0.1','--real-sign-in'],cwd=ROOT,capture_output=True,timeout=5);assert r.returncode!=0 and b'--real-sign-in requires --local-admin-fixture' in r.stderr
 r=subprocess.run(['node','scripts/preview.mjs','--host','0.0.0.0','--local-admin-fixture'],cwd=ROOT,capture_output=True,timeout=2);assert r.returncode!=0 and b'requires a loopback host' in r.stderr
-print('PASS real sign-in mode (anonymous by default, mail captured locally, both cookies delivered, off without its flag), signed-out preview, x-preview-member and platform headers ignored without the fixture flag, fixture session only for an active named member, forwarded and non-loopback fixture rejected')
+print('PASS real sign-in mode (mail read-back refused for forwarded or non-loopback requests, outbound stub closed for string, URL and Request, anonymous by default, mail captured locally, both cookies delivered, off without its flag), signed-out preview, x-preview-member and platform headers ignored without the fixture flag, fixture session only for an active named member, forwarded and non-loopback fixture rejected')
