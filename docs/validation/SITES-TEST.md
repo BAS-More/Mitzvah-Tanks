@@ -1,10 +1,10 @@
-# Private ChatGPT Sites test
+# Private ChatGPT Sites test (earlier pilot)
 
 > **Superseded in part.** This page describes the earlier test of a private ChatGPT Site, before sign-in by code. With phone and email sign-in the site is public. The identity and bypass steps below apply only to that earlier private-Site mode and are marked Superseded. The steps for the public site are in [Publishing phone and email sign-in](../community-operations.md#publishing-phone-and-email-sign-in). Their hosted behaviour is NOT YET VERIFIED.
 
-This test decides whether ChatGPT Sites can host the signed-in pilot. It has not been run. Use a new site with its own empty D1 database and R2 bucket, and sample data only. Leave the existing private version 33 and its database unchanged.
+This test was written to decide whether a private ChatGPT Site could host the pilot that signed people in with ChatGPT. It has not been run, and with sign-in by code it will not be run in this form. Use a new site with its own empty D1 database and R2 bucket, and sample data only. Leave the existing private version 33 and its database unchanged.
 
-OpenAI documents D1, R2, hosted secrets and a bypass token for service calls. Its page lists only an email and a name header for the signed-in visitor. The app before sign-in by code identified people by `oai-authenticated-user-id`, and step 2 settled that. The app now identifies people by a session cookie instead. [OpenAI: data and connections](https://learn.chatgpt.com/docs/sites/data-and-connections)
+OpenAI documents D1, R2, hosted secrets and a bypass token for service calls. Its page lists only an email and a name header for the signed-in visitor. The app before sign-in by code identified people by `oai-authenticated-user-id`, and step 2 was to settle that. The app now identifies people by a session cookie instead. [OpenAI: data and connections](https://learn.chatgpt.com/docs/sites/data-and-connections)
 
 ## Operator steps
 
@@ -49,4 +49,4 @@ Use fictional numbers in `init`, such as `15550100100` for the sender and `15550
 
 A sign-in page can answer with success, so `jobs.py` accepts only the exact job report. `HTTP 302` or `unexpected reply` usually means the gate refused the token.
 
-**Decision.** If identity, jobs, relay or forged identity fails, use a separate Cloudflare deployment. The forged-identity check mattered most while the app trusted that header. It is superseded now, because identity comes from sessions, and no code under `worker`, `app`, `scripts` or `ops` reads an `oai-authenticated-*` header. A pass does not qualify the anonymous visitor form: a private site can intercept it, and one public visitor site sharing this database is undocumented. Review the Sites terms before storing real licences, bank details or visitor information.
+**Decision (private-Site mode).** If identity, jobs, relay or forged identity failed, the plan was a separate Cloudflare deployment. The forged-identity check would have mattered most while the app trusted that header. It is superseded, because identity comes from sessions, and no code under `worker`, `app`, `scripts` or `ops` reads an `oai-authenticated-*` header. A pass would not have qualified the anonymous visitor form: a private site can intercept it, and one public visitor site sharing this database is undocumented. Review the Sites terms before storing real licences, bank details or visitor information.
