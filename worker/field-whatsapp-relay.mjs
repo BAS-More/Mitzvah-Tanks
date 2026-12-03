@@ -18,6 +18,7 @@ async function fieldWAInbound(env,msg,config) {
   const body=raw.trim().slice(0,1000), now=Math.floor(Date.now()/1000), db=env.DB;
   if(/^VERIFY [a-f0-9]{24}$/i.test(body)) {
     if(!config.enabled||!config.allowed.has(phone))return;
+    // activated_at must share created_at's clock (the database), or a first alert can be judged older than consent.
     await db.prepare(`UPDATE field_wa_subscriptions SET state='active',code_hash=NULL,verify_until=NULL,activated_at=unixepoch(),version=version+1
       WHERE phone=? AND state='pending' AND verify_until>=? AND code_hash=? AND EXISTS(
          SELECT 1 FROM account_members a WHERE a.id=member_id AND a.status='active')

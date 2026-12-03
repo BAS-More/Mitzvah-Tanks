@@ -155,10 +155,11 @@ try {
   const orgPair=await (await call(wa,'org',{action:'pair',phone:orgNumber,consent:true,organiserAlerts:true})).json();
   // A report is stamped by the database clock (unixepoch, whole seconds) and a tick reads the Worker clock. Read straight after the report,
   // the Worker clock can still be a millisecond behind the database, and a reminder is not due before its stamp. A real tick runs later.
-  const tickAfterReport=()=>fieldWhatsAppTick(env,Date.now()+2000);
-  // The Worker clock (JS) and the database clock (unixepoch) are separate clocks. Activate with the Worker clock one second ahead
+  const TICK_LAG_MS=2000; // longer than the clock difference between the two clocks, far shorter than any real tick interval
+  const tickAfterReport=()=>fieldWhatsAppTick(env,Date.now()+TICK_LAG_MS);
+  // The Worker clock (JS) and the database clock (unixepoch) are separate clocks. Activate with the Worker clock five seconds ahead (always a different second)
   // of the database: the first alert, created a moment later by the database clock, must still be delivered.
-  const workerClock=Date.now;Date.now=()=>workerClock()+1000;
+  const workerClock=Date.now;Date.now=()=>workerClock()+5000;
   try{await relay({action:'events',events:[input('org2',orgPair.verificationText,undefined,orgNumber)]});}finally{Date.now=workerClock;}
   await call(route,'men',{...report,eventId:'new-distinct-event'});
   await tickAfterReport();
