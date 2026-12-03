@@ -25,7 +25,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status); self.send_header('Content-Type', content); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self,*args): pass
     def do_GET(self):
-        if self.path=='/api/account/session': return self.send({'account':state['actor']})
+        if self.path=='/api/account/session':
+            how=state.get('session')
+            if how=='cut':  # the body stops before its stated length
+                self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length','500');self.end_headers();self.wfile.write(b'{"account":');self.wfile.flush();self.close_connection=True;return
+            if how=='empty':return self.send({})
+            if how:return self.send({'error':'x'},how)
+            return self.send({'account':state['actor']})
         if self.path=='/api/account/contacts':
             if state['contacts_fail']: return self.send({'error':'unavailable'},503)
             return self.send({'contacts':CONTACTS.get(state['actor']['id'],[]),'checkedAt':None,'checkRecent':False})
@@ -278,12 +284,17 @@ def defect_scenarios(browser):
     after=raw(pg);assert json.loads(after[slot(OLDA)])=={'alias':'elsewhere'},after[slot(OLDA)];same(before,after,[slot(E1),slot(E2)])
     ctx.close()
     # H3. The device copy is locked while the save does its last live check, or while it seals: nothing is written.
+    LOCKED='The device copy was locked while it was being saved, so it was not changed. Try again.'
     LOCK="()=>{window.dispatchEvent(new Event('pagehide'))}"
     ctx,pg=new_page();pg.goto(url);seed(pg,E2,A,P1,{'third':card('third')},{});before=raw(pg)
-    note=save_during(pg,A,[E2],P1,LOCK,None);assert 'locked' in note and 'not' in note.lower() and 'active account' not in note,note;assert raw(pg)==before
+    note=save_during(pg,A,[E2],P1,LOCK,None);assert note==LOCKED,note;assert raw(pg)==before
     state['actor']=A;pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1)
     pg.evaluate("()=>{const f=crypto.subtle.encrypt.bind(crypto.subtle);crypto.subtle.encrypt=async(...a)=>{const v=await f(...a);window.dispatchEvent(new Event('pagehide'));return v}}")
-    pg.get_by_role('button',name='Save on this device').click();feedback=pg.locator('[data-offline-feedback]');expect(feedback).to_contain_text('locked');assert raw(pg)==before
+    pg.get_by_role('button',name='Save on this device').click();feedback=pg.locator('[data-offline-feedback]');expect(feedback).to_have_text(LOCKED);assert raw(pg)==before
+    # locked during the first check: the reason is the lock, not an empty passphrase
+    note=None;state['actor']=A;pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1)
+    pg.evaluate("()=>{const f=window.fetch;let done=false;window.fetch=async(u,o)=>{if(!done&&String(u).includes('/session')){done=true;window.dispatchEvent(new Event('pagehide'))}return f(u,o)}}")
+    pg.get_by_role('button',name='Save on this device').click();expect(feedback).to_have_text(LOCKED);assert raw(pg)==before
     ctx.close()
     # H4. A write that aborts for another reason is not called a change in another tab, and nothing is written.
     BREAK='''([method,name])=>{const p=IDBObjectStore.prototype,f=p[method];p[method]=function(...a){const r=f.apply(this,a),tx=this.transaction;if(name)Object.defineProperty(tx,'error',{value:new DOMException('x',name)});tx.abort();return r}}'''
@@ -292,11 +303,42 @@ def defect_scenarios(browser):
         pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1);pg.evaluate(BREAK,['put',name])
         pg.get_by_role('button',name='Save on this device').click();feedback=pg.locator('[data-offline-feedback]');expect(feedback).to_have_text(re.compile(r'\S'));note=feedback.inner_text()
         assert want in note and 'another tab' not in note,note;assert raw(pg)==before
-        save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);before=raw(pg);pg.evaluate(BREAK,['put',name])
+        save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);expect(pg.locator('#offline-message')).to_contain_text('Server refresh complete',timeout=20000);before=raw(pg);pg.evaluate(BREAK,['put',name])
         pg.get_by_role('button',name='Queue · Accept driving shift').click();message=pg.locator('#offline-message');expect(message).to_contain_text(want);assert 'another tab' not in message.inner_text();assert raw(pg)==before
         open_copy(pg,A,E2,P1);pg.evaluate(BREAK,['delete',name]);pg.get_by_role('button',name='Erase this account’s device copy').click()
         expect(message).to_contain_text(want);assert 'another tab' not in message.inner_text();assert raw(pg)==before
         ctx.close()
+    # H5. Locked while a write is under way: the transaction writes nothing, and 'locked' stays the last word.
+    LOCKTX="()=>{const p=IDBObjectStore.prototype,f=p.get;p.get=function(...a){if(this.transaction.mode==='readwrite')window.dispatchEvent(new Event('pagehide'));return f.apply(this,a)}}"
+    LOCKSEAL="()=>{const f=crypto.subtle.encrypt.bind(crypto.subtle);crypto.subtle.encrypt=async(...a)=>{const v=await f(...a);window.dispatchEvent(new Event('pagehide'));return v}}"
+    for hook in (LOCKTX,LOCKSEAL):
+        ctx,pg=new_page();save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);expect(pg.locator('#offline-message')).to_contain_text('Server refresh complete',timeout=20000);before=raw(pg);pg.evaluate(hook)
+        pg.get_by_role('button',name='Queue · Accept driving shift').click();message=pg.locator('#offline-message');expect(message).to_have_text('Device copy locked.');pg.wait_for_timeout(300)
+        expect(message).to_have_text('Device copy locked.');expect(pg.locator('#offline-cards')).to_be_empty();assert raw(pg)==before
+        ctx.close()
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1);pg.evaluate(LOCKTX);pg.get_by_role('button',name='Erase this account’s device copy').click()
+    message=pg.locator('#offline-message');expect(message).to_have_text('Device copy locked.');pg.wait_for_timeout(300);expect(message).to_have_text('Device copy locked.');assert raw(pg)==before;ctx.close()
+    # The same for the write made by unlock itself (no longer active) and for the one made by a refresh.
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1);state['session']=401;pg.evaluate(LOCKTX);pg.get_by_role('button',name='Unlock this device copy').click()
+    message=pg.locator('#offline-message');expect(message).to_have_text('Device copy locked.',timeout=20000);pg.wait_for_timeout(300);expect(message).to_have_text('Device copy locked.');state['session']=None;assert raw(pg)==before;ctx.close()
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);message=pg.locator('#offline-message');expect(message).to_contain_text('Server refresh complete',timeout=20000);before=raw(pg);pg.evaluate(LOCKTX)
+    pg.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(message).to_have_text('Device copy locked.');pg.wait_for_timeout(300);expect(message).to_have_text('Device copy locked.');expect(pg.locator('#offline-cards')).to_be_empty();assert raw(pg)==before;ctx.close()
+    # H6. Only a 401 or another account that can be read sets "reconnect first". Anything unclear leaves the copy as it was.
+    for how in ('cut','empty',429,403,503):
+        ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1);state['session']=how;pg.get_by_role('button',name='Unlock this device copy').click()
+        if how=='cut':expect(pg.locator('#offline-cards')).to_contain_text('Private pickup')  # as good as no connection
+        else:expect(pg.locator('#offline-message')).to_contain_text('Workspace unavailable')
+        pg.wait_for_function("!document.querySelector('#offline-unlock').hidden||document.querySelector('#offline-cards article')")
+        state['session']=None;assert raw(pg)==before,how
+        if how=='cut':
+            state['session']=429;pg.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(pg.locator('#offline-message')).to_contain_text('Workspace unavailable');state['session']=None;assert raw(pg)==before
+        ctx.close()
+    # a request the browser gave up on (AbortError) is no connection: the copy opens as offline
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1)
+    pg.evaluate("()=>{const f=window.fetch;window.fetch=async(u,o)=>{if(String(u).includes('/api/'))throw new DOMException('stopped','AbortError');return f(u,o)}}")
+    pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup',timeout=20000);assert raw(pg)==before;ctx.close()
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);open_copy(pg,A,E2,P1);state['session']=401;pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('Sign in to the original active account');state['session']=None
+    assert open_vault(pg,E2,P1)['requireActive'] is True;ctx.close()
     # J. The newest copy of each card wins, whichever vault holds it: E1 is newer for one card and older for another.
     def stamped(card_id,pickup,at):return dict(card(card_id),pickup=pickup,syncedAt=at)
     ctx,pg=new_page();pg.goto(url)

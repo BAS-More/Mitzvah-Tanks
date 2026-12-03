@@ -100,6 +100,31 @@ const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
  opts=[...opts,{id:'cust-1',name:'Stock lead',baseRole:'organiser'}];const second=q.accountInviteAdmin(true);type('Half typed');await second;
  assert.equal(q.document.querySelectorAll('[data-invite-row] option[value="cust-1"]').length,1,'the new position is offered');
  assert.equal(q.document.activeElement,field(),'focus is kept on the same field');assert.equal(field().value,'Half typed');await shut(q);}
+// Outcomes that are not known, and an action taken while links are made.
+{const q=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;let mode,hold=null;const asked=[];
+ const items=[{id:'old',status:'pending',email:'old@example.invalid',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'}];
+ const cut=(status,err)=>({ok:status<300,status,clone(){return this},json:async()=>{throw err}});
+ q.fetch=async(path,o)=>{if(path==='/api/account/positions')return Response.json({positions:[{id:'driver',name:'Driver',baseRole:'driver'}]});
+  if(o.method!=='POST')return Response.json({invites:[...items]});asked.push(path);
+  return mode()};
+ q.confirm=()=>true;q.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'}");await q.accountInviteAdmin();
+ const set=(n,v)=>{const i=q.document.querySelector('[data-invite-row] [name="'+n+'"]');i.value=v;interactive(q,'input',i)};
+ const create=()=>q.inviteCreateLinks(q.document.querySelector('#invite-create'));
+ set('email','new@example.invalid');set('positionId','driver');
+ for(const [name,m] of [['lost',()=>{throw new TypeError('lost')}],['stalled',()=>cut(201,new DOMException('x','AbortError'))],['cut',()=>cut(201,new TypeError('cut'))],['500',()=>Response.json({},{status:500})],['store',()=>Response.json({error:'invite_store_unavailable'},{status:503})],['no token',()=>Response.json({invite:{id:'n'}},{status:201})]]){
+  mode=m;await create();assert.match(q.document.querySelector('#invite-recipients').textContent,/not known whether this invitation was created/,name);assert.equal(q.document.querySelector('#invite-create [type=submit]').disabled,false,name);
+  q.document.querySelector('#invite-status').textContent='';await q.inviteHistoryAction(q.document.querySelector('[data-invite-revoke]'));
+  if(!['no token','stalled','cut'].includes(name))assert.match(q.document.querySelector('#invite-status').textContent,/not known whether the invitation was revoked/,name);}
+ // Revoke is ignored while links are made, and a page drawn again meanwhile works afterwards.
+ mode=()=>new Promise(r=>{hold=r});asked.length=0;const making=create();await pause();
+ const revoke=q.inviteHistoryAction(q.document.querySelector('[data-invite-revoke]'));await pause();assert.equal(asked.filter(p=>p.endsWith('/revoke')).length,0,'no revoke while links are made');await revoke;
+ q.accountInviteAdmin();await pause();hold(Response.json({invite:{id:'n1',status:'pending',email:'new@example.invalid',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'},token:'d'.repeat(43)},{status:201}));await making;await pause();
+ assert.equal(q.document.querySelector('[data-invite-row] [name="email"]').value,'','the finished row is gone');assert.ok([...q.document.querySelector('#invite-create').elements].every(el=>!el.disabled),'the form works');assert.ok(q.document.querySelector('[data-invite-id="n1"]'),'the new link is listed');
+ // a list that cannot be read is a failed read
+ q.fetch=async path=>path==='/api/account/positions'?cut(200,new TypeError('cut')):Response.json({invites:[]});await q.accountInviteAdmin();assert.match(q.document.querySelector('main').textContent,/Invitations unavailable/);await shut(q);
+ for(const answer of [()=>cut(200,new TypeError('cut')),()=>Response.json({})]){const s=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;s.fetch=async()=>answer();assert.equal((await s.accountInviteSessionState()).state,'unknown');await shut(s);}
+ const r=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;r.fetch=async path=>path==='/api/invites/preview'?Response.json({invite:{positionName:'Driver',name:'Dana'}}):cut(200,new DOMException('x','AbortError'));
+ await r.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();await r.inviteRedeem(r.document.querySelector('#invite-redeem'));assert.match(r.document.querySelector('#invite-status').textContent,/not known whether setup was finished/);await shut(r);}
 // Item 5: a 401 from the preview is not always an ended session. A member who is still signed in is told so and can switch account.
 {const mk=()=>new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
  const fetcher=live=>async path=>path==='/api/invites/preview'?Response.json({error:'unauthenticated'},{status:401}):live?Response.json({account:{id:'m',status:'active',role:'driver',name:'Dana Driver',email:'dana@example.invalid'}}):Response.json({error:'unauthenticated'},{status:401});

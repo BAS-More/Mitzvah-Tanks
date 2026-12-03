@@ -69,7 +69,7 @@ const accountRecoveryTable = {
     // The server keeps the code when nothing can have been sent, else it asks for a new one at the next try (recovery_code_required).
     email_unavailable: ['Email is unavailable right now, so the request was not started. Try again later. If your code is no longer good by then, you will be asked for a new one.', 'stay'],
     request_open: ['You already have a replacement request open.', 'read'],
-    account_store_unavailable: ['We could not confirm whether the request started.', 'read'],
+    unknown: ['We could not confirm whether the request started.', 'read'],
     network: ['Could not reach the workspace. Check your connection. We could not confirm whether the request started.', 'read']
   },
   newCode: {
@@ -77,7 +77,7 @@ const accountRecoveryTable = {
     no_open_request: [accountRecoveryClosed, 'closed'],
     too_early: [ctx => 'It is not time yet. This request can be completed from ' + (ctx.open ? accountRecoveryWhen(ctx.open.readyAt) : 'later') + '.', 'wait'],
     recovery_code_required: [ctx => 'The check on your ' + accountRecoveryWord(ctx.rest) + ' has timed out (it lasts 15 minutes). Send a new code to it to go on.', 'send'],
-    network: ['Could not reach the workspace. Check your connection and try again in a minute.', 'stay']
+    network: ['Could not reach the workspace, so it is not known whether a code was sent. Check your connection. If no code arrives within a minute, try again.', 'stay']
   },
   complete: {
     invalid_request: [ctx => 'Enter the 6-digit code from the new ' + accountRecoveryWord(ctx.kind) + '.', 'stay'],
@@ -86,10 +86,12 @@ const accountRecoveryTable = {
     no_open_request: [accountRecoveryClosed, 'closed'],
     too_early: [ctx => 'It is not time yet. This request can be completed from ' + (ctx.open ? accountRecoveryWhen(ctx.open.readyAt) : 'later') + '.', 'wait'],
     recovery_code_required: [ctx => 'The check on your ' + accountRecoveryWord(ctx.rest) + ' has timed out (it lasts 15 minutes). Send a new code to it to go on.', 'send'],
+    unknown: ['The workspace is unavailable. We could not confirm whether the replacement was completed.', 'stay'],
     network: ['Could not reach the workspace. Check your connection. We could not confirm whether the replacement was completed.', 'stay']
   },
   cancel: {
     no_open_request: [accountRecoveryClosed, 'closed'],
+    unknown: ['The workspace is unavailable. We could not confirm whether the request was cancelled.', 'stay'],
     network: ['Could not reach the workspace. Check your connection. We could not confirm whether the request was cancelled.', 'stay'],
     other: ['The request could not be cancelled. Try again in a moment.', 'stay']
   },
@@ -99,7 +101,7 @@ const accountRecoveryTable = {
     not_found: ['That member could not be found. Refresh the member list.', 'stay'],
     no_open_request: ['That request is no longer open. The list has been refreshed.', 'stay'],
     forbidden: ['Only Admins can cancel a contact replacement.', 'stay'],
-    account_store_unavailable: ['The request could not be cancelled. Try again in a moment.', 'stay'],
+    unknown: ['We could not confirm whether the request was cancelled. Refresh the member list before you try again.', 'stay'],
     network: ['We could not confirm whether the request was cancelled. Check your connection, then refresh the member list before you try again.', 'stay'],
     other: ['The request could not be cancelled. Try again in a moment.', 'stay']
   }
@@ -107,7 +109,7 @@ const accountRecoveryTable = {
 function accountRecoveryAnswer(stage, status, error, ctx = {}) {
   const key = status === 0 ? 'network' : typeof error === 'string' ? error : '';
   const find = name => [accountRecoveryTable[stage], accountRecoveryTable.common].map(table => table && Object.hasOwn(table, name) ? table[name] : null).find(Boolean);
-  const [text, then] = find(key) || find('other');
+  const [text, then] = (status && accountSignInUnknown(status, key) && Object.hasOwn(accountRecoveryTable, stage) && accountRecoveryTable[stage].unknown) || find(key) || find('other');
   return {text: typeof text === 'function' ? text(ctx) : text, then};
 }
 
@@ -120,6 +122,8 @@ let accountRecoveryTimer = 0;
 let accountRecoveryEnding = false; // Complete or Cancel is on its way: the two never overlap
 let accountRecoveryHold = null;   // {readyAt, until}: the server said too_early, so this request waits until `until` on this device's clock
 let accountRecoveryTries = 0;     // reads made after the 7 days ended that did not say the request is over
+let accountRecoveryWrites = 0;    // goes up around each request that may change something: a read begun before it is out of date
+let accountRecoveryAskAgain = false; // a request ended while the page was offline: read again once it is back
 let accountRecoveryPerson = 0;    // goes up when everything is forgotten: an answer asked for before that is dropped
 
 // ---- helpers ----
@@ -155,13 +159,14 @@ function accountRecoveryContext(flow) {
   return {kind, rest: accountRecoveryOther(kind), open: accountRecoveryOpen};
 }
 async function accountRecoveryCall(action, body, method = 'POST') {
+  if (method !== 'GET') accountRecoveryWrites++;
   try {
     const response = await accountSignInRequest(accountRecoveryPath + action, {method, credentials: 'same-origin', cache: 'no-store',
       headers: method === 'POST' ? {'Content-Type': 'application/json'} : {}, body: method === 'POST' ? JSON.stringify(body || {}) : undefined});
     let result = {};
     try { result = await response.json(); } catch (err) { if (response.ok) throw err; } // an answer cut short says as little as none
     return {status: response.status, ok: response.ok, body: result && typeof result === 'object' ? result : {}, at: Date.parse(response.headers.get('Date') || '')};
-  } catch { return {status: 0, ok: false, body: {}}; }
+  } catch { return {status: 0, ok: false, body: {}}; } finally { if (method !== 'GET') accountRecoveryWrites++; }
 }
 
 // Replaces what is in `host` only when its signature changes; keeps keyboard focus on the same control (by data-recovery-key).
@@ -189,6 +194,7 @@ function accountRecoveryPaint() {
   if (note && document.getElementById('account-recovery-note')) {
     if (note.focus) { note.focus = false; accountRecoveryFocus('#account-recovery-note'); }
     const live = document.querySelector('[data-account-recovery-live]');
+    if (note.announce && document.activeElement?.id === 'account-recovery-note') note.announce = false; // focus landed on it, which reads it out
     if (note.announce && live) { note.announce = false; live.textContent = note.text; }
   }
   accountRecoverySchedule();
@@ -386,14 +392,23 @@ async function accountRecoveryFail(stage, flow, reply, back, restore = () => {})
   if (answer.then === 'read') { await accountRecoveryReadBack(flow, answer.text, back); return; }
   accountRecoverySay(answer.text);
   restore();
-  if (stage === 'complete' && reply.status === 0) accountRecoveryReload(); // it may have happened
+  if (stage === 'complete' && accountSignInUnknown(reply.status, reply.body.error)) accountRecoveryReload(); // it may have happened
   back(accountRecoveryField(flow) || document.querySelector('[data-recovery-key="cancel-request"]'));
+}
+// An answer to a Start or Complete whose steps were left meanwhile (the page went offline): the same person is still told.
+function accountRecoveryLeft(stage, reply, flow) {
+  const answer = accountRecoveryAnswer(stage, reply.status, reply.body.error, {...accountRecoveryContext(flow), retryAt: reply.body.retryAt});
+  if (answer.then === 'signin') { accountRecoverySignedOut(); return; }
+  if (!accountRecoveryFlow) accountRecoveryTell(stage === 'start' ? 'start' : 'banner', answer.text, {focus: false});
+  if (accountRecoveryOnline()) accountRecoveryReload(); else accountRecoveryAskAgain = true;
 }
 // The outcome of a start was not seen: ask the server what it decided.
 async function accountRecoveryReadBack(flow, base, back) {
+  const person = accountRecoveryPerson;
   const reply = await accountRecoveryCall('', null, 'GET');
-  if (accountRecoveryFlow !== flow) return;
+  if (accountRecoveryPerson !== person) return;
   const open = reply.ok ? accountRecoveryClean(reply.body.recovery) : null;
+  if (accountRecoveryFlow !== flow && !open) { if (reply.status !== 401) accountRecoveryLeft('start', {status: 0, body: {}}, flow); return; }
   if (open) { accountRecoveryOpen = open; accountRecoveryTell('banner', base + ' The request did start. It is shown below.'); return; }
   if (reply.status === 401) { accountRecoverySignedOut(); return; }
   accountRecoveryStep(flow, 'send', base + (reply.ok ? ' No request is open, and your code may have been used up. Send a new code to try again.' : ' Check My account before you try again.'));
@@ -476,10 +491,10 @@ async function accountRecoveryStart(form) {
   if (!flow || flow.busy || !value || button.disabled) return;
   flow.busy = true; button.disabled = true;
   accountRecoverySay('Starting the request. This can take a few seconds.');
-  const back = focusKeeper();
+  const back = focusKeeper(), person = accountRecoveryPerson;
   const reply = await accountRecoveryCall('', {kind: flow.lost, value});
   flow.busy = false;
-  if (accountRecoveryFlow !== flow) return;
+  if (accountRecoveryPerson !== person) return;
   const open = reply.status === 201 ? accountRecoveryClean(reply.body.recovery) : null;
   if (open) {
     accountRecoveryOpen = open;
@@ -489,7 +504,8 @@ async function accountRecoveryStart(form) {
     back(document.getElementById('account-recovery-open-heading'));
     return;
   }
-  await accountRecoveryFail('start', flow, reply, back, () => { button.disabled = false; });
+  if (accountRecoveryFlow !== flow) { accountRecoveryLeft('start', reply.ok ? {status: 0, body: {}} : reply, flow); return; }
+  await accountRecoveryFail('start', flow, reply.ok ? {status: 0, body: {}} : reply, back, () => { button.disabled = false; });
 }
 
 // The code on the new contact, and the replacement.
@@ -503,18 +519,26 @@ async function accountRecoveryComplete(form) {
   const back = focusKeeper();
   const reply = await accountRecoveryCall('/complete', {code});
   flow.busy = false;
-  if (accountRecoveryPerson === person) accountRecoveryEnding = false;
-  if (accountRecoveryFlow !== flow) return;
+  if (accountRecoveryPerson !== person) return;
+  accountRecoveryEnding = false;
   if (field.isConnected) field.value = '';
-  if (!reply.ok || reply.body.completed !== true) { await accountRecoveryFail('complete', flow, reply, back, () => { button.disabled = false; }); return; }
+  if (!reply.ok || reply.body.completed !== true) {
+    if (reply.ok) Object.assign(reply, {status: 0, ok: false});
+    if (accountRecoveryFlow !== flow) { accountRecoveryLeft('complete', reply, flow); return; }
+    await accountRecoveryFail('complete', flow, reply, back, () => { button.disabled = false; });
+    return;
+  }
   const done = accountRecoveryOpen;
   accountRecoveryLeave();
   accountRecoveryOpen = null;
   accountSignInForgetContacts(true);   // the old contact must not stay on screen while the list is read again
   accountRecoveryNote = {where: 'banner', focus: true, announce: false,
     text: 'Your ' + accountRecoveryWord(done?.kind || flow.lost) + ' was replaced' + (done ? ' with ' + accountRecoveryShowValue(done.kind, done.value) : '') + '. Your other devices were signed out; this one stays signed in.'};
-  // The page is read again so My account shows the new contact; the note appears with it and takes focus.
+  if (!accountRecoveryOnline()) { accountRecoveryAskAgain = true; accountRecoveryPaint(); return; }
+  // The page is read again so My account shows the new contact; the note appears with it and takes focus, or by itself if that takes long.
+  const slow = setTimeout(accountRecoveryPaint, 3000);
   await loadSession();
+  clearTimeout(slow);
   accountRecoveryPaint();
 }
 
@@ -539,7 +563,7 @@ async function accountRecoveryCancelRequest(button) {
   accountRecoverySay(answer.text);
   button.disabled = false;
   back(button);
-  if (reply.status === 0) accountRecoveryReload(); // it may have happened
+  if (accountSignInUnknown(reply.status, reply.body.error)) accountRecoveryReload(); // it may have happened
 }
 
 // ---- what the session says ----
@@ -557,9 +581,9 @@ function accountRecoverySeen(recovery) {
   accountRecoveryPaint();
 }
 async function accountRecoveryReload() {
-  const person = accountRecoveryPerson;
+  const person = accountRecoveryPerson, writes = accountRecoveryWrites;
   const reply = await accountRecoveryCall('', null, 'GET');
-  if (accountRecoveryPerson !== person) return;
+  if (accountRecoveryPerson !== person || accountRecoveryWrites !== writes) return;
   if (reply.ok) accountRecoverySeen(reply.body.recovery);
   else if (reply.status === 401 && typeof loadSession === 'function') loadSession(true);
 }
@@ -583,6 +607,7 @@ function accountRecoveryForget() {
   accountRecoveryEnding = false;
   accountRecoveryHold = null;
   accountRecoveryTries = 0;
+  accountRecoveryAskAgain = false;
   clearTimeout(accountRecoveryTimer);
   accountRecoveryLeave();
   accountRecoveryOpen = null;
@@ -655,4 +680,7 @@ main.addEventListener('submit', event => {
 });
 // Offline, none of this is offered; back online it returns.
 window.addEventListener('offline', () => accountRecoveryPaint());
-window.addEventListener('online', () => accountRecoveryPaint());
+window.addEventListener('online', () => {
+  accountRecoveryPaint();
+  if (accountRecoveryAskAgain) { accountRecoveryAskAgain = false; accountRecoveryReload(); accountSignInFillContacts(false, true); }
+});

@@ -2,6 +2,12 @@
 const rbProfileModes=new Map();
 const rbExampleMethods=new Set(['bank','cash','other']);
 const rbProfileEndpoint='/api/reimbursement-profile';
+// No request waits for ever: not for an answer and not for a body that stops halfway.
+function rbFetch(url,options={}){
+  if(typeof AbortSignal.timeout==='function')return fetch(url,{...options,signal:AbortSignal.timeout(30000)});
+  const stop=new AbortController();setTimeout(()=>stop.abort(),30000); // older Safari
+  return fetch(url,{...options,signal:stop.signal});
+}
 function rbIsPracticeGuide(){return location.href==='about:srcdoc';}
 
 function rbProfileClaim(profile){
@@ -35,9 +41,9 @@ async function rbLoadProfile(person){
     rbProfileModes.set(person,'practice');
     return demo;
   }
-  const response=await fetch(rbProfileEndpoint+'?person='+encodeURIComponent(person),{cache:'no-store'});
-  if(!response.ok)throw Error('Could not load your repayment details. Try again.');
-  const result=await response.json();
+  let result=null;
+  try{const response=await rbFetch(rbProfileEndpoint+'?person='+encodeURIComponent(person),{cache:'no-store'});if(response.ok)result=await response.json()}catch{}
+  if(!result)throw Error('Could not load your repayment details. Try again.');
   rbProfileModes.set(person,result.mode);
   return result.mode==='linked'?result.profile:demo;
 }
@@ -82,10 +88,12 @@ async function rbSaveProfile(form,person){
     persist();
     return summary;
   }
-  const response=await fetch(rbProfileEndpoint+'?person='+encodeURIComponent(person),{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({method,instructions,expectedRef:data.get('rbVersion')||'',...(method==='bank'?{accountName,bsb,account}:{})})});
+  const unknown='It is not known whether your repayment details were saved. Check your connection, then reopen the form to check before you save again.';
+  let response,result=null;
+  try{response=await rbFetch(rbProfileEndpoint+'?person='+encodeURIComponent(person),{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({method,instructions,expectedRef:data.get('rbVersion')||'',...(method==='bank'?{accountName,bsb,account}:{})})});if(response.ok)result=await response.json()}catch{throw Error(unknown)}
+  if(response.status>=500||(response.ok&&!result?.profile))throw Error(unknown);
   if(!response.ok)throw Error(response.status===409?'Your repayment profile changed. Reopen the form to review it.':'Could not save repayment details. Reopen the form and try again.');
-  const result=await response.json();
   return result.profile;
 }
 // Another person's payment instructions need a fresh code (403 check_required). The account page has a guard for that
@@ -110,7 +118,7 @@ function rbCheckPrompt(){
     const watch=new MutationObserver(()=>{if(!form.isConnected)finish(false)});
     function finish(value){if(finished)return;finished=true;watch.disconnect();d.removeEventListener('close',onClose);resolve(value)}
     const onClose=()=>finish(confirmed);
-    const post=(step,body)=>fetch('/api/auth/check/'+step,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const post=(step,body)=>rbFetch('/api/auth/check/'+step,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const reason=async reply=>{let error='';try{error=(await reply.json()).error}catch{}return error};
     watch.observe(body,{childList:true});
     d.addEventListener('close',onClose);
@@ -124,7 +132,7 @@ function rbCheckPrompt(){
         if(reply.ok){if(!finished&&d.open&&form.isConnected){confirmed=true;d.close()}else finish(false);return}
         const error=await reason(reply);
         status.textContent=rbCheckText(error||(reply.status===401?'wrong_or_expired_code':''))||'Could not confirm the code. Try again later.';
-      }catch{status.textContent='Could not reach the workspace. Check your connection and try again.'}
+      }catch{status.textContent='No answer came, so it is not known whether the code was accepted. Check your connection and try again. If it is refused, cancel and start again.'}
       if(startFailed)return; // no code was sent, so Confirm stays off
       button.disabled=false;
       const now=document.activeElement;
@@ -134,17 +142,19 @@ function rbCheckPrompt(){
     post('start',{}).then(async reply=>{
       if(reply.ok)return;
       failed(rbCheckText(await reason(reply))||'Could not send a code. Cancel and try again in a minute.');
-    }).catch(()=>failed('Could not reach the workspace. Check your connection and try again.'));
+    }).catch(()=>{status.textContent='No answer came, so it is not known whether a code was sent. If one arrives, enter it. Otherwise cancel and try again in a minute.'});
     form.elements.code.focus();
   });
 }
 async function rbCheckedFetch(url,options){
-  if(typeof accountSignInFetch==='function')return accountSignInFetch(url,options);
-  const response=await fetch(url,options);
+  if(typeof accountSignInFetch==='function')return accountSignInFetch(url,{limit:30000,...options});
+  const response=await rbFetch(url,options);
   if(response.status!==403)return response;
   let result={};try{result=await response.clone().json()}catch{}
-  if(result.error!=='check_required'||!await rbCheckPrompt())return response;
-  return fetch(url,options);
+  if(result.error!=='check_required')return response;
+  if(await rbCheckPrompt())return rbFetch(url,options);
+  response.json=async()=>result; // the prompt may stay open longer than the limit, which ends the unread body
+  return response;
 }
 async function rbOpenPaymentDetails(expense){
   const p=expense?.reimbursement;
@@ -152,12 +162,15 @@ async function rbOpenPaymentDetails(expense){
   const viewer=personId;
   try{
     const params=new URLSearchParams({person:expense.who,viewer,ref:p.profileRef});
-    const response=await rbCheckedFetch(rbProfileEndpoint+'?'+params,{cache:'no-store',credentials:'same-origin'});
+    const failed='Could not load the payment instructions. Check your connection and try again.';
+    const response=await rbCheckedFetch(rbProfileEndpoint+'?'+params,{cache:'no-store',credentials:'same-origin'}).catch(()=>{throw Error(failed)});
+    if(response.status>=500)throw Error(failed);
     if(!response.ok){
       const reason=await response.json().then(v=>v.error,()=>'');
       throw Error(reason==='check_required'?'The extra check was not completed. Nothing was shown.':'Your verified account cannot access these payment instructions.');
     }
-    const {details}=await response.json();
+    const {details}=await response.json().catch(()=>({}));
+    if(!details)throw Error(failed);
     if(personId!==viewer)return;
     const rows=[['Method',opMethodName(details.method)]];
     if(details.method==='bank')rows.push(['Account name',details.accountName],['BSB',details.bsb],['Account number',details.account]);
