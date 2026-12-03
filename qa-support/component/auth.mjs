@@ -656,15 +656,25 @@ await t('authSendEmail: one POST to Resend with the bearer key and sender; false
   globalThis.fetch=async()=>new Response('{}',{status:422});assert.equal(await W.authSendEmail(h.env,'a@example.com','123456','cid'),false);
   globalThis.fetch=fakeResend;
 });
-await t('provider failure and missing key answer 202 and log neither the address nor the code',async()=>{
-  clock=T0;sent.length=0;seen.length=0;
-  for(const fetchImpl of [async()=>{throw new Error('smtp to alice@example.com failed')},async()=>new Response('{"message":"alice@example.com"}',{status:500})]){
-    globalThis.fetch=fetchImpl;const h=wHost(),b=new WBrowser(h);const r=await b.start('alice@example.com');
-    assert.equal(r.status,202);assert.deepEqual(r.json,{sent:true});assert.ok(!r.text.includes('alice'));
-    const row=h.sql.prepare('SELECT code_mac FROM account_challenges').get();assert.ok(row.code_mac);
+await t('provider failure, throw and timeout answer 202; the code, the key and the address appear in no log or reply',async()=>{
+  clock=T0;
+  const cases={
+    status:()=>async(url,init)=>{grab(init);return new Response('{"message":"alice@example.com"}',{status:500})},
+    throw:()=>async(url,init)=>{grab(init);throw new Error('smtp to alice@example.com with '+JSON.parse(init.body).text+' failed')},
+    timeout:()=>async(url,init)=>{grab(init);if(init.signal.aborted)throw new DOMException('aborted alice@example.com','AbortError');return new Response('{}',{status:200})}
+  };
+  let code=null;const grab=init=>{code=/(?<![0-9])([0-9]{6})(?![0-9])/.exec(JSON.parse(init.body).text)[1]};
+  for(const [name,make] of Object.entries(cases)){
+    sent.length=0;seen.length=0;code=null;globalThis.fetch=make();
+    if(name==='timeout'){globalThis.setTimeout=(fn,ms,...a)=>{fn(...a);return 0};globalThis.clearTimeout=()=>{}}
+    try{
+      const h=wHost(),b=new WBrowser(h);const r=await b.start('alice@example.com');
+      assert.equal(r.status,202,name);assert.deepEqual(r.json,{sent:true});assert.ok(code,name+': the provider was called');
+      const everything=[...seen,r.text,JSON.stringify(r.setCookies.map(c=>c.split('=')[0]))].join(' ');
+      for(const [what,value] of [['address','alice@example.com'],['code',code],['key',h.env.FIELD_EMAIL_API_KEY]])assert.ok(!everything.includes(value),name+': '+what+' leaked');
+      assert.ok(!JSON.stringify(h.sql.prepare('SELECT * FROM account_challenges').all()).includes(code),name+': code stored');
+    }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;globalThis.fetch=fakeResend}
   }
-  globalThis.fetch=fakeResend;
-  assert.ok(!seen.join('\n').includes('alice'),'address logged');
 });
 await t('the 91st email of a day is not sent, still answers 202, and looks like any other start',async()=>{
   clock=T0;sent.length=0;const h=wHost();
@@ -845,6 +855,55 @@ await t('the jobs endpoint runs cleanup as the "signin" job',async()=>{
   const r=await W.default.fetch(new Request('https://mitzvah.test/api/v1/jobs/tick',{method:'POST',headers:{Authorization:'Bearer '+h.env.FIELD_JOBS_TOKEN}}),h.env,wPending());
   const body=await r.json();assert.equal(body.jobs.signin,'ok',JSON.stringify(body));assert.deepEqual(Object.keys(body.jobs).sort(),['archive','messaging','reminders','signin']);
   assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE id='gone'"),0);
+});
+
+await t('cleanup is capped per statement: a backlog drains over several runs, live rows are never touched, one table failing does not stop the others',async()=>{
+  clock=T0+10*DAY;const h=wHost(),now=clock;
+  h.sql.exec('BEGIN');
+  const insC=h.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES(?,'signin','email','x','m1','b','c',?,?)");
+  const insJ=h.sql.prepare("INSERT INTO account_code_jobs(id,challenge_id,sealed_phone,sealed_code,status,created_at,expires_at) VALUES(?,?,'p','k','queued',?,?)");
+  const insS=h.sql.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at) VALUES(?,?,?,?,?,?)');
+  const insN=h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',?,1,?,?)");
+  for(let i=0;i<2500;i++){insC.run('old'+i,now-HOUR-i,now-1000-i);if(i%2===0)insJ.run('oj'+i,'old'+i,now-HOUR,now+HOUR);insS.run('os'+i,'oh'+i,'m1',now-100*DAY,now-DAY,now-1-i);insN.run('on'+i,now-5*DAY-i*HOUR,now-5*DAY,now-4*DAY)}
+  for(let i=0;i<3;i++){insC.run('live'+i,now,now+HOUR);insJ.run('lj'+i,'live'+i,now,now+HOUR);insS.run('ls'+i,'lh'+i,'m1',now-DAY,now-DAY,now+DAY);insN.run('ln'+i,now,now,now+DAY)}
+  h.sql.exec('COMMIT');
+  const count=t=>h.n('SELECT count(*) n FROM '+t);
+  const live=()=>({c:h.n("SELECT count(*) n FROM account_challenges WHERE id LIKE 'live%'"),j:h.n("SELECT count(*) n FROM account_code_jobs WHERE id LIKE 'lj%'"),s:h.n("SELECT count(*) n FROM account_sessions WHERE id LIKE 'ls%'"),n:h.n("SELECT count(*) n FROM account_send_counts WHERE scope LIKE 'ln%'")});
+  const sizes=[];
+  for(let run=0;run<6&&(count('account_challenges')>3||count('account_sessions')>3||count('account_send_counts')>3);run++){
+    const b={c:count('account_challenges'),s:count('account_sessions'),n:count('account_send_counts'),j:count('account_code_jobs')};
+    await W.authCleanup(h.env);
+    const a={c:count('account_challenges'),s:count('account_sessions'),n:count('account_send_counts'),j:count('account_code_jobs')};
+    for(const k of ['c','s','n'])assert.ok(b[k]-a[k]<=1000,k+' deleted '+(b[k]-a[k])+' in one run');
+    sizes.push(b.c-a.c);assert.deepEqual(live(),{c:3,j:3,s:3,n:3},'live rows untouched in run '+run);
+  }
+  assert.deepEqual(sizes,[1000,1000,500],'drains in three runs');
+  assert.equal(count('account_challenges'),3);assert.equal(count('account_sessions'),3);assert.equal(count('account_send_counts'),3);assert.equal(count('account_code_jobs'),3);
+  // no job ever outlives its challenge: in every run the jobs went with the same capped set
+  assert.equal(h.n('SELECT count(*) n FROM account_code_jobs j WHERE NOT EXISTS (SELECT 1 FROM account_challenges c WHERE c.id=j.challenge_id)'),0);
+  // one table failing does not stop the others, and the run still reports failure
+  const f=wHost();clock=T0+10*DAY;
+  for(let i=0;i<5;i++){f.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES(?,'signin','email','x','m1','b','c',1,2)").run('fc'+i);f.sql.prepare('INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at) VALUES(?,?,?,?,?,?)').run('fs'+i,'fh'+i,'m1',1,1,2);f.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',1,1,1,2)").run('fn'+i)}
+  f.sql.exec("CREATE TRIGGER t4_nodel BEFORE DELETE ON account_sessions BEGIN SELECT RAISE(ABORT,'forced'); END");
+  await assert.rejects(()=>W.authCleanup(f.env));
+  assert.equal(f.n('SELECT count(*) n FROM account_challenges'),0);assert.equal(f.n('SELECT count(*) n FROM account_send_counts'),0);assert.equal(f.n('SELECT count(*) n FROM account_sessions'),5);
+  f.sql.exec('DROP TRIGGER t4_nodel');await W.authCleanup(f.env);assert.equal(f.n('SELECT count(*) n FROM account_sessions'),0);
+});
+await t('the initial email is held by any member row whose email matches it, with no contact row: not known at start, not claimable',async()=>{
+  for(const status of ['active','pending','revoked']){
+    for(const stored of ['owner@example.com','Owner@Example.COM']){
+      clock=T0;sent.length=0;const h=wHost(OWNER);
+      h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run('legacy','member:legacy','L',stored,status,status==='active'?'driver':null);
+      const b=new WBrowser(h);const known=shape(await new WBrowser(h).start('nobody@example.com'));
+      assert.equal(shape(await b.start('owner@example.com')),known,status);assert.equal(sent.length,0,status+' '+stored+': nothing sent');
+      assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),0);assert.equal(admins(h),0);
+      assert.equal((await b.verify('123456')).status,401);assert.equal(h.n("SELECT count(*) n FROM account_members WHERE owner_bootstrap=1"),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+    }
+  }
+  // a row that gets that email after the code was sent also closes the claim
+  clock=T0;sent.length=0;const h=wHost(OWNER),b=new WBrowser(h);await b.start('owner@example.com');const code=codeOf(sent[0]);
+  h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run('late','member:late','L','OWNER@example.com','pending',null);
+  assert.equal((await b.verify(code)).status,401);assert.equal(admins(h),0);assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),0);
 });
 
 Date.now=realNow;globalThis.fetch=realFetch;for(const m of Object.keys(realConsole))console[m]=realConsole[m];

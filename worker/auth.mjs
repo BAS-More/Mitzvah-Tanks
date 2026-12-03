@@ -294,7 +294,7 @@ function authStartStatements(env, d) {
   const known = invite
     ? 'NULL AS member_id, (SELECT id FROM crew_invites WHERE token_hash=' + q(d.tokenHash) + " AND status='pending' AND expires_at>" + q(new Date(d.now).toISOString()) + ' AND ' + (d.contact.kind === 'email' ? 'email' : 'phone') + '=' + q(d.contact.value) + ') AS invite_id, 0 AS boot'
     : '(SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE c.kind=' + q(d.contact.kind) + ' AND c.value=' + q(d.contact.value) + " AND c.verified_at IS NOT NULL AND m.status='active') AS member_id, NULL AS invite_id, " +
-      'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
+      'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
   const email = d.contact.kind === 'email';
   const insert = 'WITH k AS (SELECT ' + known + ') INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,invite_id,browser_mac,code_mac,created_at,expires_at,deliver) SELECT ' +
     [q(d.id), q(d.purpose), q(d.contact.kind), q(d.contactMac)].join(',') + ',k.member_id,k.invite_id,' + [q(d.browserMac), q(d.codeMac), q(d.now), q(d.now + authCodeMs)].join(',') +
@@ -426,8 +426,8 @@ async function authClaimFirstAdmin(env, c) {
   const created = 'EXISTS (SELECT 1 FROM account_members WHERE id=? AND owner_bootstrap=1)';
   const batch = await env.DB.batch([
     env.DB.prepare("INSERT INTO account_members(id,subject,name,email,status,role,version,owner_bootstrap) SELECT ?,?,?,?,'active','admin',1,1 WHERE " + authNoAdminEver +
-      ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=\'email\' AND value=?) AND ' + challenge + ' RETURNING id')
-      .bind(memberId, 'member:' + memberId, email, email, email, c.id, c.contactMac, c.browserMac, c.codeMac, c.now),
+      ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=\'email\' AND value=?) AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=?) AND ' + challenge + ' RETURNING id')
+      .bind(memberId, 'member:' + memberId, email, email, email, email, c.id, c.contactMac, c.browserMac, c.codeMac, c.now),
     env.DB.prepare("INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) SELECT ?,'email',?,?,? WHERE " + created).bind(memberId, email, c.now, c.now, memberId),
     env.DB.prepare('UPDATE account_challenges SET used_at=?,verified_at=? WHERE id=? AND used_at IS NULL AND ' + created + ' RETURNING id').bind(c.now, c.now, c.id, memberId),
     env.DB.prepare("INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at) SELECT ?,?,?,?,?,?,? WHERE " + created + ' AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND used_at=?) RETURNING id')
@@ -437,18 +437,29 @@ async function authClaimFirstAdmin(env, c) {
   return authReply({signedIn: true}, 200, [authCookie(authSessionCookie, token, authTotalMs / 1000), authCookie(authChallengeCookie, '', 0)]);
 }
 
-// Housekeeping, run by the jobs endpoint. Deletes only rows that are already dead, in one batch:
-// code jobs first (so no job outlives its challenge), then challenges past expires_at, sessions
-// past their 90-day end or 30 idle days (the same tests authSession applies), and send counters
-// whose window has closed. Members, contacts and invites are never touched.
+// Housekeeping, run by the jobs endpoint. Deletes only rows that are already dead, at most
+// authCleanupMax per table per run, so a backlog (a whole day's counters expire together) drains
+// over several runs and no one transaction grows without bound. Each table's batch is separate:
+// one failing does not stop the others, and the run still rejects so the jobs report says failed.
+// Code jobs go first, then the challenges of the very same capped set (no job outlives its
+// challenge); sessions past their 90-day end or 30 idle days (the tests authSession applies);
+// send counters whose window has closed. Members, contacts and invites are never touched.
+const authCleanupMax = 1000;
 export async function authCleanup(env) {
-  const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM account_code_jobs WHERE expires_at<=? OR challenge_id IN (SELECT id FROM account_challenges WHERE expires_at<=?)').bind(now, now),
-    env.DB.prepare('DELETE FROM account_challenges WHERE expires_at<=?').bind(now),
-    env.DB.prepare('DELETE FROM account_sessions WHERE expires_at<=? OR last_used_at<=?').bind(now, now - authIdleMs),
-    env.DB.prepare('DELETE FROM account_send_counts WHERE expires_at<=?').bind(now)
-  ]);
+  const now = Date.now(), cap = authCleanupMax;
+  const expired = 'SELECT id FROM account_challenges WHERE expires_at<=? ORDER BY rowid LIMIT ' + cap;
+  const groups = [
+    [env.DB.prepare('DELETE FROM account_code_jobs WHERE rowid IN (SELECT rowid FROM account_code_jobs WHERE expires_at<=? LIMIT ' + cap + ')').bind(now),
+      env.DB.prepare('DELETE FROM account_code_jobs WHERE challenge_id IN (' + expired + ')').bind(now),
+      env.DB.prepare('DELETE FROM account_challenges WHERE id IN (' + expired + ')').bind(now)],
+    [env.DB.prepare('DELETE FROM account_sessions WHERE rowid IN (SELECT rowid FROM account_sessions WHERE expires_at<=? OR last_used_at<=? LIMIT ' + cap + ')').bind(now, now - authIdleMs)],
+    [env.DB.prepare('DELETE FROM account_send_counts WHERE rowid IN (SELECT rowid FROM account_send_counts WHERE expires_at<=? LIMIT ' + cap + ')').bind(now)]
+  ];
+  let failed = false;
+  for (const group of groups) {
+    try { await env.DB.batch(group); } catch { failed = true; }
+  }
+  if (failed) throw new Error('auth_cleanup_failed');
 }
 
 // Inserts a session for an active member and returns the Set-Cookie value. checked_at is set
