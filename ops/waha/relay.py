@@ -22,6 +22,7 @@ WAHA_ORIGIN='http://127.0.0.1:3815'
 MACHINE_PATH='/api/linked-device/relay'
 SESSION_INFO='/api/sessions/default?expand=apps'
 PHONE=re.compile(r'[1-9][0-9]{7,14}\Z')
+SITES_TOKEN=re.compile(r'[\x21-\x7e]{16,4096}\Z')
 MAX_RESPONSE=2*1024*1024
 HEARTBEAT_INTERVAL=30
 SESSION_CONFIG={'webhooks':[], 'gows':{'storage':{'messages':True,'chats':True,'contacts':True,
@@ -77,15 +78,32 @@ class Client:
             raise HttpFailure(e.code) from None
 
 
-def read_config(state):
-    f=state/'relay.json'
+def private_json(f):
     if f.is_symlink() or stat.S_IMODE(f.stat().st_mode)&0o077 or f.stat().st_uid!=os.getuid():
-        raise ValueError('relay.json must be a private file owned by this service user')
-    cfg=json.loads(f.read_text())
+        raise ValueError(f.name+' must be a private file owned by this service user')
+    return json.loads(f.read_text())
+
+
+def worker_settings(cfg,token):
     u=urllib.parse.urlsplit(cfg['workerOrigin'])
     if u.scheme!='https' or not u.hostname or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
         raise ValueError('workerOrigin must be an exact HTTPS origin')
     cfg['workerOrigin']=u.scheme+'://'+u.netloc
+    # A private ChatGPT Site needs its own token before a request reaches the Worker. Never reuse the Worker's secret for it.
+    if 'sitesToken' in cfg and (not isinstance(cfg['sitesToken'],str) or not SITES_TOKEN.fullmatch(cfg['sitesToken']) or
+                                cfg['sitesToken']==token):
+        raise ValueError('Invalid sitesToken')
+
+
+def worker_headers(cfg,key='relayToken'):
+    headers={'Authorization':'Bearer '+cfg[key]}
+    if 'sitesToken' in cfg:headers['OAI-Sites-Authorization']='Bearer '+cfg['sitesToken']
+    return headers
+
+
+def read_config(state):
+    cfg=private_json(state/'relay.json')
+    worker_settings(cfg,cfg['relayToken'])
     if not isinstance(cfg['approvedNumbers'],list) or not all(PHONE.fullmatch(n) for n in cfg['approvedNumbers']):
         raise ValueError('Use an array of E.164 numbers with digits only')
     if not PHONE.fullmatch(cfg['businessNumber']) or cfg['businessNumber'] in cfg['approvedNumbers']:
@@ -339,7 +357,7 @@ def main():
     if a.status_only:
         try:
             cfg=read_config(a.state)
-            relay=Relay(cfg,None,waha(cfg),Client(cfg['workerOrigin'],{'Authorization':'Bearer '+cfg['relayToken']}))
+            relay=Relay(cfg,None,waha(cfg),Client(cfg['workerOrigin'],worker_headers(cfg)))
             print(relay.connection(),flush=True)
         except (OSError,ValueError,HttpFailure,TypeError,KeyError,AttributeError,http.client.HTTPException):
             print('Connection check unavailable',file=sys.stderr);raise SystemExit(1)
@@ -350,7 +368,7 @@ def main():
         while True:
             try:
                 cfg=read_config(a.state)
-                r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],{'Authorization':'Bearer '+cfg['relayToken']}),heartbeat)
+                r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],worker_headers(cfg)),heartbeat)
                 result=r.tick()
                 if a.once:print(result,flush=True)
             except (OSError,ValueError,HttpFailure,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error) as err:

@@ -15,7 +15,8 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler,HTTPServer
 from unittest.mock import patch
 
-from relay import Client,HttpFailure,MACHINE_PATH,SESSION_INFO,Relay,ledger
+from relay import Client,HttpFailure,MACHINE_PATH,SESSION_INFO,Relay,ledger,read_config,worker_headers
+import jobs
 from host import DIGESTS,SESSION_CONFIG,pair,up,reviewed_container,container_env,NAME,NETWORK,VOLUME
 
 SENDER='15550100100'
@@ -219,6 +220,43 @@ class Tests(unittest.TestCase):
                 self.assertEqual(qr.read(),png);self.assertEqual(qr.headers['Referrer-Policy'],'no-referrer')
             thread.join(3);self.assertFalse(thread.is_alive())
         self.assertFalse(errors);self.assertNotIn('synthetic-nonsecret-image',output.getvalue())
+    def private(self,name,value):
+        f=self.dir/name;f.write_text(json.dumps(value));f.chmod(0o600)
+        return f
+    def test_sign_in_gate_token_goes_only_to_the_worker(self):
+        base={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+        self.private('relay.json',base)
+        self.assertEqual(worker_headers(read_config(self.dir)),{'Authorization':'Bearer '+'r'*40})
+        self.private('relay.json',{**base,'sitesToken':'s'*40})
+        cfg=read_config(self.dir)
+        self.assertEqual(worker_headers(cfg),{'Authorization':'Bearer '+'r'*40,'OAI-Sites-Authorization':'Bearer '+'s'*40})
+        from relay import waha
+        self.assertEqual(list(waha(cfg).headers),['X-Api-Key'])
+        for bad in ('','short','s'*40+chr(10)+'X-Evil: 1','s'*20+' '+'s'*20,'r'*40,5,None):
+            self.private('relay.json',{**base,'sitesToken':bad})
+            with self.assertRaises(ValueError):read_config(self.dir)
+    def test_job_ticker(self):
+        seen=[];replies=[(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok'}}),(503,{'jobs':{'reminders':'failed'}}),(302,{}),(403,{}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'failed'}}),(200,{'jobs':{}}),(200,{'hello':'sign in'})]
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                seen.append((self.path,self.headers['Authorization'],self.headers['OAI-Sites-Authorization']))
+                status,body=replies[len(seen)-1];raw=json.dumps(body).encode()
+                self.send_response(status);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+            def log_message(self,*args):pass
+        self.private('jobs.json',{'workerOrigin':'https://fixture.invalid','jobsToken':'j'*40,'sitesToken':'s'*40})
+        cfg=jobs.read_jobs_config(self.dir)
+        with HTTPServer(('127.0.0.1',0),Handler) as srv:
+            thr=threading.Thread(target=lambda:[srv.handle_request() for _ in replies]);thr.start()
+            cfg['workerOrigin']='http://127.0.0.1:'+str(srv.server_port)
+            got=[jobs.run_once(cfg) for _ in replies];thr.join(5)
+        self.assertEqual(got,['ok','HTTP 503','HTTP 302','HTTP 403','unexpected reply','unexpected reply','unexpected reply'])
+        self.assertEqual(set(seen),{('/api/v1/jobs/tick','Bearer '+'j'*40,'Bearer '+'s'*40)})
+        for change in ({'workerOrigin':'http://fixture.invalid'},{'jobsToken':'short'},{'sitesToken':'j'*40}):
+            self.private('jobs.json',{'workerOrigin':'https://fixture.invalid','jobsToken':'j'*40,**change})
+            with self.assertRaises(ValueError):jobs.read_jobs_config(self.dir)
+        (self.dir/'jobs.json').chmod(0o644)
+        with self.assertRaises(ValueError):jobs.read_jobs_config(self.dir)
     def test_tls_and_redirects(self):
         calls=[]
         class Handler(BaseHTTPRequestHandler):

@@ -41,6 +41,8 @@ python3 ops/waha/relay.py --once
 
 `status` prints the session state and aggregate outbound counts. `--once` checks the actual GOWS engine, message-store configuration, expected phone and empty callback list. With local sends disabled it still imports eligible inbound verification messages, opt-outs and receipts.
 
+If the endpoint is a private ChatGPT Site, `init` also accepts that site’s bypass token as `sitesToken`. The relay sends it to the Worker origin only, never to WAHA. This path is untested on a real site. [Sites test](../../docs/validation/SITES-TEST.md)
+
 ## 3. Start the relay after reboot
 
 The host’s existing service manager supervises the relay. The generated user unit uses absolute paths to this checkout, plus an `ExecStartPre` check that starts or reuses the pinned private WAHA container. A single-process file lock protects the account’s outbound ledger. For rootless Podman, the user manager also supplies the login runtime directory.

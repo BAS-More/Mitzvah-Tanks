@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from jobs import read_jobs_config
 from relay import DEFAULT_STATE, HttpFailure, ledger, phone_of, read_config, reviewed_session, SESSION_CONFIG, SESSION_INFO, waha
 
 NAME='mitzvah-waha-pilot'
@@ -55,10 +56,25 @@ def init(state):
     config={'workerOrigin':worker,'businessNumber':sender,
             'approvedNumbers':[n.strip() for n in permitted.split(',') if n.strip()],
             'relayToken':token,'wahaKey':secrets.token_urlsafe(48),'enableSends':False}
+    gate=getpass.getpass('ChatGPT Sites bypass token, or Enter if the endpoint has no sign-in gate (hidden): ')
+    if gate:config['sitesToken']=gate
     with (state/'relay.json').open('x') as f:json.dump(config,f,indent=2)
     try:read_config(state)
     except (ValueError,TypeError): (state/'relay.json').unlink();raise
     print('Private config created. Outbound sends are disabled.')
+
+
+def jobs_init(state):
+    state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if (state/'jobs.json').exists():raise ValueError('Config already exists')
+    config={'workerOrigin':input('Exact HTTPS origin of the deployed staff site: ').strip(),
+            'jobsToken':getpass.getpass('Worker jobs token (hidden): ')}
+    gate=getpass.getpass('ChatGPT Sites bypass token, or Enter if the site has no sign-in gate (hidden): ')
+    if gate:config['sitesToken']=gate
+    with (state/'jobs.json').open('x') as f:json.dump(config,f,indent=2)
+    try:read_jobs_config(state)
+    except (ValueError,TypeError): (state/'jobs.json').unlink();raise
+    print('Private jobs config created.')
 
 
 def capture(runtime,*argv):
@@ -169,11 +185,21 @@ def unit(state):
           '\nRestart=on-failure\nRestartSec=10s\nUMask=0077\n[Install]\nWantedBy=default.target')
 
 
+def jobs_unit(state):
+    def quote(path):return '"'+str(path).replace('\\','\\\\').replace('"','\\"').replace('%','%%')+'"'
+    program=Path(__file__).resolve().with_name('jobs.py')
+    print('[Unit]\nDescription=Mitzvah Tank minute jobs\nAfter=network-online.target\n'
+          '[Service]\nType=simple\nExecStart='+quote(sys.executable)+' '+quote(program)+' --state '+quote(state.resolve())+
+          '\nRestart=on-failure\nRestartSec=10s\nUMask=0077\n[Install]\nWantedBy=default.target')
+
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['init','up','pair','status','unit']);p.add_argument('--state',default=DEFAULT_STATE,type=Path)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['init','up','pair','status','unit','jobs-init','jobs-unit']);p.add_argument('--state',default=DEFAULT_STATE,type=Path)
     args=p.parse_args();os.umask(0o077)
     if args.action=='init':init(args.state);return
     if args.action=='unit':unit(args.state);return
+    if args.action=='jobs-init':jobs_init(args.state);return
+    if args.action=='jobs-unit':jobs_unit(args.state);return
     cfg=read_config(args.state)
     if args.action=='up':up(cfg);return
     if args.action=='pair':pair(cfg);return
