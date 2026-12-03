@@ -5,14 +5,16 @@ const fieldOffline = (() => {
   const locks = typeof BroadcastChannel==='function' ? new BroadcastChannel('field-private-cards-lock') : null;
   if(locks)locks.onmessage = () => lock();
   const text = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-  // Same assumption as accountSignInContacts in account-sign-in.js (A1): the session read lists
-  // account.contacts as [{kind, value, verified}]. Either verified contact unlocks the copy.
-  const verifiedContacts = actor => (Array.isArray(actor?.contacts) ? actor.contacts : [])
-    .filter(c => c && typeof c.value === 'string' && (c.verified === true || typeof c.verifiedAt === 'string')).map(c => c.value);
-  const identity = actor => {
-    const contacts = verifiedContacts(actor);
-    return contacts.length ? contacts : [(actor?.email || actor?.subject || '').trim().toLowerCase()].filter(Boolean);
-  };
+  // Contacts come from GET /api/account/contacts ({contacts:[{kind,value,verified}]}, own rows only; A1 in
+  // account-sign-in.js). Only contacts verified when saving can unlock the copy. If the read fails nothing is saved.
+  async function verifiedContacts() {
+    let reply;
+    try { reply = await api('/api/account/contacts'); } catch { reply = null; }
+    const list = reply?.status === 200 && Array.isArray(reply.value?.contacts) ? reply.value.contacts : [];
+    const values = list.filter(c => c && typeof c.value === 'string' && c.verified === true).map(c => c.value);
+    if (!values.length) throw Error('Could not read your verified contacts, so nothing was saved. Try again.');
+    return values;
+  }
   const shown = value => /^[0-9]+$/.test(value) ? '+' + value : value;
   // One form for what a person types: emails lower-case; phones as the stored 614... digits (04 and +61 forms agree).
   function loginKey(value) {
@@ -103,7 +105,7 @@ const fieldOffline = (() => {
   }
   function panel(shift) {
     if(typeof account==='undefined'||!['driver','bochur'].includes(account?.role)||!shift?.id)return '';
-    return '<details class="card"><summary>Save a private offline shift card</summary><p>Save the times, locations and your assignment on this device. Unlock with '+text(identity(account).map(shown).join(' or '))+' and a separate device passphrase. Pending actions require your account to reconnect.</p><form data-offline-save="'+text(shift.id)+'"><label>Device passphrase <input type="password" name="passphrase" autocomplete="off" minlength="12" required></label> <button type="submit">Save on this device</button><p role="status" data-offline-feedback></p></form><a href="/offline-shift">Open offline shift cards</a></details>';
+    return '<details class="card"><summary>Save a private offline shift card</summary><p>Save the times, locations and your assignment on this device. Unlock with your verified phone number or email and a separate device passphrase. Pending actions require your account to reconnect.</p><form data-offline-save="'+text(shift.id)+'"><label>Device passphrase <input type="password" name="passphrase" autocomplete="off" minlength="12" required></label> <button type="submit">Save on this device</button><p role="status" data-offline-feedback></p></form><a href="/offline-shift">Open offline shift cards</a></details>';
   }
   async function save(form) {
     const started=epoch;
@@ -118,7 +120,7 @@ const fieldOffline = (() => {
     if(typeof fieldCommunityReady!=='undefined')await fieldCommunityReady;
     const card=shift&&summary(actor,shift,roster.value.tanks,typeof fieldCommunityInfo==='undefined'?defaultCommunity:fieldCommunityInfo);
     if(roster.status!==200||!card)throw Error('This account no longer has that shift.');
-    const ids=[...new Set(await Promise.all(identity(actor).map(slot)))],found=await findVault(ids);
+    const ids=[...new Set(await Promise.all((await verifiedContacts()).map(slot)))],found=await findVault(ids);
     const id=found?.id||ids[0],old=found?.record,salt=old?.salt||b64(crypto.getRandomValues(new Uint8Array(16)));
     const key=await derive(password,salt),vault=old?await open(key,old):{memberId:actor.id,cards:{},pending:{}};
     if(vault.memberId!==actor.id)throw Error('This device copy belongs to a different account.');

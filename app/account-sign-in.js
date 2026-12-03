@@ -4,14 +4,16 @@
 // in one request body: never in a URL, in storage or in a log.
 //
 // ASSUMPTIONS the Task 5 and Task 7 routes must match. Each sits in exactly one function here:
-//  A1 accountSignInContacts: /api/account/session returns account.contacts =
-//     [{kind:'phone'|'email', value, verified:boolean}] (phone value is the stored 614... digits).
+//  A1 accountSignInReadContacts: GET /api/account/contacts answers {contacts:[{kind,value,verified}], checkedAt, checkRecent}
+//     with the signed-in member's own rows only (phone value is the stored 614... digits). Fixed by Task 5.
 //  A2 accountSignInWhatsAppDown: POST /api/auth/start for a phone answers 503 {error:'whatsapp_unavailable'}
 //     when the relay has no fresh paired check-in, for every number alike (like email_unavailable today).
 //  A3 accountSignInCheckRequest: POST /api/auth/check/start {} answers 202 {sent:true};
 //     POST /api/auth/check/verify {code} answers 200 on success and 401 on a wrong or expired code.
-//  A4 accountSignInContactRequest: POST /api/account/contacts {kind,value} answers 2xx and sends a code to
-//     that new contact; the code is confirmed with the A3 verify call, after which the session read shows it verified.
+//  A4 accountSignInContactRequest / accountSignInContactConfirm: POST /api/account/contacts {kind,value} answers the
+//     same 202 for any well-formed value (and may answer 403 check_required); POST /api/account/contacts/verify
+//     {kind,value,code} confirms it (200; 401 wrong code; 409 only if verify itself reports a held contact).
+//     Replacing an existing kind ends all the member's sessions; adding a missing kind does not.
 const accountSignInSeconds = 60;
 let accountSignInInvite = '';     // invitation token for this screen, in memory only
 let accountSignInContact = '';    // what was typed, in memory only
@@ -20,15 +22,20 @@ let accountSignInStopTimer = () => {};
 let accountSignInCheckOpen = null;
 
 // ---- the only guesses about other tasks' routes ----
-function accountSignInContacts(user) {
-  const list = Array.isArray(user?.contacts) ? user.contacts : [];
-  return list.filter(c => c && (c.kind === 'phone' || c.kind === 'email') && typeof c.value === 'string')
-    .map(c => ({kind: c.kind, value: c.value, verified: c.verified === true || typeof c.verifiedAt === 'string'}));
+async function accountSignInReadContacts() {
+  const response = await fetch('/api/account/contacts', {credentials: 'same-origin', cache: 'no-store'});
+  if (!response.ok) throw new Error('contacts_unavailable');
+  const result = await response.json();
+  return (Array.isArray(result?.contacts) ? result.contacts : []).filter(c => c && (c.kind === 'phone' || c.kind === 'email') && typeof c.value === 'string')
+    .map(c => ({kind: c.kind, value: c.value, verified: c.verified === true}));
 }
 function accountSignInWhatsAppDown(reply) { return reply.status === 503 && reply.body.error === 'whatsapp_unavailable'; }
 function accountSignInCheckRequest(step, code) { return accountSignInPost('check/' + step, step === 'verify' ? {code} : {}); }
 function accountSignInContactRequest(kind, value) {
   return accountSignInFetch('/api/account/contacts', {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind, value})});
+}
+function accountSignInContactConfirm(kind, value, code) {
+  return fetch('/api/account/contacts/verify', {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind, value, code})});
 }
 
 // ---- requests ----
@@ -87,7 +94,7 @@ function accountSignInRender(options = {}) {
   main.className = '';
   main.innerHTML = '<div class="lead"><h1>Sign in to your workspace</h1></div>' + (options.introHtml || '') +
     '<section class="card signin"><h2>Sign in to Mitzvah Tank Melbourne</h2><div id="signin-body"></div></section>';
-  accountSignInEntry();
+  accountSignInEntry(options.message || '');
 }
 
 function accountSignInEntry(message = '') {
@@ -223,10 +230,18 @@ function accountSignInCheckPrompt() {
 }
 
 // ---- My account: contacts ----
-function accountSignInFillContacts() {
+let accountSignInKnown = [];
+async function accountSignInFillContacts() {
   const box = document.querySelector('[data-account-contacts]');
   if (!box || !account) return;
-  const contacts = accountSignInContacts(account);
+  let contacts;
+  try { contacts = await accountSignInReadContacts(); }
+  catch {
+    if (box.isConnected) { box.replaceChildren(accountSignInEl('p', 'Your contacts could not be loaded. Reload to try again.', {class: 'message', role: 'status'})); }
+    return;
+  }
+  if (!box.isConnected) return;
+  accountSignInKnown = contacts;
   box.replaceChildren();
   const list = accountSignInEl('dl', '', {class: 'account-data'});
   for (const [kind, label] of [['phone', 'Phone'], ['email', 'Email']]) {
@@ -249,14 +264,17 @@ async function accountSignInAddContact(form) {
   const button = form.querySelector('button');
   if (!value || button.disabled) return;
   button.disabled = true;
+  const replacing = accountSignInKnown.some(c => c.kind === kind);
   try {
     const response = await accountSignInContactRequest(kind, value);
-    if (!response.ok) { accountSignInContactSay(form, response.status === 409 ? 'That contact already belongs to someone else.' : 'The contact could not be saved. Check it and try again.'); button.disabled = false; return; }
+    if (!response.ok) { accountSignInContactSay(form, response.status === 400 ? 'Enter a valid phone number or email for that kind.' : 'The contact could not be saved. Check it and try again.'); button.disabled = false; return; }
   } catch { accountSignInContactSay(form, 'Could not reach the workspace. Check your connection and try again.'); button.disabled = false; return; }
-  form.innerHTML = '<label>6-digit code sent to the new contact<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
+  form.innerHTML = '<p>' + (replacing ? 'Replacing your ' + kind + ' signs you out everywhere once it is confirmed. ' : '') + 'We sent a code if that value can be added.</p>' +
+    '<label>6-digit code sent to the new contact<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
     '<div class="actions"><button type="submit">Verify contact</button></div><p class="message" role="status" data-contact-status></p>';
   form.removeAttribute('data-contact-form');
   form.setAttribute('data-contact-verify', '');
+  form.dataset.kind = kind; form.dataset.value = value; form.dataset.replacing = replacing ? '1' : '';
   form.elements.code.focus();
 }
 
@@ -266,11 +284,21 @@ async function accountSignInVerifyContact(form) {
   if (!code || button.disabled) return;
   button.disabled = true;
   try {
-    const reply = await accountSignInCheckRequest('verify', code);
+    const reply = await accountSignInContactConfirm(form.dataset.kind, form.dataset.value, code);
     field.value = '';
-    // Refresh only the contacts, so My account stays open.
-    if (reply.ok) { account = (await api('session')).account; accountSignInFillContacts(); return; }
-    accountSignInContactSay(form, 'That code is wrong or has expired.');
+    if (reply.ok) {
+      if (form.dataset.replacing) {
+        // The server ended every session of this member. Say so and return to sign-in.
+        account = null;
+        if (typeof fieldOfflineLock === 'function') fieldOfflineLock();
+        signout(false);
+        accountSignInRender({message: 'Your ' + form.dataset.kind + ' was replaced, so you were signed out everywhere. Sign in again with the new one.'});
+        return;
+      }
+      await accountSignInFillContacts();
+      return;
+    }
+    accountSignInContactSay(form, reply.status === 409 ? 'That contact already belongs to someone else.' : 'That code is wrong or has expired.');
   } catch { accountSignInContactSay(form, 'Could not reach the workspace. Check your connection and try again.'); }
   button.disabled = false;
 }

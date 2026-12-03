@@ -29,7 +29,9 @@ with server({},members=[member('driver','driver'),member('other','driver')]) as 
  token=parse_qs(urlparse(link).fragment)['invite'][0]
  assert token not in str(req('owner','/api/invites')[1])
  assert req('other','/api/invites')[0]==403
- anon=client(None);anon.goto(link);expect(anon.get_by_role('link',name='Sign in with ChatGPT')).to_be_visible()
+ anon=client(None);anon.goto(link);expect(anon.get_by_label('Phone number or email')).to_be_visible();assert 'chatgpt' not in anon.content().lower() and not anon.locator('a[href*="signin-with"]').count()
+ # the invitation survives sign-in in this tab only: kept in session storage, never in a URL the sign-in sends
+ assert anon.evaluate("sessionStorage.getItem('mitzvah-pending-member-invite')")==token and anon.url.split('#invite=')[1]==token
  # Redeeming by a person who is not a member yet needs the invite-redemption task (token plus a verified code); until then it answers 401.
  assert req(None,'/api/invites/redeem','POST',{'token':token,'name':'Nobody'})[0]==401
  assert req('driver','/api/invites/redeem','POST',{'token':token,'name':'Wrong account'})[0] in (403,409)

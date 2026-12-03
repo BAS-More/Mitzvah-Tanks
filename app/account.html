@@ -55,23 +55,9 @@ function profile(){
 function notice(text){const node=document.getElementById('account-notice');if(node)node.textContent=text}
 function signout(visible){document.getElementById('signout').hidden=!visible}
 function renderAccess(){
-  main.className='';
-  if(!account){
-    signout(false);
-    accountSignInRender({introHtml:'<p>Sign in with the phone number or email an Admin invited. We will send you a code.</p>'});
-    return;
-  }
-  signout(true);
-  const states={
-    unassigned:['Request workspace access','Ask an Admin to assign your position.','<button class="primary" data-request>Request access</button>'],
-    pending:['Access request pending','An Admin can now review your request and assign a position.','<button data-refresh>Check status</button>'],
-    revoked:['Access revoked','Contact your workspace Admin if you need access again.','<button data-refresh>Check status</button>']
-  };
-  const item=states[account.status];
-  if(!item){renderFailure();return}
-  main.innerHTML='<div class="lead"><div><h1>'+item[0]+'</h1><p>'+e(account.name||account.email)+'</p></div></div>'+
-    card('Workspace access','<p>'+item[1]+'</p><div class="actions">'+item[2]+'</div><p class="message" id="account-notice" role="status"></p>')+profile();
-  accountSignInFillContacts();
+  // Whoever the server refuses (no session, revoked, not active) sees the sign-in screen.
+  signout(false);
+  accountSignInRender({introHtml:'<p>Sign in with the phone number or email an Admin invited. We will send you a code.</p>'});
 }
 function renderFailure(){
   main.className='';
@@ -176,11 +162,6 @@ async function loadSession(onlyChanges=false){
 }
 main.addEventListener('click',async event=>{
   const button=event.target.closest('button');if(!button)return;
-  if(button.hasAttribute('data-request')){
-    button.disabled=true;
-    try{await api('request',{method:'POST',body:'{}'});await loadSession()}
-    catch(err){if(err.status===401||err.status===403){await loadSession();return}notice('The request could not be saved. Try again.');button.disabled=false}
-  }
   if(button.hasAttribute('data-refresh'))await loadSession();
   if(button.hasAttribute('data-reload-members'))await loadMembers();
   if(button.hasAttribute('data-save-member'))await updateMember(button,false);
