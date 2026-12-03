@@ -302,6 +302,52 @@ await t('the claim UPDATE re-checks the session of an extra-check code: a sessio
   }
 });
 
+await t('the claim UPDATE re-checks the contact rules: phone taken by another member, contact link and contact-with-session',async()=>{
+  const sha=async x=>Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(x))).toString('hex');
+  const NEW='61455555555';
+  // A signed-in member adds a new phone: purpose contact with a session.
+  const withSession=async name=>{
+    clock=T0;const h=host();h.heartbeat();const cookie=await signedInCookie(h);clock+=2*MIN;h.heartbeat();h.sql.prepare('UPDATE account_sessions SET checked_at=?').run(clock); // a recent check, as adding a contact needs
+    const c=await post(h,'../account/contacts',{kind:'phone',value:'0455 555 555'},cookie);assert.equal(c.status,202,name+' '+c.text);
+    assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE purpose='contact' AND session_id IS NOT NULL"),1,name);
+    return h;
+  };
+  // A contact link (no session): an unverified phone with a live link, started from the link.
+  const withLink=async name=>{
+    clock=T0;const h=host();h.heartbeat();const token='l'.repeat(43);
+    h.sql.prepare("UPDATE account_contacts SET value=?,verified_at=NULL,link_hash=?,link_expires_at=? WHERE member_id='m2' AND kind='phone'").run(NEW,await sha(token),T0+DAY);
+    const c=await post(h,'contact-link/start',{token,contact:'0455 555 555'});assert.equal(c.status,202,name+' '+c.text);
+    assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE purpose='contact' AND session_id IS NULL"),1,name);
+    return h;
+  };
+  const groups=[
+    ['contact with session',withSession,[
+      ['control: nothing changes',null,true],
+      ['phone taken by another member',h=>h.sql.prepare("UPDATE account_contacts SET value=? WHERE member_id='m3' AND kind='phone'").run(NEW),false],
+      ['session signed out',h=>h.sql.prepare('DELETE FROM account_sessions').run(),false],
+      ['session expired',h=>h.sql.prepare('UPDATE account_sessions SET expires_at=?').run(clock),false],
+      ['member revoked',h=>h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='m1'").run(),false],
+    ]],
+    ['contact link',withLink,[
+      ['control: nothing changes',null,true],
+      ['link used up',h=>h.sql.prepare("UPDATE account_contacts SET link_hash=NULL,link_expires_at=NULL WHERE member_id='m2' AND kind='phone'").run(),false],
+      ['link expired',h=>h.sql.prepare("UPDATE account_contacts SET link_expires_at=? WHERE member_id='m2' AND kind='phone'").run(clock),false],
+      ['contact verified meanwhile',h=>h.sql.prepare("UPDATE account_contacts SET verified_at=? WHERE member_id='m2' AND kind='phone'").run(clock),false],
+      ['contact replaced after the challenge',h=>h.sql.prepare("UPDATE account_contacts SET created_at=? WHERE member_id='m2' AND kind='phone'").run(clock+1),false],
+      ['member revoked',h=>h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='m2'").run(),false],
+    ]],
+  ];
+  for(const [group,make,cases] of groups)for(const [name,change,delivered] of cases){
+    const label=group+': '+name;const h=await make(label);
+    let ran=false;h.beforeClaim=()=>{ran=true;if(change)change(h)};
+    // The sign-in job (already used) is erased by the sweep; the contact job is the one claimed here.
+    const r=await claim(h);assert.ok(ran,label+': the hook ran between SELECT and UPDATE');
+    if(delivered){assert.equal(r.json.job?.phone,NEW,label);continue}
+    assert.deepEqual(r.json,{job:null},label);
+    assert.equal(h.n("SELECT count(*) n FROM account_code_jobs j JOIN account_challenges c ON c.id=j.challenge_id WHERE c.purpose='contact' AND j.status='claimed'"),0,label);
+  }
+});
+
 // ---------------------------------------------------------------- heartbeat
 await t('heartbeat accepts optional codes:boolean, stores it, and old heartbeats still work',async()=>{
   clock=T0;const h=host();

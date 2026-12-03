@@ -56,10 +56,11 @@ function accountPositionForm(){
     field('Home workspace','<select name="baseRole"'+(creating?'':' disabled')+'>'+scopeOptions(bases,position.baseRole)+'</select>')+
     field('Tank ID (optional)','<input name="tank" maxlength="80" pattern="[A-Za-z0-9_\\-]{1,80}" title="Use the tank ID with letters, numbers, hyphens or underscores." value="'+e(position.tank||'')+'" placeholder="All tanks">')+
     '</div><h3>Feature permissions</h3><p>Choose an access level and which records it covers. Permissions for practice-only workflows are saved for when those workflows go live.</p>'+
-    allRows+'<p class="message" role="status" id="position-feedback"></p><div class="actions"><button class="primary" type="submit">Save position</button></div></form>';
+    allRows+'<div class="actions"><button class="primary" type="submit">Save position</button></div></form>';
 }
 function paintPositionSettings(){
   const host=document.getElementById('positions-content');if(!host||!currentAdmin())return;
+  const old=document.getElementById('position-feedback');if(old)old.textContent='';
   if(!accountPositions.some(x=>x.id===accountPositionSelection)&&accountPositionSelection!=='new')accountPositionSelection='admin';
   host.innerHTML='<div class="position-toolbar"><label>Position to edit<select id="position-picker" aria-label="Position to edit">'+
     accountPositionOptions(accountPositionSelection)+(accountPositionSelection==='new'?'<option value="new" selected>New custom position</option>':'')+
@@ -70,7 +71,8 @@ async function showAccountPositions(){
   if(!currentAdmin())return;
   main.innerHTML=adminSectionNav()+'<div class="lead"><div><h1>Settings</h1><p>'+e(account.name||account.email)+'</p></div><span class="role">Admin</span></div>'+
     card('Positions','<p>Create a named position or adjust an existing one. Assign a saved position in <a href="/home/admin#members">Members</a>.</p>'+
-      '<div id="positions-content" aria-live="polite"><p>Loading positions…</p></div>','feature');
+      '<div id="positions-content"><p>Loading positions…</p></div><p class="message" role="status" id="position-feedback"></p>','feature');
+  pageShown('Settings');
   try{if(await readAccountPositions())paintPositionSettings()}catch(err){
     if(err.status===401||err.status===403){loadSession();return}
     const h=document.getElementById('positions-content');
@@ -91,7 +93,8 @@ async function saveAccountPosition(form){
   if(!payload.name){fields.positionName.focus();return}
   if(creating)payload.baseRole=fields.baseRole.value;
   else payload.version=original.version;
-  const save=form.querySelector('[type="submit"]'),feedback=form.querySelector('#position-feedback');
+  // The message line is not part of the form, so it survives the repaint and its text change is announced.
+  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper();
   feedback.textContent='';save.disabled=true;
   try{
     const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload)});
@@ -100,18 +103,22 @@ async function saveAccountPosition(form){
     // Use the acknowledged record immediately, even if a later refresh is unavailable.
     accountPositions=accountPositions.filter(p=>p.id!==result.position.id).concat(result.position);
     paintPositionSettings();
-    document.getElementById('position-feedback').textContent='Position saved.';
+    feedback.textContent='Position saved.';back(document.querySelector('#position-form [type="submit"]'));
   }catch(err){
     if(!form.isConnected)return;
     if(err.message==='check_required'){feedback.textContent='The extra check was not completed. Nothing changed. Your edits are still here.';return}
     if(err.status===401||err.status===403){loadSession();return}
     if(err.message==='stale_version'){
-      try{if(await readAccountPositions()){paintPositionSettings();document.getElementById('position-feedback').textContent='Another Admin changed this position. The latest settings are shown.'}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}
+      try{if(await readAccountPositions()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}
     }else{
       const messages={reserved_position_name:'That name is reserved for a default position.',duplicate_position_name:'A position with that name already exists. Choose another name.',invalid_tank:'Use a tank ID made up of letters, numbers, hyphens or underscores.'};
       feedback.textContent=messages[err.message]||'The position could not be saved. Check its name and permissions, then try again.';
     }
-  }finally{save.disabled=false}
+  }finally{
+    save.disabled=false;
+    // Disabling the focused Save button dropped focus; the repaint path above already moved it to the message.
+    if(save.isConnected)back(save);
+  }
 }
 main.addEventListener('click',event=>{
   if(!currentAdmin())return;
@@ -120,7 +127,7 @@ main.addEventListener('click',event=>{
 });
 main.addEventListener('change',event=>{
   if(!currentAdmin())return;
-  if(event.target.id==='position-picker'){accountPositionSelection=event.target.value;paintPositionSettings()}
+  if(event.target.id==='position-picker'){accountPositionSelection=event.target.value;paintPositionSettings();document.getElementById('position-picker')?.focus()}
   if(event.target.matches('[data-level]'))event.target.closest('[data-grant]').querySelector('[data-scope]').disabled=event.target.value==='none';
 });
 main.addEventListener('submit',event=>{if(event.target.id==='position-form'){event.preventDefault();saveAccountPosition(event.target)}});

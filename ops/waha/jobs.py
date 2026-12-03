@@ -9,7 +9,7 @@ from pathlib import Path
 from relay import Client, DEFAULT_STATE, HttpFailure, private_json, worker_headers, worker_settings
 
 JOBS_PATH='/api/v1/jobs/tick'
-JOBS={'reminders','messaging','archive','signin'}
+JOBS={'reminders','messaging','archive','signin','recovery'}
 
 
 def read_jobs_config(state):
