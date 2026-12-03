@@ -602,7 +602,7 @@ with sync_playwright() as pw:
         expect(w.pg.get_by_text('Resend in 60 s')).to_be_visible()
         ck('resend asks /new-code again', w.paths('POST')[-1] == '/new-code' and w.paths('POST').count('/new-code') == 2, w.paths('POST'))
         # every answer to complete
-        CASES = [(401, 'wrong_or_expired_code', 'wrong or has expired', 'code'), (400, 'invalid_request', '6-digit', 'code'), (409, 'too_early', 'not time yet', 'waiting'),
+        CASES = [(401, 'wrong_or_expired_code', 'wrong or has expired', 'code'), (400, 'invalid_request', 'Enter the 6-digit code from the new', 'code'), (409, 'too_early', 'not time yet', 'waiting'),
                  (409, 'contact_unavailable', 'cannot be used', 'code'), (403, 'recovery_code_required', 'check on your email', 'send'), (409, 'no_open_request', 'no longer open', 'ended'),
                  (503, 'account_store_unavailable', 'unavailable', 'code'), (401, 'unauthenticated', '', 'signin')]
         w.close()
