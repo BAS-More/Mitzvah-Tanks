@@ -67,10 +67,13 @@ export const accountContacts = sqliteTable("account_contacts", {
   kind: text("kind").notNull(),
   value: text("value").notNull(),
   verifiedAt: integer("verified_at"),
-  createdAt: integer("created_at").notNull()
+  createdAt: integer("created_at").notNull(),
+  linkHash: text("link_hash"),
+  linkExpiresAt: integer("link_expires_at")
 }, table => [
   primaryKey({name: "account_contacts_pk", columns: [table.kind, table.value]}),
   uniqueIndex("account_contacts_member_kind_idx").on(table.memberId, table.kind),
+  uniqueIndex("account_contacts_link_idx").on(table.linkHash),
   check("account_contacts_kind", sql`kind IN ('phone','email')`),
   check("account_contacts_value", sql`length(value) > 0`)
 ]);
@@ -89,11 +92,12 @@ export const accountChallenges = sqliteTable("account_challenges", {
   expiresAt: integer("expires_at").notNull(),
   usedAt: integer("used_at"),
   verifiedAt: integer("verified_at"),
-  deliver: integer("deliver").notNull().default(0)
+  deliver: integer("deliver").notNull().default(0),
+  sessionId: text("session_id")
 }, table => [
   index("account_challenges_contact_idx").on(table.contactMac, table.expiresAt),
   index("account_challenges_expiry_idx").on(table.expiresAt),
-  check("account_challenges_purpose", sql`purpose IN ('signin','invite','check')`),
+  check("account_challenges_purpose", sql`purpose IN ('signin','invite','check','contact')`),
   check("account_challenges_kind", sql`contact_kind IN ('phone','email')`),
   check("account_challenges_attempts", sql`attempts >= 0 AND attempts <= 5`),
   check("account_challenges_deliver", sql`deliver IN (0,1)`)
@@ -120,11 +124,13 @@ export const accountSessions = sqliteTable("account_sessions", {
   createdAt: integer("created_at").notNull(),
   lastUsedAt: integer("last_used_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
-  checkedAt: integer("checked_at")
+  checkedAt: integer("checked_at"),
+  signedInKind: text("signed_in_kind")
 }, table => [
   uniqueIndex("account_sessions_token_idx").on(table.tokenHash),
   index("account_sessions_member_idx").on(table.memberId),
-  index("account_sessions_expiry_idx").on(table.expiresAt)
+  index("account_sessions_expiry_idx").on(table.expiresAt),
+  check("account_sessions_kind", sql`signed_in_kind IS NULL OR signed_in_kind IN ('phone','email')`)
 ]);
 
 export const accountCodeJobs = sqliteTable("account_code_jobs", {

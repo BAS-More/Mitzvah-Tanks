@@ -64,6 +64,8 @@ export async function accountRequest(req, env) {
       return json({members:list.results});
     }
     if (!['PATCH','POST'].includes(req.method)) return json({error:'method_not_allowed'},405,{Allow:members?'GET, PATCH, POST':'PATCH, POST'});
+    const needsCheck=await authCheckGate(req,env);
+    if (needsCheck) return needsCheck;
     const body=await accountBody(req);
     if (!body || Object.keys(body).some(key=>!['id','version','role','positionId','status'].includes(key))) return json({error:'invalid_member_change'},400);
     const id=item ? item[1] : body.id;
@@ -77,7 +79,7 @@ export async function accountRequest(req, env) {
     const nextRole=position?.baseRole ?? null;
     // Admin authorization, optimistic concurrency and the last-admin invariant
     // are revalidated inside the same SQLite write, including self-demotion.
-    const updated=await env.DB.prepare(`
+    const [changed]=await env.DB.batch([env.DB.prepare(`
       UPDATE account_members SET status=?,role=?,position_id=?,version=version+1,
         owner_bootstrap=CASE WHEN role='admin' THEN 1 ELSE owner_bootstrap END -- an Admin who ever was one: the first-Admin claim is closed for good (auth.mjs)
       WHERE id=? AND version=? AND `+activeAdmin+`
@@ -86,7 +88,8 @@ export async function accountRequest(req, env) {
           WHERE other.id!=? AND other.role='admin' AND other.status='active'
         ))
       RETURNING `+accountPublicFields
-    ).bind(status,nextRole,position?.id ?? null,id,version,actor.id,nextRole==='admin'?1:0,id).first();
+    ).bind(status,nextRole,position?.id ?? null,id,version,actor.id,nextRole==='admin'?1:0,id),...authRevokedStatements(env,id)]);
+    const updated=changed.results[0];
     if (updated) return json({member:updated});
     const stillAdmin=await env.DB.prepare("SELECT 1 FROM account_members WHERE id=? AND status='active' AND role='admin'").bind(actor.id).first();
     if (!stillAdmin) return json({error:'forbidden'},403);

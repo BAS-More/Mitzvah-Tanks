@@ -5,12 +5,16 @@ CREATE TABLE `account_contacts` (
   `value` text NOT NULL,
   `verified_at` integer,
   `created_at` integer NOT NULL,
+  `link_hash` text,
+  `link_expires_at` integer,
   CONSTRAINT `account_contacts_pk` PRIMARY KEY (`kind`,`value`),
   CONSTRAINT `account_contacts_kind` CHECK (kind IN ('phone','email')),
   CONSTRAINT `account_contacts_value` CHECK (length(value) > 0)
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `account_contacts_member_kind_idx` ON `account_contacts` (`member_id`,`kind`);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `account_contacts_link_idx` ON `account_contacts` (`link_hash`);
 --> statement-breakpoint
 CREATE TABLE `account_challenges` (
   `id` text PRIMARY KEY NOT NULL,
@@ -27,7 +31,8 @@ CREATE TABLE `account_challenges` (
   `used_at` integer,
   `verified_at` integer,
   `deliver` integer NOT NULL DEFAULT 0,
-  CONSTRAINT `account_challenges_purpose` CHECK (purpose IN ('signin','invite','check')),
+  `session_id` text,
+  CONSTRAINT `account_challenges_purpose` CHECK (purpose IN ('signin','invite','check','contact')),
   CONSTRAINT `account_challenges_kind` CHECK (contact_kind IN ('phone','email')),
   CONSTRAINT `account_challenges_attempts` CHECK (attempts >= 0 AND attempts <= 5),
   CONSTRAINT `account_challenges_deliver` CHECK (deliver IN (0,1))
@@ -58,7 +63,9 @@ CREATE TABLE `account_sessions` (
   `created_at` integer NOT NULL,
   `last_used_at` integer NOT NULL,
   `expires_at` integer NOT NULL,
-  `checked_at` integer
+  `checked_at` integer,
+  `signed_in_kind` text,
+  CONSTRAINT `account_sessions_kind` CHECK (signed_in_kind IS NULL OR signed_in_kind IN ('phone','email'))
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `account_sessions_token_idx` ON `account_sessions` (`token_hash`);

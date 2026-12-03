@@ -4,6 +4,7 @@ const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys = ON;');for(c
 const ctx=vm.createContext({crypto:webcrypto,Request,Response,URL,TextDecoder,TextEncoder,Date,ArrayBuffer,File,btoa,atob});
 vm.runInContext(['auth','api','members','positions'].map(n=>read('worker/'+n+'.mjs','utf8')).join('\n').replace(/export (async )?function/g,'$1function'),ctx);
 const env={DB:{prepare(sql){const q=db.prepare(sql);return{bind(...args){return{async first(){return q.get(...args)||null},async all(){return{results:q.all(...args)}},async run(){return q.run(...args)}}}}}}};
+env.DB.batch=items=>Promise.all(items.map(x=>x.all())); // each statement runs synchronously, so the batch is not interleaved
 // People are real rows with real sessions; a key with no row has no session. Identity is the session cookie alone.
 const ids={},cookies={};
 async function person(key,role,status='active'){ids[key]=randomUUID();seedMember(db,{id:ids[key],subject:'subject-'+key,name:key,email:key+'@example.invalid',role,status});cookies[key]=await sessionCookie(db,ids[key]);return ids[key]}

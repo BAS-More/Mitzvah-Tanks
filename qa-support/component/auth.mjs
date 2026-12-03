@@ -768,7 +768,7 @@ await t('first Admin: only while no Admin has ever existed (active, demoted, rev
   const same=await signIn(h,'owner@example.com');assert.equal(admins(h),0);assert.equal((await W.authSession(same.b.request(),h.env)).memberId,'holder');
 });
 await t('a revoked or demoted Admin (not only the bootstrapped owner) counts as an Admin that existed',async()=>{
-  clock=T0;sent.length=0;const h=wHost(OWNER);
+  clock=T0;sent.length=0;const h=wHost({...OWNER,FIELD_AUTH_ENABLE_WHATSAPP:undefined}); // these Admins hold one contact each, which the WhatsApp switch would not allow
   const mk=(id,email)=>{h.sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'','active','admin');h.sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,'email',email,T0,T0)};
   mk('00000000-0000-4000-8000-000000000001','adm1@example.org');mk('00000000-0000-4000-8000-000000000002','adm2@example.org');
   const s=await signIn(h,'adm2@example.org');

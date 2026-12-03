@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {seedMember, seedContact, sessionCookie, sessionCookieName} from '../session-fixture.mjs';
 
 const root = process.env.MT_APP_ROOT || process.cwd();
-const {default: worker} = await import(pathToFileURL(resolve(root, 'dist/server/index.js')));
+const {default: worker, authMac} = await import(pathToFileURL(resolve(root, 'dist/server/index.js')));
 const read = f => readFile(resolve(root, f), 'utf8');
 const sqlite = new DatabaseSync(':memory:');
 sqlite.exec('PRAGMA foreign_keys=ON');
@@ -215,6 +215,14 @@ const mediaId = crypto.randomUUID(), mediaBytes = Buffer.concat([jpeg, Buffer.al
 let serial = 0;
 const refused = r => r.status === 403 || r.status === 401;
 const reached = async (r, why) => { const j = await r.json(); assert.notEqual(j.error, 'origin_mismatch', why); assert.ok(!refused(r) || j.error === 'forbidden', why + ' ' + r.status + ' ' + JSON.stringify(j)); return j; };
+// A browser that holds a verified invite challenge, so the request gets past the 401 for having none.
+const proof = async () => {
+  const made = await (await fromCall('/api/invites', 'admin', 'POST', {email: 'prf' + (++serial) + '@example.invalid', name: 'Crew', role: 'driver'})).json();
+  const id = crypto.randomUUID(), secret = 'S'.repeat(43), now = Date.now();
+  sqlite.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,invite_id,browser_mac,code_mac,created_at,expires_at,verified_at,deliver) VALUES(?,'invite','email',?,?,?,?,?,?,?,1)")
+    .run(id, 'c', made.invite.id, await authMac(env, 'browser', secret), 'k', now, now + 600000, now);
+  return cookies.driver + '; __Host-mt_challenge=' + id + '.' + secret;
+};
 const rowsToCover = [
   {name: 'members PATCH', who: 'admin', make: () => ({method: 'PATCH', path: '/api/account/members', ...asJson({id: pendingId, version: sqlite.prepare('SELECT version FROM account_members WHERE id=?').get(pendingId).version, status: 'active', role: 'driver'})}),
     ok: r => assert.equal(r.status, 200)},
@@ -230,9 +238,9 @@ const rowsToCover = [
     const rr = await fromCall('/api/invites', 'admin', 'POST', {email: 'rev' + (++serial) + '@example.invalid', name: 'Crew', role: 'driver'}); const made = await rr.json(); if (!made.invite) throw new Error('setup ' + rr.status + JSON.stringify(made));
     return {method: 'POST', path: '/api/invites/' + made.invite.id + '/revoke'}; },
     ok: async r => { assert.equal(r.status, 200); assert.equal((await r.json()).invite.status, 'revoked'); }},
-  {name: 'invites preview', who: 'driver', make: () => ({method: 'POST', path: '/api/invites/preview', ...asJson({token: 'A'.repeat(43), name: 'X'})}),
+  {name: 'invites preview', who: 'driver', make: async () => ({cookie: await proof(), method: 'POST', path: '/api/invites/preview', ...asJson({token: 'A'.repeat(43), name: 'X'})}),
     ok: async r => { assert.equal(r.status, 404); assert.equal((await r.json()).error, 'invalid_invite'); }},
-  {name: 'invites redeem', who: 'driver', make: () => ({method: 'POST', path: '/api/invites/redeem', ...asJson({token: 'A'.repeat(43), name: 'X'})}),
+  {name: 'invites redeem', who: 'driver', make: async () => ({cookie: await proof(), method: 'POST', path: '/api/invites/redeem', ...asJson({token: 'A'.repeat(43), name: 'X'})}),
     ok: async r => { assert.equal(r.status, 404); assert.equal((await r.json()).error, 'invalid_invite'); }},
   {name: 'reimbursement PUT', who: 'driver', make: async () => {
     const head = await BUCKET.get('private-repayments/p-driver/current');
