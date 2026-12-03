@@ -79,10 +79,10 @@ async function inviteRecipient(req,env,identity,now,preview) {
   if(!row)return json({error:'invalid_invite'},404);
   const contact=challenge.invite_id===row.id?await authInviteContact(env,challenge,row):null;
   if(!contact)return json({error:'wrong_account'},403);
-  const diagnose=async invite=>{
+  const diagnose=async(invite,at=now)=>{
     if(!invite)return json({error:'invalid_invite'},404);
     if(invite.status==='revoked')return json({error:'invite_revoked'},410);
-    if(invite.status==='expired'||(invite.status==='pending'&&invite.expiresAt<=now))return json({error:'invite_expired'},410);
+    if(invite.status==='expired'||(invite.status==='pending'&&invite.expiresAt<=at))return json({error:'invite_expired'},410);
     if(invite.status==='accepted')return json({error:'invite_used'},409);
     const holder=await env.DB.prepare(inviteHeld+' LIMIT 1').bind(invite.email,invite.email,invite.phone).first();
     if(holder)return json({error:holder.status==='revoked'?'access_revoked':'already_active'},409);
@@ -102,7 +102,8 @@ async function inviteRecipient(req,env,identity,now,preview) {
     try { account=await currentAccount(new Request(req.url,{headers:{Cookie:authSessionCookie+'='+joined.token}}),env); } catch {}
     return authReply({account},200,joined.cookies);
   }
-  return await diagnose(await lookup())||(await authInviteChallenge(req,env)?json({error:'invalid_position'},409):json({error:'unauthenticated'},401));
+  // The write sampled its own time: judge expiry by a fresh one, not the request's start.
+  return await diagnose(await lookup(),new Date(Date.now()).toISOString())||(await authInviteChallenge(req,env)?json({error:'invalid_position'},409):json({error:'unauthenticated'},401));
 }
 
 export async function memberInviteRequest(req,env) {
