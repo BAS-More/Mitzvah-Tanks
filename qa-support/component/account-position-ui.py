@@ -5,7 +5,7 @@ from account_page_fixture import built_account_page, fulfill_shared_account_requ
 html=built_account_page()
 base='https://mt-account.test'
 with sync_playwright() as pw:
- b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),headless=True,args=['--no-sandbox','--single-process','--disable-gpu'])
+ b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),headless=True,args=['--no-sandbox','--disable-gpu']+(['--single-process'] if os.name=='posix' else []))
  c=b.new_context(service_workers='block',viewport={'width':390,'height':830});p=c.new_page();p.set_default_timeout(2500)
  mine={'id':'am','subject':'s','status':'active','role':'admin','positionId':'admin','positionName':'Admin','version':1,'email':'admin@example.org','name':'Avi'}
  member={'id':'bon','status':'active','role':'bochur','positionId':'bochur','positionName':'Bochur','version':1,'email':'demo@example.org','name':'Ben'}
