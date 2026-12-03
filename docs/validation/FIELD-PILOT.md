@@ -77,7 +77,7 @@ The app register had 54 numbered items. Twenty-nine already had a working *pract
 
 Branch `feat/phone-email-sign-in` adds sign-in with a six-digit code sent by email or WhatsApp. It is not on main. It needs no ChatGPT account.
 
-- Built in code on the branch: contacts and their rules, codes with limits, cookie sessions, and the `/api/auth/*` routes. Identity comes from the session. The `oai-authenticated-*` header is not read.
+- Built in code on the branch: contacts and their rules, codes with limits, cookie sessions, the `/api/auth/*` routes, the extra check on sensitive writes, and the WhatsApp code queue. Server code is reviewed at d5942d4. Identity comes from the session. The `oai-authenticated-*` header is not read. The screens are at 1b30116 and still in review.
 - NOT YET VERIFIED (Task 4): email delivery failures, the site cap of 90 emails a day, the first Admin from `FIELD_INITIAL_ADMIN_EMAIL`, and the cleanup job.
 - NOT YET VERIFIED (Task 5): invitations by phone or email, the extra check before sensitive changes, and contact replacement.
 - NOT YET VERIFIED (Task 6): the sign-in and account screens, at phone width.

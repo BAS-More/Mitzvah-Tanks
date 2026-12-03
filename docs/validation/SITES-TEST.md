@@ -14,7 +14,7 @@ OpenAI documents D1, R2, hosted secrets and a bypass token for service calls. It
 
    | Name | Value |
    | --- | --- |
-   | `FIELD_INITIAL_ADMIN_EMAIL` | The email of the first Admin. Replaces `FIELD_INITIAL_ADMIN_ID`. NOT YET VERIFIED (Task 4). |
+   | `FIELD_INITIAL_ADMIN_EMAIL` | The email of the first Admin. Replaces `FIELD_INITIAL_ADMIN_ID`. The Worker reads it in `worker/auth.mjs`. |
    | `FIELD_JOBS_TOKEN` | Secret: at least 32 random characters |
    | `FIELD_WA_RELAY_TOKEN` | Secret: a different value, at least 32 random characters |
    | `FIELD_WA_RELAY_ORIGIN` | The site's exact HTTPS origin |

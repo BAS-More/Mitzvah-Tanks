@@ -76,14 +76,14 @@ Setting `enableSends` back to `false` pauses new local claims while preserving i
 
 ## Sign-in codes through this relay
 
-The sign-in feature adds a second job type for six-digit sign-in codes. The Worker queues each code and the relay claims it. The rules below come from the spec. None of them is built yet.
+The sign-in feature adds a second job type for six-digit sign-in codes. The Worker queues each code and the relay claims it. The bullets below state what the code at d5942d4 does (`ops/waha/relay.py`, `worker/auth.mjs`). Delivery through WAHA has not been verified on a real device.
 
-- The relay claims codes with `FIELD_AUTH_RELAY_TOKEN`. This token is separate from the reminder token, and the two must differ. NOT YET VERIFIED (Task 7).
-- The relay sends only six-digit codes, in fixed text. It never sends other text. NOT YET VERIFIED (Task 7).
-- Code sending is off by default. It needs both `FIELD_AUTH_ENABLE_WHATSAPP` at the Worker and the relay's `enableCodes` switch. NOT YET VERIFIED (Task 7).
-- The relay has its own cap of 30 code messages an hour. NOT YET VERIFIED (Task 7).
+- The relay claims codes with the `codeToken` in `relay.json`. The Worker requires `FIELD_AUTH_RELAY_TOKEN` to be at least 32 characters and different from `FIELD_AUTH_SECRET` and every other token (`worker/auth.mjs`).
+- The relay sends only codes that match six digits (`ops/waha/relay.py:27`), using one fixed text (`CODE_TEXT`, line 28).
+- Code sending is off unless `enableCodes` is `true` in `relay.json` (`ops/waha/relay.py:420`). The Worker also needs `FIELD_AUTH_ENABLE_WHATSAPP` set to `true`.
+- The relay stops at 30 code messages in any rolling hour, counted from its own `codes` table (`CODE_HOURLY_CAP`, `ops/waha/relay.py:29`).
 - Use a dedicated sender. Do not use a personal number. NOT YET VERIFIED (Task 7).
-- The relay machine is inside the sign-in trust boundary. Anyone who controls the machine, its token, or the linked WhatsApp account can read live codes. Protect the host as described above. NOT YET VERIFIED (Task 7).
+- The Worker returns the plaintext code to the relay in the claim reply (`{job: {id, phone, code}}`). So the relay host, its token and the linked WhatsApp account can all see live codes. Protect the host as described above.
 - If the relay is down, phone sign-in points people to email. Email sign-in still works. NOT YET VERIFIED (Tasks 4 and 7).
 
 ## Pinned images and checks

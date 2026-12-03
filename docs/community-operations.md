@@ -11,12 +11,12 @@ Use one application release per community with an independent Sites identity sco
 | `FIELD_RETURN_CUTOFF` | `16:30` | Default Friday local fleet return target. Confirm the actual date and cutoff with the organiser. |
 | `FIELD_VISITOR_ORIGIN` | Same origin | Optional approved HTTPS origin for isolated public visitor forms |
 | `DB`, `BUCKET` | Per-community private resources | Membership, field records and originals |
-| `FIELD_INITIAL_ADMIN_EMAIL` | Assigned by operator | Email address of the first administrator. Replaces `FIELD_INITIAL_ADMIN_ID`. NOT YET VERIFIED (Task 4). |
+| `FIELD_INITIAL_ADMIN_EMAIL` | Assigned by operator | Email address of the first administrator. Replaces `FIELD_INITIAL_ADMIN_ID`. Read by `worker/auth.mjs`. It applies only while no Admin has ever existed. |
 | `FIELD_AUTH_SECRET` | Secret, assigned by operator | Keys sign-in code hashes and sessions. Sign-in is closed with HTTP 503 when it is missing, shorter than 32 characters, or reused as another token. |
-| `FIELD_AUTH_RELAY_TOKEN` | Secret, assigned by operator | Bearer token for the relay to claim sign-in codes. Separate from the reminder token. NOT YET VERIFIED (Task 7). |
+| `FIELD_AUTH_RELAY_TOKEN` | Secret, assigned by operator | Token for the relay to claim sign-in codes. At least 32 characters, and different from `FIELD_AUTH_SECRET` and every other token. Otherwise claims are refused and WhatsApp counts as unavailable. |
 | `FIELD_EMAIL_API_KEY` | Secret, assigned by operator | Resend API key for sign-in email. |
 | `FIELD_EMAIL_FROM` | Assigned by operator | Sender address on a Resend domain that Avi controls. |
-| `FIELD_AUTH_ENABLE_WHATSAPP` | Off when unset | Set to `true` to offer WhatsApp sign-in codes. NOT YET VERIFIED (Task 7). |
+| `FIELD_AUTH_ENABLE_WHATSAPP` | Off when unset | Set to exactly `true` to offer WhatsApp sign-in codes. |
 
 1. Obtain the community name, timezone, currency, return cutoff, support contact and first administrator email address through the operator. Decide which staff can access private originals and who will operate backups.
 2. Prepare a separate private deployment with fresh bindings, then apply this revision's migrations in `drizzle/meta/_journal.json` order. Configure the settings above. For an existing deployment, export and verify a pre-migration recovery point.
@@ -31,6 +31,14 @@ Phone and email sign-in is on branch `feat/phone-email-sign-in`. It is not on `m
 - Ship the whole feature together. Never ship part of it.
 - Back up the D1 database before you apply migration `0012_account_auth.sql`. The migration drops and rebuilds `crew_invites`. A run that stops partway can lose pending invitations.
 - Sign-in needs a public site. A private ChatGPT Site asks for ChatGPT sign-in first. The host proof of 3 December 2026 used a public throwaway site. It did not test a private one. [Host proof record](../qa-support/host-proof/README.md)
+
+- Release `ops/waha/jobs.py` and the Worker together. `jobs.py` expects a `signin` job in the report (`ops/waha/jobs.py:12`).
+- Any database that applied an earlier `0012_account_auth.sql` must be rebuilt from scratch. The migration changed in place in five commits on the branch, and it is not released. Do not apply the new file on top of it.
+- Existing Admins have no contacts after migration 0012. The migration adds no backfill. The operator repairs contacts by hand before those Admins can sign in with a code.
+- An Admin invite with only one contact is refused when it is created (`worker/member-invites.mjs:41`). Re-issue any such invite with both contacts.
+- The machine Worker, built by `scripts/build-wa-relay.mjs`, needs `FIELD_AUTH_SECRET` and `FIELD_AUTH_RELAY_TOKEN`. It needs `FIELD_AUTH_ENABLE_WHATSAPP` set to `true` for code claims.
+- A relay token that differs between the Worker and `relay.json` gets HTTP 403 `unauthorised_relay`. The relay's code pass prints no reason for it (`ops/waha/relay.py`, `code_pass`). Check the Worker reply to find the cause.
+- `docs/validation/field-waha-e2e.py` has not run on Linux. The ledger records no Node 24 in WSL on this machine. Run it on Linux before release.
 
 ### Hosted values
 
