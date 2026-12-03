@@ -52,10 +52,9 @@ def run():
   # Race two voluntary Admin demotions. At least one must remain.
   both=[session('owner'),session('admin')]
   with ThreadPoolExecutor(max_workers=2) as pool: results=list(pool.map(lambda pair:update(pair[0],pair[1],role='driver')[0],zip(('owner','admin'),both)))
-  assert results.count(200)==1 and set(results)<=set((200,401,403,409)),results
-  current=[req('owner','/api/account/session'),req('admin','/api/account/session')]
-  admins=[r[1]['account'] for r in current if r[0]==200 and r[1]['account']['status']=='active' and r[1]['account']['role']=='admin'];assert len(admins)==1,current
-  last=('owner','admin')[[r[0]==200 and r[1]['account']['role']=='admin' for r in current].index(True)]
-  assert update(last,admins[0],'revoked')[0]==409
+  assert results.count(200)==1 and set(results)<=set((200,403,409)),results
+  current=[session('owner'),session('admin')];assert sum(r['status']=='active' and r['role']=='admin' for r in current)==1,current
+  last=next((u,a) for u,a in zip(('owner','admin'),current) if a['role']=='admin')
+  assert update(last[0],last[1],'revoked')[0]==409
   print('PASS concurrent admin demotions left one administrator; last admin could not be revoked')
 if __name__=='__main__':run()
