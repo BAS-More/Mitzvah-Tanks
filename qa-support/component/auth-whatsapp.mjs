@@ -371,6 +371,21 @@ await t('the last good check-in is kept through bad ones',async()=>{
   for(const [state,codes] of [['paired',false],['unpaired',true],['unavailable',undefined],['paired',undefined]]){clock+=30_000;await say(state,codes);assert.equal(h.n('SELECT seen_at n FROM field_wa_heartbeat'),now());assert.equal(at(),good,state+codes)}
   clock+=30_000;await say('paired',true);assert.equal(at(),now());
 });
+await t('bad check-ins every second cannot hide the good ones: no outage after 700 s, and a bad one never moves the last good time',async()=>{
+  clock=T0;const h=host(),say=(state,codes)=>relay(h,REMINDER_TOKEN,{action:'heartbeat',state,engine:state==='paired'?'GOWS':null,codes}),at=()=>h.n('SELECT good_at n FROM field_wa_heartbeat');
+  await say('paired',true);assert.equal(at(),Math.floor(clock/1000));let seen=[];
+  for(let s=1;s<=700;s++){
+    clock+=1000;const before=at(),bad=s%2?['paired',false]:['unavailable',false];
+    assert.equal((await say(...bad)).status,200);assert.equal(at(),before,'a bad check-in at '+s+' s');
+    if(s%30===0){await say('paired',true);seen.push(at()===Math.floor(clock/1000));assert.equal((await say(...bad)).status,200)}
+  }
+  assert.deepEqual([...new Set(seen)],[true],'every good check-in is kept');
+  assert.ok(Math.floor(clock/1000)-at()<600,'not out');
+  // its own throttle: 30 s; a bad first row has no good time, and the next good one is kept at once
+  const last=at();clock+=5000;await say('paired',true);assert.equal(at(),last);clock+=25000;await say('paired',true);assert.equal(at(),Math.floor(clock/1000));
+  const f=host();await relay(f,REMINDER_TOKEN,{action:'heartbeat',state:'unpaired',engine:null});assert.equal(f.n('SELECT good_at n FROM field_wa_heartbeat'),null);
+  clock+=1000;await relay(f,REMINDER_TOKEN,{action:'heartbeat',state:'paired',engine:'GOWS',codes:true});assert.equal(f.n('SELECT good_at n FROM field_wa_heartbeat'),Math.floor(clock/1000));assert.equal(f.n("SELECT state='unpaired' n FROM field_wa_heartbeat"),1,'the state columns keep their own throttle');
+});
 await t('a heartbeat through the relay makes phone start available, and 60 s later it is not',async()=>{
   clock=T0;const h=host();
   assert.equal((await start(h,'0412 345 678')).status,503);

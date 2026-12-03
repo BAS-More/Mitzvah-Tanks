@@ -548,13 +548,13 @@ export async function authSession(request, env) {
   const token = authCookieValue(request, authSessionCookie);
   if (!token || !authTokenPattern.test(token) || !env?.DB) return null;
   const now = Date.now();
-  const row = await env.DB.prepare('SELECT s.id,s.member_id,s.checked_at,s.signed_in_kind,s.last_used_at FROM account_sessions s JOIN account_members m ON m.id=s.member_id ' +
+  const row = await env.DB.prepare('SELECT s.id,s.member_id,s.checked_at,s.checked_fallback,s.signed_in_kind,s.last_used_at FROM account_sessions s JOIN account_members m ON m.id=s.member_id ' +
     "WHERE s.token_hash=? AND s.expires_at>? AND s.last_used_at>? AND m.status='active'").bind(await authSha256Hex(token), now, now - authIdleMs).first();
   if (!row) return null;
   if (row.last_used_at <= now - authHourMs) {
     await env.DB.prepare('UPDATE account_sessions SET last_used_at=? WHERE id=? AND last_used_at<=?').bind(now, row.id, now - authHourMs).run();
   }
-  return {memberId: row.member_id, sessionId: row.id, checkedAt: row.checked_at, signedInKind: row.signed_in_kind};
+  return {memberId: row.member_id, sessionId: row.id, checkedAt: row.checked_at, checkedFallback: row.checked_fallback === 1, signedInKind: row.signed_in_kind};
 }
 
 const authClearSession = () => authCookie(authSessionCookie, '', 0);
@@ -835,8 +835,8 @@ async function authCheckVerify(request, env) {
       'AND EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=account_challenges.member_id AND k.kind=? AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=account_challenges.created_at) ' +
       'AND ' + still + ' RETURNING id')
       .bind(now, now, row.id, now, session.sessionId, session.memberId, target.kind, target.value, ...extra),
-    env.DB.prepare("UPDATE account_sessions SET checked_at=? WHERE id=? AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND purpose='check' AND session_id=account_sessions.id AND used_at=? AND verified_at=?) RETURNING id")
-      .bind(now, session.sessionId, row.id, now, now)
+    env.DB.prepare("UPDATE account_sessions SET checked_at=?,checked_fallback=? WHERE id=? AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND purpose='check' AND session_id=account_sessions.id AND used_at=? AND verified_at=?) RETURNING id")
+      .bind(now, fallback ? 1 : 0, session.sessionId, row.id, now, now)
   ]);
   if (!claim.results?.length || !marked.results?.length) return authMiss(env, row.id);
   return authReply({checked: true, checkedAt: now}, 200, [authCookie(authChallengeCookie, '', 0)]);
@@ -859,6 +859,8 @@ function authBodyContact(value) {
   return contact && contact.kind === value.kind ? contact : null;
 }
 
+const authNormalCheck = () => json({error: 'normal_check_required'}, 403);
+
 // My account: the caller's own contacts. Never another member's.
 export async function authContactsRequest(request, env, ctx) {
   const path = new URL(request.url).pathname;
@@ -876,6 +878,9 @@ export async function authContactsRequest(request, env, ctx) {
       return json({contacts: rows.map(r => ({kind: r.kind, value: r.value, verified: r.verified_at !== null})), checkedAt: session.checkedAt, checkRecent: authRecent(session)});
     }
     if (!authRecent(session)) return json({error: 'check_required'}, 403);
+    // A check passed by email because WhatsApp was out changes no contact of one's own: for someone holding one contact
+    // the 24 hour route stays the only way.
+    if (session.checkedFallback) return authNormalCheck();
     const body = await authJsonBody(request, env);
     if (body.refused) return body.refused;
     const contact = authBodyContact(body.value);
@@ -903,7 +908,7 @@ async function authOwnContactVerify(request, env, session, contact, code) {
   const result = await env.DB.batch([
     authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ',verified_at=' + q(now) + ' WHERE id=' + q(row.id) + ' AND used_at IS NULL AND verified_at IS NULL AND expires_at>' + q(now) + ' AND attempts<5' +
       " AND purpose='contact' AND session_id=" + q(session.sessionId) + ' AND member_id=' + q(member) +
-      " AND EXISTS (SELECT 1 FROM account_sessions s JOIN account_members m ON m.id=s.member_id WHERE m.status='active' AND s.id=" + q(session.sessionId) + ' AND s.checked_at>' + q(now - authCheckMs) + ')' +
+      " AND EXISTS (SELECT 1 FROM account_sessions s JOIN account_members m ON m.id=s.member_id WHERE m.status='active' AND s.id=" + q(session.sessionId) + ' AND s.checked_fallback=0 AND s.checked_at>' + q(now - authCheckMs) + ')' +
       ' AND ' + authFreeSql(q, contact, member) + ' RETURNING id'),
     authSql(env, q => 'DELETE FROM account_sessions WHERE member_id=' + q(member) + ' AND ' + replaces(q) + ' RETURNING id'),
     authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ' WHERE used_at IS NULL AND member_id=' + q(member) + ' AND ' + replaces(q)),
@@ -913,6 +918,7 @@ async function authOwnContactVerify(request, env, session, contact, code) {
       ' WHERE ' + done(q) + ' AND NOT EXISTS (SELECT 1 FROM account_contacts o WHERE o.member_id=' + q(member) + ' AND o.kind=' + q(contact.kind) + ')')
   ]);
   if (!result[0].results?.length) {
+    if ((await authSession(request, env))?.checkedFallback) return authNormalCheck();
     const free = await authSql(env, q => 'SELECT 1 AS free WHERE ' + authFreeSql(q, contact, member)).first();
     return free ? authMiss(env, row.id) : json({error: 'contact_unavailable'}, 409);
   }

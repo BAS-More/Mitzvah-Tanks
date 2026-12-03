@@ -64,9 +64,11 @@ CREATE TABLE `account_sessions` (
   `last_used_at` integer NOT NULL,
   `expires_at` integer NOT NULL,
   `checked_at` integer,
+  `checked_fallback` integer NOT NULL DEFAULT 0,
   `signed_in_kind` text,
   `recovery_at` integer,
   `recovery_kind` text,
+  CONSTRAINT `account_sessions_fallback` CHECK (checked_fallback IN (0,1)),
   CONSTRAINT `account_sessions_kind` CHECK (signed_in_kind IS NULL OR signed_in_kind IN ('phone','email')),
   CONSTRAINT `account_sessions_recovery` CHECK (recovery_kind IS NULL OR recovery_kind IN ('phone','email'))
 );

@@ -907,6 +907,18 @@ with sync_playwright() as pw:
         w.close()
     scenario(limits)
 
+    def fallback_check():
+        w = World(b).home().account()
+        w.cx.route(base + '/api/account/contacts', lambda r: r.fulfill(status=403, json={'error': 'normal_check_required'}) if r.request.method == 'POST' else r.fallback())
+        form = w.pg.locator('[data-contact-form]')
+        form.get_by_label('Phone number or email').fill('0400 000 077')
+        form.get_by_role('button', name='Save contact').click()
+        expect(w.pg.locator('[data-contact-status]')).to_contain_text('needs a normal check')
+        t = w.text('[data-contact-status]')
+        ck('a fallback check is told about the lost-contact route and the form stays', 'I have lost this contact' in t and w.pg.get_by_label('6-digit code').count() == 0, t)
+        w.close()
+    scenario(fallback_check)
+
     # ===================================================================== contacts belong to one account
     A_PHONE, A_MAIL = '61412345678', 'admin@example.invalid'
 
