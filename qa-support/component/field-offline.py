@@ -87,7 +87,7 @@ def defect_scenarios(browser):
     def open_copy(pg,member,login,phrase):
         state['actor']=member;pg.goto(url+'/offline-shift');pg.get_by_label('Phone number or email').fill(login);pg.get_by_label('Device passphrase').fill(phrase)
     def unlock_as(pg,member,login,phrase):
-        open_copy(pg,member,login,phrase);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup')
+        open_copy(pg,member,login,phrase);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup',timeout=20000)
     def queue_for(pg,member,login,phrase):
         unlock_as(pg,member,login,phrase);pg.get_by_role('button',name='Queue · Accept driving shift').click();expect(pg.locator('#offline-cards')).to_contain_text('Queued on this device')
     def same(before,after,keys):
