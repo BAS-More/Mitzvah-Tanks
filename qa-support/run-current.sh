@@ -12,13 +12,13 @@ for script in accounts invites positions ui sw_check preview-safety field_fleet 
   "$python_bin" "$qa_dir/accounts/$script.py"
 done
 node "$qa_dir/accounts/d1-adapter.mjs"
-for script in account-sqlite-smoke crew-invite-sql receipt-cas practice-custody field-custody field-shift-edit field-media visitor-origin; do
+for script in auth auth-whatsapp auth-invites auth-gaps auth-recovery identity-switch account-sqlite-smoke crew-invite-sql receipt-cas practice-custody field-custody field-shift-edit field-media visitor-origin; do
   node "$qa_dir/component/$script.mjs"
 done
 for script in invite-ui-smoke mobile-guide-tests; do
   node "$qa_dir/component/$script.cjs"
 done
-for script in account-position-ui account-ui field-media-ui field-offline field-custody-ui field-custody-pilot; do
+for script in account-position-ui account-ui account-recovery-ui account-recovery-e2e field-media-ui reimbursement-payee-ui field-offline field-custody-ui field-custody-pilot; do
   "$python_bin" "$qa_dir/component/$script.py"
 done
 

@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
+import {memberCookie} from '../../qa-support/session-fixture.mjs';
 
 const scratch=await mkdtemp(join(tmpdir(),'field-notices-')), sql=new DatabaseSync(':memory:');
 sql.exec('PRAGMA foreign_keys=ON');
@@ -14,7 +15,7 @@ function statement(query,params=[]) {
     all:()=>({results:sql.prepare(query).all(...params)}),run:()=>sql.prepare(query).run(...params)};
 }
 const DB={prepare:statement,batch:async rows=>{sql.exec('BEGIN');try{const results=rows.map(s=>s.all());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
-const env={DB,FIELD_TIME_ZONE:'UTC',FIELD_INITIAL_ADMIN_ID:'admin'};
+const env={DB,FIELD_TIME_ZONE:'UTC'};
 try {
   const {default: worker} = await import(pathToFileURL(resolve('dist/server/index.js')));
   const jobsToken = crypto.randomUUID();
@@ -26,16 +27,18 @@ try {
   assert.equal((await dispatch('incorrect')).status, 403);
   const dispatchResponse = await dispatch(jobsToken);
   assert.equal(dispatchResponse.status, 200);
-  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok'});
+  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok', signin:'ok', recovery:'ok'});
   const failedJobs = await dispatch(jobsToken, {...jobsEnv, DB:{prepare(){throw Error('test DB unavailable');}}});
   assert.equal(failedJobs.status, 503);
-  assert.equal((await failedJobs.json()).jobs.reminders, 'failed');
+  const failedBody = (await failedJobs.json()).jobs;
+  assert.equal(failedBody.reminders, 'failed');
+  assert.equal(failedBody.signin, 'failed');
   let scheduledRun;
   await worker.scheduled({}, jobsEnv, {waitUntil(job){scheduledRun = job;}});
   assert.ok(scheduledRun instanceof Promise);
   await scheduledRun;
   console.log('PASS built Worker scheduler, credential gates and per-job failure response');
-  const files=['api','members','positions','community','field-roster','field-status','field-whatsapp-relay','field-whatsapp'];
+  const files=['auth','api','members','positions','community','field-roster','field-status','field-whatsapp-relay','field-whatsapp'];
   const assembled=(await Promise.all(files.map(n=>readFile('worker/'+n+'.mjs','utf8')))).join('\n');
   const entry=join(scratch,'api.mjs');await writeFile(entry,assembled+'\nexport {fieldStatusInstant};');
   const {fieldStatusInstant,fieldStatusRequest,fieldStatusTick,fieldWhatsAppRequest,fieldWhatsAppTick}=await import(pathToFileURL(entry));
@@ -43,17 +46,17 @@ try {
   assert.equal(fieldStatusInstant('2026-10-04','02:30','Australia/Melbourne').toString(),'NaN');
   const person=(id,role)=>sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)')
     .run(id,id,id,id+'@example.invalid','active',role);
-  person('org','organiser');person('dan','driver');person('alt','driver');person('men','bochur');person('standby','bochur');
+  person('admin','admin');person('org','organiser');person('dan','driver');person('alt','driver');person('men','bochur');person('standby','bochur');
   const today=new Date().toISOString().slice(0,10), iso=new Date().toISOString(), now=Date.now();
   sql.prepare("INSERT INTO field_tanks VALUES('tank','Caulfield test',5,8,'org')").run();
   function shift(id,driver) {sql.prepare(`INSERT INTO field_shifts(id,tank_id,driver_id,driver_status,date,start_time,end_time,pickup,destination,return_to)
     VALUES(?,'tank',?,'accepted',?,'00:00','23:59','Depot','Park','Depot')`).run(id,driver,today);}
   shift('s','dan');
   sql.exec("INSERT INTO field_crew VALUES('s','men','ride','accepted'),('s','standby','meet','standby')");
-  const args=(actor,body)=>({method:body?'POST':'GET',headers:{'oai-authenticated-user-id':actor,'content-type':'application/json',origin:'https://review.invalid'},
+  const args=async(actor,body)=>({method:body?'POST':'GET',headers:{...(actor?{cookie:await memberCookie(sql,actor)}:{}),'content-type':'application/json',origin:'https://review.invalid'},
     body:body?JSON.stringify(body):undefined});
   const call=async(path,actor,body)=>(path==='/api/field/whatsapp'?fieldWhatsAppRequest:fieldStatusRequest)(
-    new Request('https://review.invalid'+path,args(actor,body)),env);
+    new Request('https://review.invalid'+path,await args(actor,body)),env);
   const route='/api/field/status/s',rem='/api/field/reminders',wa='/api/field/whatsapp';
   assert.equal((await call(route,'standby')).status,403);
   assert.equal((await call(route,'alt')).status,404);
@@ -107,7 +110,7 @@ try {
   assert.equal((await send({action:'claim'},{Origin:relayOrigin})).status,403);
   assert.equal((await send({action:'claim'},{Authorization:'Bearer incorrect'})).status,403);
   // Use the built staff Worker and the distinct compiled machine Worker. The clocks and identities are synthetic.
-  const readWA=id=>worker.fetch(new Request('https://review.invalid'+wa,{headers:id?{'oai-authenticated-user-id':id}:{}}),env);
+  const readWA=async id=>worker.fetch(new Request('https://review.invalid'+wa,{headers:id?{cookie:await memberCookie(sql,id)}:{}}),env);
   const adminRelay=async()=>(await (await readWA('admin')).json()).operation.relay;
   const pairedHeartbeat={action:'heartbeat',state:'paired',engine:'GOWS'};
   const savedClock=Date.now;
@@ -150,9 +153,16 @@ try {
   await relay({action:'events',events:[input('2',pair.verificationText)]});
   assert.equal((await (await call(wa,'men')).json()).subscription.state,'active');
   const orgPair=await (await call(wa,'org',{action:'pair',phone:orgNumber,consent:true,organiserAlerts:true})).json();
-  await relay({action:'events',events:[input('org2',orgPair.verificationText,undefined,orgNumber)]});
+  // A report is stamped by the database clock (unixepoch, whole seconds) and a tick reads the Worker clock. Read straight after the report,
+  // the Worker clock can still be a millisecond behind the database, and a reminder is not due before its stamp. A real tick runs later.
+  const TICK_LAG_MS=2000; // longer than the clock difference between the two clocks, far shorter than any real tick interval
+  const tickAfterReport=()=>fieldWhatsAppTick(env,Date.now()+TICK_LAG_MS);
+  // The Worker clock (JS) and the database clock (unixepoch) are separate clocks. Activate with the Worker clock five seconds ahead (always a different second)
+  // of the database: the first alert, created a moment later by the database clock, must still be delivered.
+  const workerClock=Date.now;Date.now=()=>workerClock()+5000;
+  try{await relay({action:'events',events:[input('org2',orgPair.verificationText,undefined,orgNumber)]});}finally{Date.now=workerClock;}
   await call(route,'men',{...report,eventId:'new-distinct-event'});
-  await fieldWhatsAppTick(env);
+  await tickAfterReport();
   const {job}=await relay({action:'claim'});assert.equal(job.kind,'help');assert.equal(job.phone,orgNumber);
   assert.match(job.text,/men needs help/);assert.match(job.text,/Meeting point: Depot/);
   assert.equal((await relay({action:'validate',id:job.id})).valid,true);
@@ -166,7 +176,7 @@ try {
   assert.ok((await (await call(route,'men')).json()).help.acknowledgedAt);
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM field_wa_incoming WHERE message_id=?').get(ack.id).n,1);
   assert.equal((await relay({action:'claim'})).job,null);
-  await call(route,'men',{...report,eventId:'unknown-handoff-event'});await fieldWhatsAppTick(env);
+  const handoff=await call(route,'men',{...report,eventId:'unknown-handoff-event'});assert.equal(handoff.status,200,'help POST: '+handoff.status+' '+await handoff.clone().text());await tickAfterReport();
   const ambiguous=(await relay({action:'claim'})).job;
   assert.equal(ambiguous?.kind,'help');
   assert.notEqual(ambiguous.jobId,job.jobId);
@@ -174,7 +184,7 @@ try {
   assert.equal((await send({action:'result',id:ambiguous.id,state:'retry'})).status,409);
   assert.equal((await relay({action:'claim'})).job,null);
   assert.equal((await call(wa,'org',{action:'alert-preference',organiserAlerts:false})).status,200);
-  await call(route,'men',{...report,eventId:'another-distinct-event'});await fieldWhatsAppTick(env);
+  await call(route,'men',{...report,eventId:'another-distinct-event'});await tickAfterReport();
   assert.equal((await relay({action:'claim'})).job,null);
   const pick=new Date(now+86400000);pick.setUTCHours(12,0,0,0);
   sql.prepare(`INSERT INTO field_shifts(id,tank_id,driver_id,driver_status,date,start_time,end_time,pickup,destination,return_to)

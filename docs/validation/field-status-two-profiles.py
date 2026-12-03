@@ -8,11 +8,14 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "qa-support" / "accounts"))
 from field_fleet import setup_members
-from harness import server, fixture
+from harness import server, fixture, roster
+
+
+PEOPLE = {"ari": "organiser", "mendel": "bochur"}
 
 
 def exercise(origin, request):
-    people = setup_members(request, {"ari": "organiser", "mendel": "bochur"})
+    people = setup_members(request, PEOPLE)
 
     def change(action, **values):
         code, data = request("ari", "/api/v1/field/roster", "POST",
@@ -83,6 +86,6 @@ def exercise(origin, request):
         browser.close()
 
 if __name__=="__main__":
-    with server(True) as (origin,request):
+    with server(True, members=roster(PEOPLE)) as (origin,request):
         exercise(origin,request)
     print("PASS separate Admin, organiser and Bochur mobile sessions. Admin relay status expires in an open tab after a missed check-in. Travel timing, help alerts, acknowledgement and reload persistence passed. External sends: 0.")

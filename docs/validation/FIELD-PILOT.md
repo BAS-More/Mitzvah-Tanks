@@ -2,6 +2,8 @@
 
 The first signed-in implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1). The tree at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d) matches `df7931b`. The follow-up merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574). Its tested source, recorded results, review kit and handover are at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). The latest documentation update reconciles these references. The last verified hosted deployment remains private Sites version 33. The observations below use synthetic accounts, local storage and browser or provider fixtures. [Hosted checkpoint evidence](EVIDENCE.md)
 
+Two later changes are on [main at a0bf6eb](https://github.com/BAS-More/Mitzvah-Tanks/commit/a0bf6ebfe8aac48855e0fccc700ff85779c3ce83). [PR #8](https://github.com/BAS-More/Mitzvah-Tanks/pull/8) lets schedulers edit a shift. It merged at [6b6c190](https://github.com/BAS-More/Mitzvah-Tanks/commit/6b6c19019a1339cd7eca580e1a7d883d9cdedb90). [PR #9](https://github.com/BAS-More/Mitzvah-Tanks/pull/9) lets the relay and minute jobs reach a private ChatGPT Site. It merged at a0bf6eb.
+
 ## Completion count
 
 Seven of the 25 requested items meet their functional criteria with signed-in sample accounts and local regression evidence. Eighteen have outstanding acceptance criteria. The production sign-off count is zero. The existing private deployment runs version 33.
@@ -70,6 +72,18 @@ The app register had 54 numbered items. Twenty-nine already had a working *pract
 | 52 | Pilot acceptance | Focused local checks exercise the account handoff, custody, offline, media, outreach, privacy and recovery. Reproduction commands are below. | Record the two-physical-phone exercise, real identity, provider delivery, cameras and recovery. |
 | 53 | WhatsApp pickup | Leave-by uses a current travel estimate. Changed assignments supersede jobs and late jobs are checked before send. | With opt-in and linked WAHA session, check the actual timed reminder on a recipient’s closed app. |
 | 54 | Crew SOS | An assigned member raises **Need help**. The scoped organiser can acknowledge it. Verified opted-in organisers can be queued for an external alert. | Exercise the private relay and delivery to a separate handset. Record the organiser’s acknowledgement. |
+
+## Phone and email sign-in
+
+Sign-in with a six-digit code sent by email or WhatsApp needs no ChatGPT account. Server and screens together are built and not deployed, including replacing a lost Admin contact.
+
+- Built in code: contacts and their rules, codes with limits, cookie sessions, the `/api/auth/*` routes, the extra check on sensitive writes, and the WhatsApp code queue. Identity comes from the session. The `oai-authenticated-*` header is not read.
+- NOT YET VERIFIED: email delivery failures, the site cap of 90 emails a day, the first Admin from `FIELD_INITIAL_ADMIN_EMAIL`, and the cleanup job.
+- NOT YET VERIFIED: invitations by phone or email, the extra check before sensitive changes, and contact replacement.
+- NOT YET VERIFIED: the sign-in and account screens, at phone width.
+- NOT YET VERIFIED: WhatsApp sign-in codes and the relay claim.
+
+Publishing steps are in [community operations](../community-operations.md#publishing-phone-and-email-sign-in).
 
 ## Reproduce the other checks
 

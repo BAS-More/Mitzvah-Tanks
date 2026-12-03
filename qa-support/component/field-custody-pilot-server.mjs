@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {seedMember,memberCookie} from '../session-fixture.mjs';
 
 const root=process.env.MT_APP_ROOT||process.cwd();
 const read=path=>readFile(resolve(root,path),'utf8');
@@ -26,10 +27,9 @@ const BUCKET={
   },
   async head(id){return objects.get(id)??null;},async get(id){return objects.get(id)??null;}
 };
-const env={DB,BUCKET,FIELD_INITIAL_ADMIN_ID:'admin'};
-await worker.fetch(new Request('http://127.0.0.1/api/account/session',{headers:{'oai-authenticated-user-id':'admin'}}),env);
+const env={DB,BUCKET};
 const members={Ari:'organiser',Daniel:'driver',Eli:'driver'};
-for(const [id,role] of Object.entries(members))db.prepare("INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,'active',?)").run(id,id,id,id+'@example.invalid',role);
+for(const [id,role] of Object.entries(members))seedMember(db,{id,name:id,email:id+'@example.invalid',role});
 db.prepare('INSERT INTO field_tanks(id,name,seats,capacity,organiser_id) VALUES(?,?,?,?,?)').run('tank','Tank 01 · Caulfield',5,8,'Ari');
 for(const [id,driver,date,start,end] of [['s1','Daniel','2026-12-03','09:00','14:00'],['s2','Eli','2026-12-03','14:00','17:00'],['s3','Daniel','2026-12-04','09:00','14:00']]){
   db.prepare("INSERT INTO field_shifts(id,tank_id,driver_id,driver_status,date,start_time,end_time,pickup,destination,return_to) VALUES(?,'tank',?,'accepted',?,?,?,'Caulfield Park','Caulfield Park','Caulfield Park')").run(id,driver,date,start,end);
@@ -38,11 +38,13 @@ db.prepare('INSERT INTO field_stock_items(id,tank_id,name,unit,qty) VALUES(?,?,?
 const server=http.createServer(async(req,res)=>{
   const host='127.0.0.1:'+server.address().port,origin='http://'+host;
   if(req.headers.host!==host || req.socket.remoteAddress!=='127.0.0.1' || Object.keys(req.headers).some(k=>k==='forwarded'||k.startsWith('x-forwarded-')) ||
-    (req.headers.origin && req.headers.origin!==origin) || !Object.hasOwn(members,req.headers['oai-authenticated-user-id']))return res.writeHead(403).end();
+    (req.headers.origin && req.headers.origin!==origin))return res.writeHead(403).end();
   try {
     const chunks=[];for await(const part of req)chunks.push(part);
     const response=await worker.fetch(new Request(origin+req.url,{method:req.method,headers:req.headers,body:chunks.length?Buffer.concat(chunks):undefined}),env);
     res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));
   } catch(err) {console.error(err);res.writeHead(500).end();}
 });
-server.listen(0,'127.0.0.1',()=>console.log('http://127.0.0.1:'+server.address().port));
+// Each member's real session, handed to the browser test, which sends it as that person's cookie.
+const cookies={};for(const id of Object.keys(members))cookies[id]=await memberCookie(db,id);
+server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({origin:'http://127.0.0.1:'+server.address().port,cookies})));

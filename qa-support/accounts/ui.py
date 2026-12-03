@@ -1,9 +1,9 @@
 import os
-from harness import server,fixture
+from harness import server,fixture,member
 from playwright.sync_api import sync_playwright,expect
 from urllib.parse import urlparse
 import json
-with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_playwright() as api:
+with server({},members=[member(k,None,'pending') for k in ('driver','bochur','organiser','admin')]) as (origin,req),sync_playwright() as api:
  browser=api.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'])
  contexts=[];errs=[]
  def client(user):
@@ -21,25 +21,24 @@ with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_pla
   r=admin.locator('[data-member-id]').filter(has_text=user+'@example.invalid')
   expect(r).to_have_count(1)
   return r
- anon=client(None);heading(anon,'Sign in to your workspace');assert anon.get_by_role('link',name='Sign in with ChatGPT').is_visible()
+ anon=client(None);heading(anon,'Sign in to your workspace');expect(anon.get_by_label('Phone number or email')).to_be_visible();expect(anon.get_by_role('button',name='Send code')).to_be_visible();assert 'chatgpt' not in anon.content().lower() and not anon.locator('a[href*="signin-with"]').count()
  admin=client('owner');checkRole(admin,'admin');admin.on('dialog',lambda diag:diag.accept())
- unknown=client('other');heading(unknown,'Request workspace access')
+ unknown=client('other');heading(unknown,'Sign in to your workspace')  # no row, so no session
  unknown.evaluate("sessionStorage.setItem('mt-fieldbook-seat-2','a1');sessionStorage.setItem('fieldbook-person-v1','a1');localStorage.setItem('role','admin')")
- unknown.goto(origin+'/home/admin');heading(unknown,'Request workspace access');assert not unknown.locator('#members').count()
+ unknown.goto(origin+'/home/admin');heading(unknown,'Sign in to your workspace');assert not unknown.locator('#members').count()
  people={}
  for role in ('driver','bochur','organiser','admin'):
   person=client(role);people[role]=person
-  person.get_by_role('button',name='Request access').click();heading(person,'Access request pending')
+  heading(person,'Sign in to your workspace')  # a pending member's session grants nothing yet
   r=row(role);r.locator('select').select_option(role);r.get_by_role('button',name='Approve access').click()
   expect(r).to_contain_text('Active')
-  person.get_by_role('button',name='Check status').click();checkRole(person,role)
   person.reload();checkRole(person,role)
   if role!='admin':
    assert not person.get_by_role('link',name='Open practice workspace').count() and not person.locator('#members').count()
    person.goto(origin+'/home/admin');checkRole(person,role)
    assert role+'@example.invalid' in person.locator('main').inner_text() or person.get_by_text('Example '+role,exact=True).count()
    assert not person.get_by_text('owner@example.invalid').count()
- print('PASS real browser anonymous -> unassigned -> pending -> on-screen admin approval -> all four account-specific homes, role-bound redirects and reload')
+ print('PASS real browser anonymous and pending -> on-screen admin approval -> all four account-specific homes, role-bound redirects and reload')
  for user in (None,'other','driver','bochur','organiser'):
   for route in ('/practice','/phones','/tour','/checklist','/fieldbook.html','/api/demo','/api/sos','/api/expense-receipt','/api/handover-video'):
    st,data=req(user,route)
@@ -49,7 +48,7 @@ with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_pla
   assert req(user,'/api/account/members')[0] in (401,403)
   st,prof=req(user,'/api/reimbursement-profile?person=d1')
   assert st in (401,403) or (st==200 and prof=={'mode':'practice','profile':None}),(user,st,prof)
- print('PASS anonymous, unassigned and three non-admin roles denied access to practice, tour, offline app and live staff endpoints')
+ print('PASS anonymous and three non-admin roles denied access to practice, tour, offline app and live staff endpoints')
  # A member list that arrives after an unsaved choice keeps it, unless that account changed on the server.
  r=row('driver')
  def late_refresh(choice,change=None):
@@ -75,13 +74,13 @@ with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_pla
  person=people['driver'];r=row('driver');r.locator('select').select_option('organiser');r.get_by_role('button',name='Save position').click()
  expect(r.locator('select')).to_have_value('organiser')
  person.evaluate("window.dispatchEvent(new Event('focus'))");checkRole(person,'organiser');r=row('driver');r.get_by_role('button',name='Revoke access').click();expect(r).to_contain_text('Revoked')
- person.evaluate("window.dispatchEvent(new Event('focus'))");heading(person,'Access revoked');assert not person.locator('#members').count()
- assert req('driver','/api/account/members')[0]==403
+ person.evaluate("window.dispatchEvent(new Event('focus'))");heading(person,'Sign in to your workspace');assert not person.locator('#members').count()  # a revoked member's session stops working at once
+ assert req('driver','/api/account/members')[0]==401
  r=row('driver');r.locator('select').select_option('bochur');r.get_by_role('button',name='Restore access').click();expect(r).to_contain_text('Active')
  person.reload();checkRole(person,'bochur')
  former=people['admin'];expect(former.locator('#members')).to_be_visible();r=row('admin');r.get_by_role('button',name='Revoke access').click();expect(r).to_contain_text('Revoked')
- former.evaluate("window.dispatchEvent(new Event('focus'))");heading(former,'Access revoked');assert not former.locator('#members').count()
- assert req('admin','/api/account/members')[0]==403
+ former.evaluate("window.dispatchEvent(new Event('focus'))");heading(former,'Sign in to your workspace');assert not former.locator('#members').count()
+ assert req('admin','/api/account/members')[0]==401
  print('PASS on-focus role change, revocation including cleared old Admin roster, and restoration via real administration screen')
  admin.goto(origin+'/practice');expect(admin.locator('#persona')).to_be_visible()
  assert admin.evaluate("S.people.some(p=>p.id==='d1')") and admin.evaluate('remote')

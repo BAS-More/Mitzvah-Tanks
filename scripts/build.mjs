@@ -27,7 +27,7 @@ const checklist=reviewChecklist(await read('app/checklist.md'));
 await writeFile('public/checklist.html',checklist);
 const guides='\nconst TOUR='+JSON.stringify(await read('public/tour.html'))+';\nconst CHECKLIST='+JSON.stringify(checklist)+';\n';
 let accountPage = await read('app/account.html');
-for (const [marker, file] of [['/*__MOBILE_INSTALL__*/','mobile-install'],['/*__ACCOUNT_POSITIONS__*/','account-positions'],['/*__ACCOUNT_INVITES__*/','account-invites']]) {
+for (const [marker, file] of [['/*__MOBILE_INSTALL__*/','mobile-install'],['/*__ACCOUNT_POSITIONS__*/','account-positions'],['/*__ACCOUNT_SIGN_IN__*/','account-sign-in'],['/*__ACCOUNT_INVITES__*/','account-invites'],['/*__ACCOUNT_RECOVERY__*/','account-recovery']]) {
   if (!accountPage.includes(marker)) throw new Error('Account page is missing '+marker);
   const source = (await read('app/'+file+'.js')).replace(/<\/script/gi,'<\\/script');
   accountPage = accountPage.replace(marker, () => source);
@@ -39,6 +39,6 @@ const offlineSource=(await read('app/field-offline.js')).replace(/<\/script/gi,'
 const offlineHTML=(await read('app/field-offline.html')).replace('/*__FIELD_OFFLINE__*/',()=>offlineSource);
 const serviceWorker=(await read('worker/sw.js')).replace('/*__OFFLINE_SHELL__*/ null',()=>JSON.stringify(offlineHTML));
 const accounts = '\nconst ACCOUNT_HTML='+JSON.stringify(accountPage)+';\nconst PHONES='+JSON.stringify(await phoneReview(portable))+';\n';
-const memberModules = (await Promise.all(['members','positions','member-invites','community','field-roster','field-custody','field-status','field-whatsapp-relay','field-whatsapp','field-visitor','field-outreach','field-archive','field-media','field-fleet','field-jobs'].map(name => read('worker/'+name+'.mjs')))).join('\n');
+const memberModules = (await Promise.all(['auth','members','positions','member-invites','community','field-roster','field-custody','field-status','field-whatsapp-relay','field-whatsapp','field-visitor','field-outreach','field-archive','field-media','field-fleet','field-jobs'].map(name => read('worker/'+name+'.mjs')))).join('\n');
 const worker=guides+accounts+memberModules+'\n'+await read('worker/reimbursement-profile.mjs')+'\n'+await read('worker/api.mjs')+'\nconst HTML='+JSON.stringify(html)+';\nconst PORTABLE='+JSON.stringify(portable)+';\nconst ICONS='+JSON.stringify(icons)+';\nconst MANIFEST='+JSON.stringify(await read('app/assets/manifest.json'))+';\nconst LICENSE='+JSON.stringify(await read('app/assets/QR-LICENSE.txt'))+';\n'+'const SW='+JSON.stringify(serviceWorker)+';\nconst FIELD_OFFLINE_HTML='+JSON.stringify(offlineHTML)+';\n'+await read('worker/entry.js');
 await writeFile('dist/server/index.js',worker);await cp('.openai/hosting.json','dist/.openai/hosting.json');await cp('drizzle','dist/.openai/drizzle',{recursive:true});

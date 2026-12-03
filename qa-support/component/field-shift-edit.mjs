@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {memberCookie} from '../session-fixture.mjs';
 const root=process.env.MT_APP_ROOT||process.cwd();
 const {default:worker}=await import(pathToFileURL(resolve(root,'dist/server/index.js')));
 const read=f=>readFile(resolve(root,f),'utf8');
@@ -17,7 +18,7 @@ function stmt(sql,values=[]){
 }
 const DB={prepare:stmt,async batch(xs){const hook=beforeBatch;beforeBatch=null;hook?.();sqlite.exec('BEGIN');
   try{const r=xs.map(s=>s.exec());sqlite.exec('COMMIT');return r;}catch(err){sqlite.exec('ROLLBACK');throw err;}}};
-const host='https://test.invalid',env={DB,FIELD_INITIAL_ADMIN_ID:'admin'};
+const host='https://test.invalid',env={DB};
 for(const [id,role] of [['admin','admin'],['ari','organiser'],['outsider','organiser'],['daniel','driver'],['eli','driver'],['mendel','bochur'],['dovi','bochur'],['spare','bochur']])
   run("INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,'active',?)",id,id,id,id+'@example.invalid',role);
 for(const id of ['tank','other'])run('INSERT INTO field_tanks(id,name,seats,capacity,organiser_id) VALUES(?,?,5,8,?)',id,id,'ari');
@@ -35,7 +36,7 @@ const plans=()=>all("SELECT member_id FROM field_travel_plans WHERE shift_id='s'
 const snap=(id='s')=>JSON.stringify([shift(id),...['field_crew','field_reminders','field_travel_plans','field_checkins'].map(t=>all('SELECT * FROM '+t))]);
 async function post(user,body){
   const r=await worker.fetch(new Request(host+'/api/v1/field/roster',{method:'POST',headers:{origin:host,'Content-Type':'application/json',
-    'oai-authenticated-user-id':user,'oai-authenticated-user-email':user+'@example.invalid'},body:JSON.stringify(body)}),env);
+    cookie:await memberCookie(sqlite,user)},body:JSON.stringify(body)}),env);
   return {status:r.status,...await r.json()};
 }
 const current=(id='s')=>{const s=shift(id);return {date:s.date,start:s.start_time,end:s.end_time,pickup:s.pickup,destination:s.destination,returnTo:s.return_to};};

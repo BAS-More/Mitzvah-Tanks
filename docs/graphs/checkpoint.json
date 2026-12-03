@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "asOf": "2026-12-03",
+  "asOf": "2026-12-04",
   "timezone": "Australia/Melbourne",
   "nodes": [
     {
@@ -241,6 +241,31 @@
       "checksPassed": 31,
       "checksTotal": 31,
       "evidence": "docs/validation/EVIDENCE.md"
+    },
+    {
+      "id": "sign-in",
+      "kind": "application-module",
+      "evidence": "worker/auth.mjs",
+      "migration": "drizzle/0012_account_auth.sql"
+    },
+    {
+      "id": "sign-in-pr-10",
+      "kind": "open-implementation",
+      "status": "open",
+      "branch": "feat/phone-email-sign-in",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/10",
+      "evidence": "docs/validation/EVIDENCE.md"
+    },
+    {
+      "id": "sign-in-qa",
+      "kind": "local-regression-run",
+      "testedRevision": "ff5db443adf1712a834ae26b1ecd3abb4efd2754",
+      "checksPassed": 40,
+      "checksTotal": 40,
+      "notRun": [
+        "docs/validation/field-waha-e2e.py"
+      ],
+      "evidence": "docs/validation/EVIDENCE.md"
     }
   ],
   "edges": [
@@ -443,6 +468,26 @@
       "from": "qa-rerun",
       "relationship": "tested_with_two_fixes_on",
       "to": "main-after-field-follow-up"
+    },
+    {
+      "from": "sign-in-pr-10",
+      "relationship": "implements",
+      "to": "sign-in"
+    },
+    {
+      "from": "sign-in",
+      "relationship": "replaces_identity_source_of",
+      "to": "membership"
+    },
+    {
+      "from": "sign-in-qa",
+      "relationship": "tested",
+      "to": "sign-in-pr-10"
+    },
+    {
+      "from": "owner-decisions",
+      "relationship": "records_direction_for",
+      "to": "sign-in"
     }
   ]
 }

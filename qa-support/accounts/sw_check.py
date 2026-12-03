@@ -1,7 +1,7 @@
 import os
 from harness import server,fixture
 from playwright.sync_api import sync_playwright
-with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (url,req),sync_playwright() as api:
+with server({}) as (url,req),sync_playwright() as api:
  browser=api.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox','--disable-gpu','--disable-dev-shm-usage'])
  ctx=browser.new_context()
  page=ctx.new_page()

@@ -10,11 +10,16 @@ from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
 from smoke import preview
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'qa-support'))
+from session_fixture import fixture, member
+
+# Active members with real sessions; the delegate starts as an ordinary organiser and is given a position below.
+MEMBERS=[member('mendel','bochur'),member('dovi','bochur'),member('outsider','bochur'),member('delegated-organiser','organiser')]
 
 
 def check(origin):
     def request(path, actor='', body=None, method=None, form=False, expected=200):
-        headers={'oai-authenticated-user-id':actor,'oai-authenticated-user-full-name':actor,'oai-authenticated-user-email':actor+'@example.invalid'}
+        headers=fixture(actor or None)
         data=None
         if body is not None:
             headers.update({'Origin':origin,'Content-Type':'application/x-www-form-urlencoded' if form else 'application/json'})
@@ -25,10 +30,7 @@ def check(origin):
             content=result.read().decode()
             assert result.status==expected,(path.split('?')[0],result.status,expected,content[:240])
             return json.loads(content) if 'application/json' in result.headers.get('content-type','') else content
-    admin='local-preview-admin'; request('/api/account/session',admin)
-    for name in ['mendel','dovi','outsider']:
-        m=request('/api/account/request',name,{})['account']
-        request('/api/account/members',admin,{'id':m['id'],'version':m['version'],'status':'active','positionId':'bochur'},'PATCH')
+    admin='owner'; request('/api/account/session',admin)
     def roster(action,**values):
         return request('/api/v1/field/roster',admin,{'requestId':str(uuid4()),'action':action,**values},expected=201 if action.startswith('create') else 200)
     tank=roster('createTank',name='Caulfield',seats=4,capacity=5)['id']
@@ -50,7 +52,7 @@ def check(origin):
     request(token['path'],body=data,form=True,expected=400)
     data['consent']='yes'
     def submit():
-        req=Request(origin+token['path'],data=urlencode(data).encode(),headers={'Content-Type':'application/x-www-form-urlencoded','Origin':origin,'oai-authenticated-user-id':''})
+        req=Request(origin+token['path'],data=urlencode(data).encode(),headers={'Content-Type':'application/x-www-form-urlencoded','Origin':origin,**fixture(None)})
         try:
             with urlopen(req) as result:return result.status
         except HTTPError as error:return error.code
@@ -64,8 +66,8 @@ def check(origin):
         'name':'Caulfield follow-up organiser','baseRole':'organiser','tank':tank,
         'grants':{'roster':'read:assigned','followup':'write:assigned','reassignFollowup':'write:assigned'},
     },expected=201)['position']
-    member=request('/api/account/request',delegate,{})['account']
-    request('/api/account/members',admin,{'id':member['id'],'version':member['version'],'status':'active','positionId':position['id']},'PATCH')
+    seated=request('/api/account/session',delegate)['account']
+    request('/api/account/members',admin,{'id':seated['id'],'version':seated['version'],'status':'active','positionId':position['id']},'PATCH')
     delegated=request(path,delegate)
     assert delegated['rights']['reassign'] and delegated['contacts'][0]['id']==row['id']
     write(delegate,{'action':'followup','id':row['id'],'version':row['version'],'status':'In progress','ownerId':did})
@@ -89,8 +91,8 @@ def check_ui(origin,shift,chromium):
     from playwright.sync_api import expect, sync_playwright
     with sync_playwright() as pw:
         browser=pw.chromium.launch(**({'executable_path':chromium} if chromium else {}))
-        member=browser.new_context(viewport={'width':390,'height':844},extra_http_headers={'oai-authenticated-user-id':'mendel','oai-authenticated-user-full-name':'Mendel','oai-authenticated-user-email':'mendel@example.invalid'})
-        guest=browser.new_context(viewport={'width':390,'height':844},extra_http_headers={'oai-authenticated-user-id':''})
+        member=browser.new_context(viewport={'width':390,'height':844},extra_http_headers=fixture('mendel'))
+        guest=browser.new_context(viewport={'width':390,'height':844},extra_http_headers=fixture(None))
         for ctx in [member,guest]:ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
         page=member.new_page();visitor=guest.new_page();errors=[]
         for tab in [page,visitor]:tab.on('pageerror',lambda err:errors.append(str(err)))
@@ -111,6 +113,6 @@ def check_ui(origin,shift,chromium):
 if __name__=='__main__':
     import argparse
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('repo',nargs='?',default='.',type=Path);parser.add_argument('--browser',action='store_true');parser.add_argument('--chromium');args=parser.parse_args()
-    with preview(args.repo.resolve()) as origin:
+    with preview(args.repo.resolve(), MEMBERS) as origin:
         shift=check(origin)
         if args.browser or args.chromium:check_ui(origin,shift,args.chromium)

@@ -1,25 +1,31 @@
-import {readFileSync as read} from 'node:fs'; import {DatabaseSync} from 'node:sqlite'; import assert from 'node:assert/strict'; import vm from 'node:vm'; import {webcrypto} from 'node:crypto';
-const db=new DatabaseSync(':memory:');for(const n of ['0000_private_demo','0001_account_members','0002_crew_invites','0003_positions'])db.exec(read('drizzle/'+n+'.sql','utf8'));
-const ctx=vm.createContext({crypto:webcrypto,Request,Response,URL,TextDecoder,Date,ArrayBuffer,File});
-vm.runInContext((read('worker/api.mjs','utf8')+'\n'+read('worker/members.mjs','utf8')+'\n'+read('worker/positions.mjs','utf8')).replace(/export (async )?function/g,'$1function'),ctx);
+import {readFileSync as read,readdirSync} from 'node:fs'; import {DatabaseSync} from 'node:sqlite'; import assert from 'node:assert/strict'; import vm from 'node:vm'; import {webcrypto,randomUUID} from 'node:crypto';
+import {seedMember,sessionCookie} from '../session-fixture.mjs';
+const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys = ON;');for(const f of readdirSync('drizzle').filter(x=>x.endsWith('.sql')).sort())db.exec(read('drizzle/'+f,'utf8'));
+const ctx=vm.createContext({crypto:webcrypto,Request,Response,URL,TextDecoder,TextEncoder,Date,ArrayBuffer,File,btoa,atob});
+vm.runInContext(['auth','api','members','positions'].map(n=>read('worker/'+n+'.mjs','utf8')).join('\n').replace(/export (async )?function/g,'$1function'),ctx);
 const env={DB:{prepare(sql){const q=db.prepare(sql);return{bind(...args){return{async first(){return q.get(...args)||null},async all(){return{results:q.all(...args)}},async run(){return q.run(...args)}}}}}}};
-async function call(id,path='session',method='GET',body,extra={}) {
-  const h={...(id?{'oai-authenticated-user-id':id,'oai-authenticated-user-email':id+'@example.invalid','oai-authenticated-user-full-name':'M%C3%A9ndel','oai-authenticated-user-full-name-encoding':'percent-encoded-utf-8'}:{}),...extra};
+env.DB.batch=items=>Promise.all(items.map(x=>x.all())); // each statement runs synchronously, so the batch is not interleaved
+// People are real rows with real sessions; a key with no row has no session. Identity is the session cookie alone.
+const ids={},cookies={};
+async function person(key,role,status='active'){ids[key]=randomUUID();seedMember(db,{id:ids[key],subject:'subject-'+key,name:key,email:key+'@example.invalid',role,status});cookies[key]=await sessionCookie(db,ids[key]);return ids[key]}
+async function call(key,path='session',method='GET',body,extra={}) {
+  const h={...(cookies[key]?{cookie:cookies[key]}:{}),...extra};
   if(body!==undefined)h['Content-Type']='application/json';
   const res=await (path.startsWith('positions')?ctx.positionsRequest:ctx.accountRequest)(new Request('https://mitzvah.test/api/account/'+path,{method,headers:h,...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
   assert.match(res.headers.get('cache-control'),/no-store/);return[res.status,await res.json()];
 }
 function equal(result,status,error){assert.equal(result[0],status,JSON.stringify(result));if(error)assert.equal(result[1].error,error)}
-equal(await call(''),401);const unassigned=await call('initial');equal(unassigned,200);assert.equal(unassigned[1].account.status,'unassigned');assert.equal(unassigned[1].account.name,'Méndel');
-equal(await call('unknown','members'),403);equal(await call('initial','request','POST',{role:'admin'}),400);
-equal(await call('initial','request','POST',{}, {origin:'https://elsewhere.test'}),403);
-const pending=await call('initial','request','POST',{});equal(pending,200);assert.equal(pending[1].account.status,'pending');
-const again=await call('initial','request','POST');assert.deepEqual(again,pending);
-env.FIELD_INITIAL_ADMIN_ID='initial';
-const [a,b]=await Promise.all([call('initial'),call('initial')]);equal(a,200);assert.equal(a[1].account.role,'admin');assert.deepEqual(a,b);
-const owner=a[1].account, edit=(by,target,status,role,version=target.version)=>call(by,'members','PATCH',{id:target.id,version,status,...(role?{role}:{})});
+await person('initial','admin');await person('b','driver');await person('reader','driver');await person('coordinator',null,'pending');
+equal(await call(''),401);const signedIn=await call('initial');equal(signedIn,200);assert.equal(signedIn[1].account.status,'active');assert.equal(signedIn[1].account.subject,'subject-initial');
+equal(await call('ghost','members'),401);equal(await call('b','members'),403);
+const owner=signedIn[1].account, edit=(by,target,status,role,version=target.version)=>call(by,'members','PATCH',{id:target.id,version,status,...(role?{role}:{})});
 equal(await edit('initial',owner,'active','driver'),409,'last_admin');equal(await edit('initial',owner,'revoked'),409,'last_admin');
-const registered=await Promise.all([call('b','request','POST',{}),call('b','request','POST',{})]);assert.deepEqual(registered[0],registered[1]);const other=registered[0][1].account;
+equal(await call('initial','request','POST',{}),404);
+const other=(await call('b'))[1].account;
+// Cross-origin writes with a valid admin session are refused before anything is read or written.
+const before=db.prepare('SELECT status,role,version FROM account_members WHERE id=?').get(other.id);
+for(const extra of [{origin:'https://elsewhere.test'},{'Sec-Fetch-Site':'cross-site'}]){equal(await call('initial','members','PATCH',{id:other.id,version:other.version,status:'active',role:'driver'},extra),403,'origin_mismatch');assert.deepEqual({...db.prepare('SELECT status,role,version FROM account_members WHERE id=?').get(other.id)},{...before})}
+
 assert.equal((await call('initial','members'))[1].members.some(p=>'subject' in p),false);
 equal(await edit('b',other,'active','admin'),403);
 const approve=await edit('initial',other,'active','driver');equal(approve,200);const driver=approve[1].member;
@@ -28,14 +34,14 @@ equal(await call('b','members'),403);
 const next=await edit('initial',driver,'active','admin');equal(next,200);const secondAdmin=next[1].member;
 const paired=await Promise.all([edit('initial',owner,'active','organiser'),edit('b',secondAdmin,'revoked')]);
 assert.deepEqual(paired.map(x=>x[0]).sort(),[200,409]);assert.equal(db.prepare("select count(*) as n from account_members where role='admin' and status='active'").get().n,1);
-const remaining=db.prepare("SELECT subject,id,version FROM account_members WHERE role='admin' AND status='active'").get(), first=(await call('initial'))[1].account;
-if(remaining.subject==='b'){equal(await edit('b',first,'revoked'),200);assert.equal((await call('initial'))[1].account.status,'revoked');equal(await call('initial','request','POST',{}),403);}
-env.FIELD_INITIAL_ADMIN_ID='c';assert.equal((await call('c'))[1].account.status,'unassigned');
-assert.equal(db.prepare("SELECT count(*) n FROM account_members WHERE owner_bootstrap=1").get().n,1);
-const env2={...env,DB:{prepare(){throw Error('D1 unavailable')}}};const fail=await ctx.accountRequest(new Request('https://test/api/account/session',{headers:{'oai-authenticated-user-id':'subject'}}),env2);assert.equal(fail.status,503);
-db.exec("delete from account_members");env.FIELD_INITIAL_ADMIN_ID='new-first';const bootstrap=await call('new-first');equal(bootstrap,200);assert.equal(bootstrap[1].account.role,'admin');
-console.log('Passed identity, missing/prior-pending owner bootstrap, races, stale changes, role gates, last-admin, revoked owner, private response, D1 failure.');
-const admin='new-first'; 
+const remaining=db.prepare("SELECT subject,id,version FROM account_members WHERE role='admin' AND status='active'").get();
+if(remaining.subject==='subject-b'){const first=(await call('initial'))[1].account;equal(await edit('b',first,'revoked'),200);}
+// A revoked member is refused at once with the cookie they already hold.
+const [survivor,gone]=remaining.subject==='subject-b'?['b','initial']:['initial','b'];
+equal(await call(gone),401);equal(await call(gone,'members'),401);equal(await call(survivor),200);
+const env2={...env,DB:{prepare(){throw Error('D1 unavailable')}}};const fail=await ctx.accountRequest(new Request('https://test/api/account/session',{headers:{cookie:cookies.b}}),env2);assert.equal(fail.status,503);
+console.log('Passed identity by session only, role gates, stale changes, last-admin, revoked member refused at once, private response, D1 failure.');
+const admin='newfirst';await person(admin,'admin');
 const bundle=await call(admin,'positions');equal(bundle,200);assert.equal(bundle[1].features.length,39);assert.deepEqual(bundle[1].positions.map(x=>x.id),['admin','organiser','driver','bochur']);
 equal(await call('reader','positions'),403);
 equal(await call(admin,'positions','POST',{name:'Ａdmin',baseRole:'driver'}),409,'reserved_position_name');
@@ -45,7 +51,7 @@ const custom=(await call(admin,'positions','POST',{name:'Stock lead',baseRole:'o
 const cresult=await call(admin,'positions','POST',{name:'Stock lead',baseRole:'organiser',tank:'t1',grants:{stock:'write:assigned',claims:'read:own'}});equal(cresult,201);
 const customPos=cresult[1].position;assert.equal(customPos.builtin,false);assert.equal(customPos.grants.approveExpense,'none');assert.equal(customPos.baseRole,'organiser');
 equal(await call(admin,'positions','POST',{name:'STOCK Lead',baseRole:'bochur'}),409,'duplicate_position_name');
-const applicant=(await call('coordinator','request','POST',{}))[1].account;
+const applicant={id:ids.coordinator};// a pending member whose session was made before approval
 const assignment=await call(admin,'members','PATCH',{id:applicant.id,version:1,positionId:customPos.id,status:'active'});equal(assignment,200);
 let account=(await call('coordinator'))[1].account;assert.equal(account.role,'organiser');assert.equal(account.positionId,customPos.id);assert.equal(account.positionName,'Stock lead');assert.equal(account.tank,'t1');
 assert.equal(ctx.positionAllows(account,'stock','write',{tankId:'t1',assignedIds:[account.id]}),true);

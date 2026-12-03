@@ -2,28 +2,28 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
-from harness import server
+from harness import server, roster
 
 BASE = '/api/v1/field/'
 
 
+FLEET_ROLES = {'ari':'organiser','daniel':'driver','eli':'driver','noah':'driver',
+               'mendel':'bochur','dovi':'bochur','standby':'bochur','outsider':'organiser'}
+
+
 def setup_members(req, roles):
+    """The preview was started with these people as active members, each with a real session. Returns their ids."""
     assert req('owner', '/api/account/session')[0] == 200
     result = {}
-    for name, role in roles.items():
-        status, data = req(name, '/api/account/request', 'POST', {})
-        assert status == 200, data
-        member = data['account']
-        status, data = req('owner', '/api/account/members/' + member['id'], 'PATCH',
-                           {'status':'active','role':role,'version':member['version']})
-        assert status == 200, data
-        result[name] = member['id']
+    for name in roles:
+        status, data = req(name, '/api/account/session')
+        assert status == 200 and data['account']['status'] == 'active', (name, status, data)
+        result[name] = data['account']['id']
     return result
 
 
 def exercise(req):
-    accounts=setup_members(req, {'ari':'organiser','daniel':'driver','eli':'driver','noah':'driver',
-                                 'mendel':'bochur','dovi':'bochur','standby':'bochur','outsider':'organiser'})
+    accounts=setup_members(req, FLEET_ROLES)
     def read(user,path='roster',expect=200):
         status, data=req(user,BASE+path)
         assert status==expect, (path,status,data)
@@ -125,4 +125,4 @@ def exercise(req):
 
 
 if __name__=='__main__':
-    with server(True) as (_,request):exercise(request)
+    with server(True, members=roster(FLEET_ROLES)) as (_,request):exercise(request)

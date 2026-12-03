@@ -126,10 +126,10 @@ export async function positionsRequest(req,env) {
   const collection=path==='/api/account/positions';
   if(!collection&&!item)return json({error:'not_found'},404);
   if(req.method!=='GET'&&crossOrigin(req))return json({error:'origin_mismatch'},403);
-  if(!accountIdentity(req))return json({error:'unauthenticated'},401);
   if(!env.DB)return json({error:'account_store_unavailable'},503);
   try {
     const actor=await currentAccount(req,env);
+    if(!actor)return json({error:'unauthenticated'},401);
     if(actor.status!=='active'||actor.role!=='admin'||actor.positionId!=='admin')return json({error:'forbidden'},403);
     const adminGuard="EXISTS (SELECT 1 FROM account_members AS actor WHERE actor.id=? AND actor.status='active' AND actor.role='admin' AND (actor.position_id IS NULL OR actor.position_id='admin'))";
     if(collection&&req.method==='GET') {
@@ -140,6 +140,8 @@ export async function positionsRequest(req,env) {
     const create=collection&&req.method==='POST';
     if(!create&&!(item&&req.method==='PATCH'))return json({error:'method_not_allowed'},405,{Allow:collection?'GET, POST':'PATCH'});
     if(item?.[1]==='admin')return json({error:'fixed_admin'},403);
+    const needsCheck=await authCheckGate(req,env);
+    if(needsCheck)return needsCheck;
     const body=await accountBody(req);
     const keys=create?['name','baseRole','tank','grants']:['name','baseRole','tank','grants','version'];
     if(!body||Object.keys(body).some(k=>!keys.includes(k)))return json({error:'invalid_position'},400);

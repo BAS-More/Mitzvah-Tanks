@@ -85,6 +85,13 @@
       "when": 1796191232932,
       "tag": "0011_field_wa_heartbeat",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796191232933,
+      "tag": "0012_account_auth",
+      "breakpoints": true
     }
   ]
 }

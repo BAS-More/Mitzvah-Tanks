@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {memberCookie} from '../session-fixture.mjs';
 const root=process.env.MT_APP_ROOT||process.cwd();
 const {default:worker}=await import(pathToFileURL(resolve(root,'dist/server/index.js')));
 const read=f=>readFile(resolve(root,f),'utf8');
@@ -20,10 +21,10 @@ const BUCKET={async put(k,v,options={}){if(options.onlyIf?.etagDoesNotMatch==='*
   const value=Buffer.from(v);const obj={size:value.length,etag:createHash('sha256').update(value).digest('hex'),customMetadata:options.customMetadata,
     arrayBuffer:async()=>new Uint8Array(value).buffer,json:async()=>JSON.parse(value.toString())};objects.set(k,obj);return obj;},
   async get(k){return objects.get(k)||null;},async head(k){return objects.get(k)||null;},async delete(k){objects.delete(k);}};
-const env={DB,BUCKET,FIELD_INITIAL_ADMIN_ID:'admin',REIMBURSEMENT_MEMBERS:JSON.stringify({driver:{personId:'private-driver'},organiser:{personId:'private-finance',finance:true}})};
+const env={DB,BUCKET,REIMBURSEMENT_MEMBERS:JSON.stringify({driver:{personId:'private-driver'},organiser:{personId:'private-finance',finance:true}})};
 const host='https://test.invalid',base='/api/field/media',uid=()=>crypto.randomUUID(),hash=b=>createHash('sha256').update(b).digest('hex');
 async function http(role,method,path,body,headers={}){
-  return worker.fetch(new Request(host+path,{method,headers:{origin:host,'oai-authenticated-user-id':role,'oai-authenticated-user-email':role+'@example.invalid',
+  return worker.fetch(new Request(host+path,{method,headers:{origin:host,cookie:await memberCookie(sqlite,role),
     ...(body && !Buffer.isBuffer(body)?{'Content-Type':'application/json'}:{}),...headers},body:body==null?undefined:Buffer.isBuffer(body)?body:JSON.stringify(body)}),env);
 }
 async function json(role,method,path,body,status=200){const r=await http(role,method,path,body);const v=await r.json();assert.equal(r.status,status,method+' '+path+' '+JSON.stringify(v));return v;}
@@ -94,6 +95,15 @@ assert.equal(sqlite.prepare('SELECT status FROM field_expenses WHERE id=?').get(
 const ref=sqlite.prepare('SELECT profile_ref FROM field_expenses WHERE id=?').get(claim).profile_ref;
 const oldPayee='/api/reimbursement-profile?person=private-driver&viewer=private-finance&ref='+ref;
 await json('organiser','GET',oldPayee);
+// Another person's bank details and licence file need a code entered in the last 15 minutes; a person's own records do not.
+sqlite.prepare('UPDATE account_sessions SET checked_at=?').run(Date.now()-15*60*1000);
+for(const [role,method,path] of [['organiser','GET',oldPayee],['organiser','GET',claimPath+'/payee'],['admin','GET',base+'/'+licence+'/original'],['admin','HEAD',base+'/'+licence+'/original']]){
+  const r=await http(role,method,path);assert.equal(r.status,403,path);if(method==='GET')assert.deepEqual(await r.json(),{error:'check_required'});}
+assert.equal((await http('bochur','GET',claimPath+'/payee')).status,404);assert.equal((await http('outsider','GET',base+'/'+licence+'/original')).status,404);
+for(const path of [base+'/'+licence+'/original',base+'/'+receipt+'/original',base+'/'+walk+'/original',base+'/profile',base])assert.equal((await http('driver','GET',path)).status,200,path);
+await json('driver','GET','/api/reimbursement-profile?person=private-driver');assert.equal((await http('admin','GET',base+'/'+walk+'/original')).status,200);
+sqlite.prepare('UPDATE account_sessions SET checked_at=?').run(Date.now());
+await json('organiser','GET',claimPath+'/payee');assert.equal((await http('admin','GET',base+'/'+licence+'/original')).status,200);
 sqlite.prepare("UPDATE account_members SET role='bochur',position_id='bochur',version=version+1 WHERE id='organiser'").run();
 assert.equal((await http('organiser','GET',oldPayee)).status,404);assert.equal((await http('organiser','GET',claimPath+'/payee')).status,404);
 sqlite.prepare("UPDATE account_members SET role='organiser',position_id='organiser',version=version+1 WHERE id='organiser'").run();
@@ -103,7 +113,7 @@ assert.equal((await http('driver','GET',base+'/'+receipt+'/original')).status,20
 assert.ok((await json('driver','GET',base)).expenses.some(c=>c.id===claim));
 sqlite.prepare("UPDATE field_shifts SET driver_id='driver',version=version+1 WHERE id='shift'").run();
 sqlite.prepare("UPDATE account_members SET status='revoked',role=NULL,version=version+1 WHERE id='driver'").run();
-assert.equal((await http('driver','GET',base+'/'+licence+'/original')).status,403);
+assert.equal((await http('driver','GET',base+'/'+licence+'/original')).status,401);// a revoked member's session stops working at once (was 403 under platform identity)
 sqlite.prepare("UPDATE account_members SET status='active',role='driver',version=version+1 WHERE id='driver'").run();
 await json('driver','POST',base+'/'+walk+'/archive',{},503);
 console.log('PASS private media: resume, retry, conflicting bytes, checksum, access, consent withdrawal, reviewed licence and receipt/finance states.');

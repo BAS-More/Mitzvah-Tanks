@@ -216,9 +216,10 @@ function receiptPhotoList(receipt){return Array.isArray(receipt?.photos)?receipt
 async function expenseReceipt(request,env){
   if(!['GET','HEAD','POST'].includes(request.method))return json({error:'method_not_allowed'},405,{Allow:'GET, HEAD, POST'});
   if(crossOrigin(request))return json({error:'origin_mismatch'},403);
-  const user=request.headers.get('oai-authenticated-user-id');
-  const member=typeof rbMember==='function'?rbMember(request,env):null;
-  if(!user)return json({error:'sign_in_required'},401);
+  const identity=await accountIdentity(request,env);
+  if(!identity)return json({error:'sign_in_required'},401);
+  const user=identity.subject;
+  const member=await rbMember(request,env);
   if(!env.BUCKET||!env.DB)return json({error:'receipt_storage_unavailable'},503);
   const row=await env.DB.prepare('SELECT version, payload FROM demo_workspace WHERE id = 1').first();
   if(!row)return json({error:'workspace_not_ready'},409);

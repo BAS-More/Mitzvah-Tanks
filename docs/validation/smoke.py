@@ -2,18 +2,29 @@
 import argparse
 import json
 import re
+import os
 import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa-support"))
+from session_fixture import fixture, member, members_env  # the one shared session fixture for Python harnesses
+
 
 @contextmanager
-def preview(root):
-    cmd = ["node", "scripts/preview.mjs", "--host", "127.0.0.1", "--port", "0", "--local-admin-fixture"]
-    process = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, text=True)
+def preview(root, members=()):
+    """Local preview with the fixture flag; `members` are seeded as real members with real sessions.
+    --real-sign-in: a browser sending no x-preview-member header is anonymous and signs in with a real emailed code."""
+    cmd = ["node", "scripts/preview.mjs", "--host", "127.0.0.1", "--port", "0", "--local-admin-fixture", "--real-sign-in"]
+    process = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, text=True, env={**os.environ, **members_env(members)})
     try:
         startup = process.stdout.readline()
         match = re.search(r"127\.0\.0\.1:(\d+)", startup)
@@ -25,18 +36,25 @@ def preview(root):
         process.wait(timeout=10)
 
 
+def emailed_code(origin, address):
+    """The six-digit code the preview's captured email provider got for this address."""
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(origin + "/__preview/mail?to=" + urllib.parse.quote(address)) as reply:
+                return json.loads(reply.read())["code"]
+        except urllib.error.HTTPError:
+            time.sleep(0.1)
+    raise AssertionError("no code was emailed to " + address)
+
+
+PENDING = [member(role, None, "pending") for role in ("organiser", "driver", "bochur")]
+
+
 def verify(origin, browser):
     errors = []
 
     def client(identity=None):
-        headers = {"oai-authenticated-user-id": ""}
-        if identity:
-            subject = "local-preview-admin" if identity == "owner" else "test-" + identity
-            headers = {
-                "oai-authenticated-user-id": subject,
-                "oai-authenticated-user-email": identity + "@example.invalid",
-                "oai-authenticated-user-full-name": "Fixture " + identity,
-            }
+        headers = fixture(identity)
         ctx = browser.new_context(extra_http_headers=headers, permissions=["clipboard-read", "clipboard-write"])
         ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
         page = ctx.new_page()
@@ -49,19 +67,16 @@ def verify(origin, browser):
     owner = client("owner")
     expect(owner.get_by_role("heading", level=1)).to_have_text("Admin home")
     for role in ["organiser", "driver", "bochur"]:
-        member = client(role)
-        member.get_by_role("button", name="Request access").click()
-        expect(member.locator("h1")).to_have_text("Access request pending")
+        person = client(role)
+        expect(person.get_by_role("heading", level=1)).to_have_text("Sign in to your workspace")  # pending: no access yet
         owner.get_by_role("button", name="Refresh members").click()
         row = owner.locator("[data-member-id]").filter(has_text=f"{role}@example.invalid")
         row.locator("select").select_option(role)
         row.get_by_role("button", name="Approve access").click()
         expect(row).to_contain_text("Active")
-        member.get_by_role("button", name="Check status").click()
-        expect(member.locator("h1")).to_have_text(role.title() + " home")
-        member.reload()
-        expect(member.locator("h1")).to_have_text(role.title() + " home")
-        assert urlparse(member.url).path == "/home/" + role
+        person.reload()
+        expect(person.locator("h1")).to_have_text(role.title() + " home")
+        assert urlparse(person.url).path == "/home/" + role
     print("PASS signed-out landing, Admin home and approval/reload for three crew roles")
 
     owner.goto(origin + "/home/admin#invite-people")
@@ -74,12 +89,24 @@ def verify(origin, browser):
     fallback = invitation.locator("[data-invite-link] input")
     link = fallback.input_value() if fallback.is_visible() else owner.evaluate("navigator.clipboard.readText()")
     assert link.startswith(origin + "/join#invite=")
-    new_member = client("new-member")
-    new_member.goto(link)
-    new_member.locator("#invite-redeem [name=name]").fill("Invited local driver")
-    new_member.get_by_role("button", name="Finish setup").click()
-    expect(new_member.locator("h1")).to_have_text("Driver home")
-    print("PASS one local invitation accepted by its intended fixture account")
+    print("PASS one local invitation link created for its intended recipient")
+
+    # The invited person has no ChatGPT and no header: they sign in with the emailed code and finish setup.
+    newcomer_context = browser.new_context()
+    newcomer_context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
+    newcomer = newcomer_context.new_page()
+    newcomer.on("pageerror", lambda error: errors.append(str(error)))
+    newcomer.goto(link)
+    newcomer.get_by_label("Phone number or email").fill("new-member@example.invalid")
+    newcomer.get_by_role("button", name="Send code").click()
+    newcomer.get_by_label("6-digit code").fill(emailed_code(origin, "new-member@example.invalid"))
+    newcomer.get_by_role("button", name="Sign in", exact=True).click()
+    newcomer.get_by_label("Your display name").fill("New Member")
+    newcomer.get_by_role("button", name="Finish setup").click()
+    expect(newcomer.locator("h1")).to_have_text("Driver home")
+    owner.reload()
+    expect(owner.locator("#invite-history [data-invite-id]").filter(has_text="new-member@example.invalid")).to_contain_text("Accepted")
+    print("PASS the invitation was accepted through the real sign-in: emailed code, Finish setup, driver home, Admin history shows Accepted")
 
     owner.goto(origin + "/practice")
     expect(owner.locator("#persona")).to_be_visible()
@@ -108,7 +135,7 @@ def main():
     parser.add_argument("repo", type=Path, help="built Fieldbook checkout")
     parser.add_argument("--chromium", help="Chromium executable, if not installed through Playwright")
     args = parser.parse_args()
-    with preview(args.repo.resolve()) as origin, sync_playwright() as playwright:
+    with preview(args.repo.resolve(), PENDING) as origin, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=args.chromium, args=["--disable-dev-shm-usage"])
         try:
             verify(origin, browser)

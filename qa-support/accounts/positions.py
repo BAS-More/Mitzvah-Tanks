@@ -1,7 +1,7 @@
 import os
-from harness import server,fixture
+from harness import server,fixture,member
 from playwright.sync_api import sync_playwright,expect
-with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_playwright() as api:
+with server({},members=[member('bochur',None,'pending'),member('other','driver')]) as (origin,req),sync_playwright() as api:
  browser=api.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'])
  ctx=browser.new_context(extra_http_headers=fixture('owner'));ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(origin+'/') else r.abort())
  p=ctx.new_page();p.set_default_timeout(4000);errs=[];p.on('pageerror',lambda e:errs.append(str(e)))
@@ -21,7 +21,7 @@ with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_pla
  for bad in [ {'name':'Imposter','baseRole':'admin'}, {'name':'Imposter','baseRole':'driver','grants':{'roleAdmin':'write:fleet'}}, {'name':'Imposter','baseRole':'driver','grants':{'delegation':'write:fleet'}} ]:
   assert req('owner','/api/account/positions','POST',bad)[0] in (400,403),bad
  assert req('owner','/api/account/positions/admin','PATCH',{'version':1,'name':'Rebrand'})[0] in (400,403)
- who='bochur';code,asked=req(who,'/api/account/request','POST',{});assert code==200
+ who='bochur';assert req(who,'/api/account/session')[0]==401  # pending: a session exists but grants nothing until approved
  p.goto(origin+'/home/admin');p.get_by_role('button',name='Refresh members').click()
  r=p.locator('[data-member-id]').filter(has_text='bochur@example.invalid')
  r.locator('select').select_option(pos['id']);r.get_by_role('button',name='Approve access').click();expect(r).to_contain_text('Active')
