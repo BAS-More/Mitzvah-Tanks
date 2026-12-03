@@ -106,6 +106,7 @@ function accountSignInSay(text) { const node = document.getElementById('signin-s
 // ---- the sign-in screen ----
 function accountSignInRender(options = {}) {
   accountSignInStopTimer();
+  if (typeof accountRecoveryForget === 'function') accountRecoveryForget();
   accountSignInInvite = options.inviteToken || '';
   accountSignInLink = options.linkToken || '';
   accountSignInVerified = options.onVerified || null;
@@ -312,6 +313,7 @@ async function accountSignInFillContacts(focusForm = false) {
   out.append(accountSignInEl('button', 'Sign out everywhere', {type: 'button', 'data-sign-out-everywhere': ''}));
   box.append(list, form, out);
   if (focusForm) back(form.elements.kind);
+  if (typeof accountRecoveryPaint === 'function') accountRecoveryPaint(); // the two-contacts rule is read from what was just loaded
 }
 // Outcomes go in a line that is not rebuilt with the list, so a change of its text is announced.
 function accountSignInContactsSay(text) { const node = document.querySelector('[data-contacts-status]'); if (node) node.textContent = text; }

@@ -18,7 +18,7 @@ done
 for script in invite-ui-smoke mobile-guide-tests; do
   node "$qa_dir/component/$script.cjs"
 done
-for script in account-position-ui account-ui field-media-ui reimbursement-payee-ui field-offline field-custody-ui field-custody-pilot; do
+for script in account-position-ui account-ui account-recovery-ui field-media-ui reimbursement-payee-ui field-offline field-custody-ui field-custody-pilot; do
   "$python_bin" "$qa_dir/component/$script.py"
 done
 
