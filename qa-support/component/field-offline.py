@@ -10,9 +10,9 @@ from threading import Thread
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(os.environ.get('MT_APP_ROOT', Path(__file__).resolve().parents[2]))
-module = (root / 'app/field-offline.js').read_text()
-shell = (root / 'app/field-offline.html').read_text().replace('/*__FIELD_OFFLINE__*/', module)
-sw = (root / 'worker/sw.js').read_text().replace('/*__OFFLINE_SHELL__*/ null', json.dumps(shell))
+module = (root / 'app/field-offline.js').read_text(encoding='utf-8')
+shell = (root / 'app/field-offline.html').read_text(encoding='utf-8').replace('/*__FIELD_OFFLINE__*/', module)
+sw = (root / 'worker/sw.js').read_text(encoding='utf-8').replace('/*__OFFLINE_SHELL__*/ null', json.dumps(shell))
 actor = dict(id='member1', role='driver', status='active', email='driver@example.invalid', subject='test-driver')
 CONTACTS = {'member1': [dict(kind='phone', value='61412345678', verified=True), dict(kind='email', value='driver@example.invalid', verified=True), dict(kind='email', value='unverified@example.invalid', verified=False)]}
 other = dict(actor, id='member2', email='other@example.invalid')
@@ -57,6 +57,15 @@ SEED='''async([key,passphrase,vault,salt])=>{const enc=new TextEncoder(),b64=b=>
   const iv=crypto.getRandomValues(new Uint8Array(12)),data=b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,enc.encode(JSON.stringify(vault))));
   const r=indexedDB.open('mitzvah-private-shift-cards',1);r.onupgradeneeded=()=>r.result.createObjectStore('vaults');const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));
   await new Promise(ok=>{const tx=db.transaction('vaults','readwrite');tx.objectStore('vaults').put({salt,iv:b64(iv),data,revision:1},key);tx.oncomplete=ok})}'''
+OPEN='''async([record,passphrase])=>{const enc=new TextEncoder(),un=v=>Uint8Array.from(atob(v),c=>c.charCodeAt(0));
+  const base=await crypto.subtle.importKey('raw',enc.encode(passphrase),'PBKDF2',false,['deriveKey']);
+  const k=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:un(record.salt),iterations:600000},base,{name:'AES-GCM',length:256},false,['decrypt']);
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un(record.iv)},k,un(record.data))))}'''
+# Runs `code(arg)` in the page once, at the last live check of a save: after the save has read and sealed everything, before it writes.
+ARM='''([code,arg])=>{const run=eval('('+code+')'),f=window.fetch;let armed=false;window.fetch=async(u,o)=>{const s=String(u);
+  if(s.includes('/api/account/contacts'))armed=true;
+  if(armed&&s.includes('/api/account/session')){armed=false;await run(arg)}
+  return f(u,o)}}'''
 def slot(value):return base64.b64encode(hashlib.sha256(('field-offline-v1|'+value).encode()).digest()).decode()
 def verified(*values):return [dict(kind='email' if '@' in v else 'phone',value=v,verified=True) for v in values]
 def who(name):return dict(actor,id='member-'+name,email=name+'@example.invalid',subject='s-'+name)
@@ -78,7 +87,7 @@ def defect_scenarios(browser):
     def open_copy(pg,member,login,phrase):
         state['actor']=member;pg.goto(url+'/offline-shift');pg.get_by_label('Phone number or email').fill(login);pg.get_by_label('Device passphrase').fill(phrase)
     def unlock_as(pg,member,login,phrase):
-        open_copy(pg,member,login,phrase);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup')
+        open_copy(pg,member,login,phrase);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup',timeout=20000)
     def queue_for(pg,member,login,phrase):
         unlock_as(pg,member,login,phrase);pg.get_by_role('button',name='Queue · Accept driving shift').click();expect(pg.locator('#offline-cards')).to_contain_text('Queued on this device')
     def same(before,after,keys):
@@ -123,8 +132,8 @@ def defect_scenarios(browser):
     SALT=base64.b64encode(b'0123456789abcdef').decode()
     def card(shift_id='shift1',status='assigned'):return dict(id=shift_id,version=1,community=dict(name='Auckland',timeZone='Pacific/Auckland',locale='en-NZ'),tank='Caulfield Tank',role='driver',date='2026-12-03',start='09:00',end='14:00',pickup='Private pickup',destination='Private destination',returnTo='Private return',status=status,travel='',syncedAt='2026-12-03T00:00:00.000Z')
     def pending(member,shift_id,request_id):return {shift_id:dict(status='queued',body=dict(action='acceptDriver',requestId=request_id,shiftId=shift_id,version=1,expectedMemberId=member['id']))}
-    def seed(pg,value,member,phrase,cards,pend,aliases=None):
-        pg.evaluate(SEED,[slot(value),phrase,dict(memberId=member['id'],cards=cards,pending=pend,requireActive=False,**({'aliases':aliases} if aliases else {})),SALT])
+    def seed(pg,value,member,phrase,cards,pend,aliases=None,require=False):
+        pg.evaluate(SEED,[slot(value),phrase,dict(memberId=member['id'],cards=cards,pending=pend,requireActive=require,**({'aliases':aliases} if aliases else {})),SALT])
     # 4c. A mistyped passphrase must not silently create a second copy and hide the unsent action.
     ctx,pg=new_page()
     save_as(pg,A,[X],P1);queue_for(pg,A,X,P1);before=raw(pg)
@@ -158,9 +167,19 @@ def defect_scenarios(browser):
     ctx.close()
     # ---- Round 2: the member's own copies are found wherever they sit, and merged, never overwritten ----
     E1,E2,PH='old1@example.invalid','new2@example.invalid','61400000071'
-    def posted(pg,member,login,phrase,ids):
-        state['posts'].clear();unlock_as(pg,member,login,phrase);expect(pg.locator('#offline-message')).to_contain_text('action(s) confirmed')
-        assert sorted(b['requestId'] for b in state['posts'])==sorted(ids),state['posts']
+    WATCH='''(shifts)=>{window.__saw=Object.fromEntries(shifts.map(id=>[id,false]));
+      const check=()=>{for(const article of document.querySelectorAll('#offline-cards article')){const t=article.textContent;
+        for(const id of shifts)if(article.querySelector('button[data-shift="'+id+'"]')&&t.includes('Private pickup')&&t.includes('Queued on this device'))window.__saw[id]=true}};
+      check();new MutationObserver(check).observe(document,{subtree:true,childList:true,characterData:true})}'''
+    def posted(pg,member,login,phrase,sent):
+        """Unlock a copy that holds unsent actions. `sent` maps each expected request id to the shift card that holds it.
+        Each of those cards must be shown on unlock with its pickup AND its queued action in the same article; then the sync sends every action and none is left queued.
+        The cards are watched from the page (the sync replaces them within milliseconds) instead of waiting for their text; the record is made fresh for each unlock."""
+        state['posts'].clear();open_copy(pg,member,login,phrase);pg.evaluate(WATCH,sorted(set(sent.values())));pg.get_by_role('button',name='Unlock this device copy').click()
+        expect(pg.locator('#offline-message')).to_contain_text('action(s) confirmed')
+        saw=pg.evaluate('window.__saw');assert saw and all(saw.values()),('each saved card was shown after unlock with its queued action',saw)
+        expect(pg.locator('#offline-cards')).not_to_contain_text('Queued on this device') # the sync sent the actions
+        assert sorted(b['requestId'] for b in state['posts'])==sorted(sent),state['posts']
     # A1 (critical). Phone copy with a queued action for this shift, a second own copy under E2, then save with [E2, phone]: refused, nothing changes.
     ctx,pg=new_page()
     save_as(pg,A,[PH],P1);queue_for(pg,A,PH,P1);pg.goto(url);seed(pg,E2,A,P1,{'other':card('other')},{});before=raw(pg)
@@ -172,7 +191,7 @@ def defect_scenarios(browser):
     seed(pg,PH,A,P1,{'other':card('other')},pending(A,'other','r-a2'));seed(pg,E2,A,P1,{'third':card('third')},{});before=raw(pg)
     note=save_as(pg,A,[E2,PH],P1);assert 'combined' in note,note
     after=raw(pg);assert json.loads(after[slot(PH)])=={'alias':slot(E2)} and 'salt' in json.loads(after[slot(E2)]) and len(after)==2,after.keys()
-    posted(pg,A,PH,P1,['r-a2']);ctx.close()
+    posted(pg,A,PH,P1,{'r-a2':'other'});ctx.close()
     # B1 (finding 6). The only contact was replaced: the old copy is found by passphrase and moved. A queued action for this shift stops the save first.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'shift1':card()},pending(A,'shift1','r-b1'));before=raw(pg)
@@ -183,19 +202,19 @@ def defect_scenarios(browser):
     note=save_as(pg,A,[E2],P1);assert 'moved' in note.lower(),note
     after=raw(pg);assert slot(E1) not in after and 'salt' in json.loads(after[slot(E2)]) and len(after)==1,after.keys()
     open_copy(pg,A,E1,P1);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('No saved cards')
-    posted(pg,A,E2,P1,['r-b1b']);ctx.close()
+    posted(pg,A,E2,P1,{'r-b1b':'other'});ctx.close()
     # B2. Old format (email-only slot) whose email was replaced by a phone: found, moved, old slot freed, action sent from the new contact.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,'oldformat@example.invalid',A,P1,{'other':card('other')},pending(A,'other','r-b2'))
     note=save_as(pg,A,[PH],P1);assert 'moved' in note.lower(),note
     after=raw(pg);assert slot('oldformat@example.invalid') not in after and 'salt' in json.loads(after[slot(PH)]),after.keys()
-    posted(pg,A,'0400 000 071',P1,['r-b2']);ctx.close()
+    posted(pg,A,'0400 000 071',P1,{'r-b2':'other'});ctx.close()
     # C. Two copies each with a different unsent action: both survive the merge.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'p1':card('p1')},pending(A,'p1','r-c1'));seed(pg,E2,A,P1,{'p2':card('p2')},pending(A,'p2','r-c2'))
     note=save_as(pg,A,[E2,PH],P1);assert 'combined' in note,note
     after=raw(pg);assert slot(E1) not in after and json.loads(after[slot(PH)])=={'alias':slot(E2)},after.keys()
-    posted(pg,A,PH,P1,['r-c1','r-c2']);ctx.close()
+    posted(pg,A,PH,P1,{'r-c1':'p1','r-c2':'p2'});ctx.close()
     # D. A pending action for the same card in both copies cannot be merged: refused, records byte-identical.
     ctx,pg=new_page();pg.goto(url)
     seed(pg,E1,A,P1,{'p1':card('p1')},pending(A,'p1','r-d1'));seed(pg,E2,A,P1,{'p1':card('p1')},pending(A,'p1','r-d2'));before=raw(pg)
@@ -219,6 +238,53 @@ def defect_scenarios(browser):
     assert 'changed in another tab' in feedback.inner_text(),feedback.inner_text()
     after=raw(pg);expected=dict(before);expected[slot(E2)]=json.dumps({'alias':'elsewhere'},separators=(',',':'));assert after==expected,(after.keys(),expected.keys())
     ctx.close()
+    # ---- Round 3: what a save must note, delete, choose and clear while merging ----
+    OLDA='oldalias@example.invalid'
+    def open_vault(pg,value,phrase):return pg.evaluate(OPEN,[json.loads(raw(pg)[slot(value)]),phrase])
+    def save_during(pg,member,values,phrase,code,arg):
+        """Save as `member`; while it runs, another tab changes the store (`code(arg)` in this page). Returns the feedback."""
+        state['actor']=member;CONTACTS[member['id']]=verified(*values)
+        pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(phrase)
+        pg.evaluate(ARM,[code,arg]);pg.get_by_role('button',name='Save on this device').click()
+        feedback=pg.locator('[data-offline-feedback]');expect(feedback).to_have_text(re.compile(r'\S'));return feedback.inner_text()
+    # I. Aliases that pointed at a merged-away copy are deleted with it, so no dangling alias is left behind.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'other':card('other')},{});seed(pg,E2,A,P1,{'third':card('third')},{});pg.evaluate(RAWPUT,[slot(OLDA),{'alias':slot(E1)}]);pg.evaluate(RAWPUT,[slot('foreignalias@example.invalid'),{'alias':slot('foreigntarget@example.invalid')}])
+    note=save_as(pg,A,[E2],P1);assert 'combined' in note,note
+    after=raw(pg);assert slot(OLDA) not in after and slot(E1) not in after,'the merged copy and its alias are gone'
+    assert set(after)=={slot(E2),slot('foreignalias@example.invalid')},'only the merged copy and a slot that is not ours remain'
+    ctx.close()
+    # H. A second tab queues an action into a copy that this save would merge away (it is outside the current contacts):
+    # the save aborts, the copy keeps the action, and the action still sends.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'other':card('other')},{});seed(pg,E2,A,P1,{'third':card('third')},{});before=raw(pg)
+    changed=dict(memberId=A['id'],cards={'other':card('other')},pending=pending(A,'other','r-h'),requireActive=False)
+    note=save_during(pg,A,[E2],P1,SEED,[slot(E1),P1,changed,SALT]);assert 'changed in another tab' in note,note
+    after=raw(pg);same(before,after,[slot(E2)]);assert after[slot(E1)]!=before[slot(E1)] and set(after)==set(before),'the second tab\'s copy survives, nothing else moved'
+    posted(pg,A,E1,P1,{'r-h':'other'});ctx.close()
+    # H2. A second tab changes an alias slot that points at a copy being merged away: that slot is read and compared too, never deleted over the change.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'other':card('other')},{});seed(pg,E2,A,P1,{'third':card('third')},{});pg.evaluate(RAWPUT,[slot(OLDA),{'alias':slot(E1)}]);before=raw(pg)
+    note=save_during(pg,A,[E2],P1,RAWPUT,[slot(OLDA),{'alias':'elsewhere'}]);assert 'changed in another tab' in note,note
+    after=raw(pg);assert json.loads(after[slot(OLDA)])=={'alias':'elsewhere'},after[slot(OLDA)];same(before,after,[slot(E1),slot(E2)])
+    ctx.close()
+    # J. The newest copy of each card wins, whichever vault holds it: E1 is newer for one card and older for another.
+    def stamped(card_id,pickup,at):return dict(card(card_id),pickup=pickup,syncedAt=at)
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E2,A,P1,{'shared':stamped('shared','Older pickup','2026-12-01T00:00:00.000Z'),'keep':stamped('keep','Newest pickup','2026-12-03T00:00:00.000Z')},{})
+    seed(pg,E1,A,P1,{'shared':stamped('shared','Newer pickup','2026-12-02T00:00:00.000Z'),'keep':stamped('keep','Stale pickup','2026-12-01T00:00:00.000Z')},{})
+    note=save_as(pg,A,[E2],P1);assert 'combined' in note,note
+    cards=open_vault(pg,E2,P1)['cards'];assert cards['shared']['pickup']=='Newer pickup' and cards['keep']['pickup']=='Newest pickup',{k:c['pickup'] for k,c in cards.items()}
+    ctx.close()
+    # K. A merged copy that was marked "reconnect first" opens again after the save, which just proved the same active account.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E2,A,P1,{'third':card('third')},{},require=True);seed(pg,E1,A,P1,{'other':card('other')},{},require=True)
+    assert open_vault(pg,E2,P1)['requireActive'] is True
+    note=save_as(pg,A,[E2],P1);assert 'combined' in note,note
+    assert open_vault(pg,E2,P1)['requireActive'] is False,'cleared on save'
+    pg.wait_for_function('!!navigator.serviceWorker.controller');ctx.set_offline(True);open_copy(pg,A,E2,P1);pg.get_by_role('button',name='Unlock this device copy').click()
+    expect(pg.locator('#offline-cards')).to_contain_text('Private pickup');expect(pg.locator('#offline-message')).not_to_contain_text('Reconnect with the original')
+    ctx.close()
     # 5. Two tabs save the same member's copy at once: one copy results and either contact opens it.
     ctx,pg=new_page();pg2=ctx.new_page();pg2.set_default_timeout(20000);state['actor']=A;CONTACTS[A['id']]=verified('61400000011',X)
     for page in (pg,pg2):page.goto(url);page.get_by_text('Save a private offline shift card').click();page.get_by_label('Device passphrase').fill(P1)
@@ -231,6 +297,44 @@ def defect_scenarios(browser):
     unlock_as(pg,A,'61400000011',P1);unlock_as(pg,A,X,P1)
     ctx.close()
     state['follow']=False
+
+def a11y_scenarios(browser):
+    """Keyboard focus and button names on the offline cards (audit M1, M8). Nothing here changes what is saved, queued or deleted."""
+    state.update(actor=actor,contacts_fail=False,follow=False);shift.update(driverStatus='assigned',version=1);state['posts'].clear()
+    ctx=browser.new_context(viewport={'width':375,'height':740});pg=ctx.new_page();pg.set_default_timeout(20000);pg.on('dialog',lambda d:d.accept());fails=[]
+    def ck(name,ok,detail=''):
+        if not ok:fails.append(name+' -> '+str(detail));print('  RED:',name,detail)
+    ACT="(()=>{const a=document.activeElement;return a===document.body?'body':a.tagName.toLowerCase()+(a.name?'['+a.name+']':'')+' '+(a.getAttribute('aria-label')||a.textContent||'').trim().slice(0,50)+(a.closest('#offline-cards')?' @cards':'')})()"
+    def act():return pg.evaluate(ACT)
+    def focus_is(want):
+        got=act()
+        for _ in range(40):
+            if want in got:return True,got
+            pg.wait_for_timeout(50);got=act()
+        return want in got,got
+    P1,P2='first fictional passphrase','second fictional passphrase'
+    pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1)
+    pg.get_by_role('button',name='Save on this device').click();expect(pg.locator('[data-offline-feedback]')).to_contain_text('Saved on this device')
+    ck('M1 focus stays on the Save button after saving',focus_is('Save on this device')[0],act())
+    pg2=ctx.new_page();pg2.set_default_timeout(20000);pg2.goto(url);pg2.get_by_text('Save a private offline shift card').click();pg2.get_by_label('Device passphrase').fill(P2)
+    pg2.get_by_role('button',name='Save on this device').click();expect(pg2.get_by_role('button',name='Create a separate copy')).to_be_visible()
+    got=pg2.evaluate("document.activeElement.name||document.activeElement.tagName");ck('M1 focus moves to the repeated-passphrase field when it appears',got=='again',got);pg2.close()
+    pg.goto(url+'/offline-shift');pg.get_by_label('Phone number or email').fill(actor['email']);pg.get_by_label('Device passphrase').fill(P1)
+    pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup')
+    ck('M1 focus lands in the cards after unlock',focus_is('@cards')[0],act())
+    names=[b.get_attribute('aria-label') for b in pg.locator('#offline-cards button[data-shift]:not([data-shift=""])').all()]
+    ck('M8 queue and remove buttons name the card',all(n and 'Caulfield Tank' in n and '2026-12-03' in n for n in names) and len(names)>=3,names)
+    pg.get_by_role('button',name=re.compile(r'^Queue · Accept driving shift')).click();expect(pg.locator('#offline-cards')).to_contain_text('Queued on this device')
+    ck('M1 focus stays on the card after queueing',focus_is('Discard pending action')[0],act())
+    ck('M8 discard names the card',pg.get_by_role('button',name=re.compile(r'^Discard pending action for Caulfield Tank')).count()==1)
+    pg.get_by_role('button',name=re.compile(r'^Discard pending action')).click();expect(pg.locator('#offline-cards')).not_to_contain_text('Queued on this device')
+    ck('M1 focus stays on the card after discarding',focus_is('@cards')[0] and 'body' not in act(),act())
+    pg.get_by_role('button',name=re.compile(r'^Remove card for Caulfield Tank')).click();expect(pg.locator('#offline-cards')).to_contain_text('No shifts saved')
+    ck('M1 focus stays in the cards after removing the card',focus_is('@cards')[0],act())
+    pg.screenshot(path=os.path.join(os.environ['MT_SHOTS'],'a11y-5-offline-cards.png')) if os.environ.get('MT_SHOTS') else None
+    pg.get_by_role('button',name='Lock',exact=True).click()
+    got=pg.evaluate("document.activeElement.name||document.activeElement.tagName");ck('M1 focus goes to the sign-in field after Lock',got=='login',got)
+    ctx.close();assert not fails,'offline accessibility checks failed: '+'; '.join(fails)
 
 server=ThreadingHTTPServer(('127.0.0.1',0),Handler);Thread(target=server.serve_forever,daemon=True).start()
 url=f'http://127.0.0.1:{server.server_port}'
@@ -248,5 +352,8 @@ try:
         state['actor']=dict(actor,status='revoked');ctx.set_offline(False);unlock();expect(p.locator('#offline-message')).to_contain_text('Unsent actions remain encrypted');expect(p.locator('body')).not_to_contain_text('Private pickup');p.get_by_label('Phone number or email').fill('0412 345 678');p.get_by_label('Device passphrase').fill('fictional test passphrase');p.get_by_role('button',name='Erase this account’s device copy').click();expect(p.locator('#offline-message')).to_contain_text('Device copy erased')
         left=p.evaluate('''async()=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));const all=db.transaction('vaults').objectStore('vaults').getAllKeys();return new Promise(ok=>all.onsuccess=()=>ok(all.result.length));}''');assert left==0,'erasing by one contact leaves no record under the other';unlock(login=actor['email']);expect(p.locator('#offline-message')).to_contain_text('No saved cards');defect_scenarios(browser);browser.close()
         print('PASS offline shell, opt-in encrypted storage, locked reload, private fields, conflict, same-account replay after lost acknowledgement, account switch/revocation lock and local removal.')
+    with sync_playwright() as pw2:
+        browser2=pw2.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox','--disable-dev-shm-usage']);a11y_scenarios(browser2);browser2.close()
+        print('PASS offline focus and button names (keyboard)')
 finally:
     server.shutdown();server.server_close()
