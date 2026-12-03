@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 
 const migrations=readdirSync('drizzle').filter(x=>x.endsWith('.sql')).sort();
 const applyFile=(db,f)=>db.exec(read('drizzle/'+f,'utf8'));
@@ -185,7 +186,8 @@ assert.throws(()=>oldDb.prepare("INSERT INTO crew_invites(id,token_hash,email,ro
 const W=await import('../../dist/server/index.js');
 const DAY=864e5,HOUR=36e5,T0=1_799_971_200_000; // a UTC midnight, so hour and day buckets start here
 let clock=T0;const realNow=Date.now,realFetch=globalThis.fetch,realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
-Date.now=()=>clock; // the Worker reads Date.now(); no production clock hook exists
+const als=new AsyncLocalStorage(); // lets concurrent requests carry their own time
+Date.now=()=>als.getStore()??clock; // the Worker reads Date.now(); no production clock hook exists
 const seen=[];const realConsole={};for(const m of ['log','info','warn','error','debug']){realConsole[m]=console[m];console[m]=(...a)=>seen.push(a.map(String).join(' '))}
 const sent=[];
 const fakeResend=async(url,init)=>{sent.push({url:String(url),init,body:JSON.parse(init.body)});return new Response('{"id":"fake"}',{status:200})};
@@ -194,13 +196,15 @@ const codeOf=m=>/(?<![0-9])([0-9]{6})(?![0-9])/.exec(m.body.text)[1];
 const wrongOf=c=>String((Number(c)+1)%1000000).padStart(6,'0');
 const sha=async text=>Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(text))).toString('hex');
 function wHost(extra={}){
+  const host={yield:false};
   const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');for(const f of migrations)applyFile(sql,f);
   const log=[];
   const stmt=(q,v=[])=>{
     const run=()=>{log.push(q);const b=sql.prepare('SELECT total_changes() n').get().n;const results=sql.prepare(q).all(...v);return{results,success:true,meta:{changes:sql.prepare('SELECT total_changes() n').get().n-b}}};
-    return{bind:(...a)=>stmt(q,a),first:async()=>{log.push(q);return sql.prepare(q).get(...v)??null},all:async()=>run(),run:async()=>run(),execute:run};
+    const tick=()=>host.yield?new Promise(r=>setImmediate(r)):undefined;
+    return{bind:(...a)=>stmt(q,a),first:async()=>{await tick();log.push(q);return sql.prepare(q).get(...v)??null},all:async()=>{await tick();return run()},run:async()=>{await tick();return run()},execute:run};
   };
-  const DB={prepare:q=>stmt(q),async batch(items){sql.exec('BEGIN');try{const r=items.map(i=>i.execute());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
+  const DB={prepare:q=>stmt(q),async batch(items){if(host.yield)await new Promise(r=>setImmediate(r));sql.exec('BEGIN');try{const r=items.map(i=>i.execute());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
   const env={DB,FIELD_AUTH_SECRET:['test','secret'].join('-')+'-'.padEnd(40,'s'),FIELD_EMAIL_API_KEY:['re','fake'].join('_')+'-'.padEnd(24,'k'),FIELD_EMAIL_FROM:'Mitzvah Tank <signin@example.invalid>',...extra};
   const member=(id,status='active',role='driver')=>sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'',status,status==='active'?role:null);
   const contact=(id,kind,value,verified=true)=>sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,kind,value,verified?T0:null,T0);
@@ -209,7 +213,8 @@ function wHost(extra={}){
   member('m3');contact('m3','email','carol@example.com',false);
   member('m4','revoked');contact('m4','email','rev@example.com');
   member('m5');contact('m5','email','dan@example.com');
-  return{sql,env,log,n:(q,...a)=>sql.prepare(q).get(...a).n};
+  host.sql=sql;host.env=env;host.log=log;host.n=(q,...a)=>sql.prepare(q).get(...a).n;
+  return host;
 }
 const wPending=()=>{const pending=[];return{pending,waitUntil:p=>pending.push(p),settle:async()=>{await Promise.all(pending.splice(0))}}};
 const cookieString=jar=>[...jar].map(([k,v])=>k+'='+v).join('; ');
@@ -218,7 +223,7 @@ class WBrowser{
   async post(path,body,headers={},method='POST'){
     const cookie=cookieString(this.jar),mark=this.h.log.length;
     const req=new Request('https://mitzvah.test/api/auth/'+path,{method,headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...headers},body:body===undefined||method==='GET'?undefined:JSON.stringify(body)});
-    const res=await W.default.fetch(req,this.h.env,this.ctx);
+    const res=await (this.at===undefined?W.default.fetch(req,this.h.env,this.ctx):als.run(this.at,()=>W.default.fetch(req,this.h.env,this.ctx)));
     const work=this.h.log.slice(mark); // database work done by the time the reply exists (before waitUntil work settles)
     const text=await res.text(),setCookies=res.headers.getSetCookie();
     for(const c of setCookies){const [pair,...attrs]=c.split('; ');const i=pair.indexOf('=');const name=pair.slice(0,i),val=pair.slice(i+1);if(attrs.includes('Max-Age=0')||val==='')this.jar.delete(name);else this.jar.set(name,val)}
@@ -236,6 +241,7 @@ async function t(name,fn){try{await fn();checks++}catch(e){e.message='['+name+']
 const signIn=async(h,contactText='alice@example.com')=>{const b=new WBrowser(h);await b.start(contactText);const code=codeOf(sent.at(-1));const v=await b.verify(code);assert.equal(v.status,200);return{b,code,v}};
 const SESSION_RE=/^__Host-mt_session=[A-Za-z0-9_-]{43}; Max-Age=7776000; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
 const CHALLENGE_RE=/^__Host-mt_challenge=[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}; Max-Age=600; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
+const realCookie=(h,r)=>{const m=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(r.setCookies[0]||'');return m?h.n('SELECT count(*) n FROM account_challenges WHERE id=?',m[1]):0};
 const sessionRequest=jar=>new Request('https://x.test/',{headers:{Cookie:cookieString(jar)}});
 
 await t('correct code signs in; cookies are Secure/HttpOnly/Lax; the email goes through Resend',async()=>{
@@ -341,7 +347,7 @@ await t('second send inside 60 s (rolling) delivers nothing: 59.999 s blocked, 6
 await t('sixth send in an hour and eleventh in a day deliver nothing but still answer 202',async()=>{
   for(const contact of ['alice@example.com','nobody@example.com']){
     clock=T0;sent.length=0;const h=wHost(),pattern=[];
-    const go=async min=>{clock=T0+min*60_000;const r=await new WBrowser(h).start(contact);assert.equal(r.status,202);assert.deepEqual(r.json,{sent:true});pattern.push(r.setCookies.length)};
+    const go=async min=>{clock=T0+min*60_000;const r=await new WBrowser(h).start(contact);assert.equal(r.status,202);assert.deepEqual(r.json,{sent:true});pattern.push(realCookie(h,r))};
     for(const m of [0,11,22,33,44,55])await go(m);                 // hour 0: five, then the sixth is refused
     for(const m of [60,71,82,93,104])await go(m);                  // hour 1: five more (ten in the day)
     await go(121);                                                 // hour 2: day limit reached
@@ -354,7 +360,7 @@ await t('sixth send in an hour and eleventh in a day deliver nothing but still a
 });
 await t('three live challenges per contact; used and expired ones do not count',async()=>{
   clock=T0;sent.length=0;const h=wHost(),pattern=[];
-  const go=async sec=>{clock=T0+sec*1000;const b=new WBrowser(h);const r=await b.start('alice@example.com');pattern.push(r.setCookies.length);return b};
+  const go=async sec=>{clock=T0+sec*1000;const b=new WBrowser(h);const r=await b.start('alice@example.com');pattern.push(realCookie(h,r));return b};
   const first=await go(0);await go(61);await go(122);await go(183);
   assert.deepEqual(pattern,[1,1,1,0]);assert.equal(sent.length,3);
   assert.equal((await first.verify(codeOf(sent[0]))).status,200);          // a used challenge is no longer live
@@ -517,6 +523,117 @@ await t('no code, session value, challenge secret or provider key is stored or l
   assert.ok(!/console\./.test(read('worker/auth.mjs','utf8')),'auth.mjs never logs');
   assert.equal(h.n('SELECT count(*) n FROM account_code_jobs'),0);
 });
+
+// ===== Fix round 1 =====
+
+await t('a code is bound to the verified contact it was sent to when it is claimed',async()=>{
+  const changes={
+    'contact deleted and an unverified one added':h=>{h.sql.prepare("DELETE FROM account_contacts WHERE member_id='m2'").run();h.sql.prepare("INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES('m2','email','bob@example.com',NULL,?)").run(T0)},
+    'contact deleted':h=>h.sql.prepare("DELETE FROM account_contacts WHERE member_id='m2'").run(),
+    'contact no longer verified':h=>h.sql.prepare("UPDATE account_contacts SET verified_at=NULL WHERE member_id='m2'").run(),
+    'replaced by another email that was verified before the start':h=>{h.sql.prepare("DELETE FROM account_contacts WHERE member_id='m2'").run();h.sql.prepare("INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES('m2','email','bob-new@example.com',?,?)").run(T0-1000,T0-1000)},
+    're-verified after the challenge was created':h=>h.sql.prepare("UPDATE account_contacts SET verified_at=? WHERE member_id='m2'").run(T0+5001),
+    'member revoked':h=>h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='m2'").run()
+  };
+  for(const [name,change] of Object.entries(changes)){
+    clock=T0+5000;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('bob@example.com');const code=codeOf(sent[0]);
+    h.sql.prepare("DELETE FROM account_sessions").run();change(h);
+    const v=await b.verify(code);assert.equal(v.status,401,name);assert.deepEqual(v.json,{error:'wrong_or_expired_code'});assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0,name);
+  }
+  clock=T0+5000;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('bob@example.com');
+  assert.equal((await b.verify(codeOf(sent[0]))).status,200,'control: untouched contact still signs in');
+});
+await t('delivery begins only after the reply is ready',async()=>{
+  clock=T0;sent.length=0;const order=[];globalThis.fetch=async(u,i)=>{order.push('fetch');return fakeResend(u,i)};
+  try{
+    const h=wHost(),pend=wPending();
+    const res=await W.default.fetch(new Request('https://mitzvah.test/api/auth/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contact:'alice@example.com'})}),h.env,pend);
+    order.push('reply');await res.text();await pend.settle();
+    assert.deepEqual(order,['reply','fetch']);
+  }finally{globalThis.fetch=fakeResend}
+});
+await t('a refused start gets a decoy challenge cookie only when the browser has none',async()=>{
+  clock=T0;sent.length=0;const h=wHost();
+  for(const contact of ['alice@example.com','nobody@example.com']){
+    const first=new WBrowser(h);await first.start(contact);
+    const live=cookieString(first.jar);
+    const again=await first.start(contact);assert.equal(again.status,202);assert.equal(again.setCookies.length,0);assert.equal(cookieString(first.jar),live,'a live challenge cookie is never overwritten');
+    const fresh=new WBrowser(h),refused=await fresh.start(contact);
+    assert.equal(refused.status,202);assert.deepEqual(refused.json,{sent:true});assert.equal(refused.setCookies.length,1);assert.match(refused.setCookies[0],CHALLENGE_RE);
+    assert.equal(realCookie(h,refused),0,'the decoy is not a stored challenge');
+    const v=await fresh.verify('123456');assert.equal(v.status,401);assert.deepEqual(v.json,{error:'wrong_or_expired_code'});
+    assert.equal(shape(refused),shape(await new WBrowser(h).start(contact)));
+  }
+  // the live browser still signs in with its own code after being refused
+  const k=new WBrowser(h);await k.start('bob@example.com');const code=codeOf(sent.at(-1));await k.start('bob@example.com');assert.equal((await k.verify(code)).status,200);
+});
+await t('limits hold under concurrent starts and concurrent wrong guesses (database interleaves requests)',async()=>{
+  const at=(h,contact,when,headers={})=>{const b=new WBrowser(h);b.at=when;return b.post('start',{contact},headers)};
+  // same instant: exactly one challenge and one mail (rolling 60 s)
+  clock=T0;sent.length=0;let h=wHost();h.yield=true;
+  await Promise.all(Array.from({length:8},()=>at(h,'alice@example.com',T0)));
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),1);assert.equal(sent.length,1);
+  // hour: six starts 11 minutes apart inside one hour: exactly five
+  sent.length=0;h=wHost();h.yield=true;
+  await Promise.all([0,11,22,33,44,55].map(m=>at(h,'alice@example.com',T0+m*60_000)));
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),5);assert.equal(sent.length,5);assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='hour'"),5);
+  // live: six starts 61 s apart: exactly three live challenges
+  sent.length=0;h=wHost();h.yield=true;
+  await Promise.all([0,1,2,3,4,5].map(i=>at(h,'alice@example.com',T0+i*61_000)));
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),3);assert.equal(sent.length,3);
+  // address: forty different contacts from one address at one instant: exactly thirty
+  sent.length=0;h=wHost();h.yield=true;
+  await Promise.all(Array.from({length:40},(_,i)=>at(h,'u'+i+'@example.org',T0,{'cf-connecting-ip':'203.0.113.9'})));
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),30);
+  // wrong guesses: twelve at once use at most five attempts, and then even the right code is refused
+  clock=T0;sent.length=0;h=wHost();h.yield=true;const b=new WBrowser(h);await b.start('alice@example.com');const code=codeOf(sent[0]);
+  await Promise.all(Array.from({length:12},()=>b.verify(wrongOf(code))));
+  assert.equal(h.n('SELECT attempts n FROM account_challenges'),5);assert.equal((await b.verify(code)).status,401);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+  // right code racing wrong guesses: never more than five tries in total
+  clock=T0;sent.length=0;h=wHost();h.yield=true;const c=new WBrowser(h);await c.start('alice@example.com');const code2=codeOf(sent[0]);
+  const raced=await Promise.all([...Array.from({length:9},()=>c.verify(wrongOf(code2))),c.verify(code2),c.verify(code2)]);
+  assert.ok(h.n('SELECT attempts n FROM account_challenges')<=5);assert.ok(raced.filter(r=>r.status===200).length<=1);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),raced.filter(r=>r.status===200).length);
+});
+await t('per-address limit: 30 starts an hour per cf-connecting-ip, IPv6 as /64, other headers ignored, raw address never stored',async()=>{
+  const go=(h,contact,ip,extra={})=>{const b=new WBrowser(h);return b.post('start',{contact},{...(ip?{'cf-connecting-ip':ip}:{}),...extra}).then(r=>({r,b}))};
+  clock=T0;sent.length=0;let h=wHost();
+  for(let i=0;i<30;i++)await go(h,'u'+i+'@example.org','203.0.113.9');
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),30);
+  const rowsBefore=h.n('SELECT count(*) n FROM account_send_counts'),sentBefore=sent.length;
+  const over=(await go(h,'alice@example.com','203.0.113.9')).r;
+  assert.equal(over.status,202);assert.deepEqual(over.json,{sent:true});assert.equal(sent.length,sentBefore,'the 31st delivers nothing');
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),30);assert.equal(h.n('SELECT count(*) n FROM account_send_counts'),rowsBefore,'no challenge row and no counter rows');
+  const unknownOver=(await go(h,'zz@example.org','203.0.113.9')).r;assert.equal(shape(over),shape(unknownOver));
+  // another address still works; so does no header at all (no per-address limit then)
+  assert.equal(realCookie(h,(await go(h,'alice@example.com','203.0.113.10')).r),1);assert.equal(sent.length,sentBefore+1);
+  const noip=await go(h,'bob@example.com',null);assert.equal(realCookie(h,noip.r),1);
+  // forwarded headers are not an address source
+  h=wHost();for(let i=0;i<35;i++)await go(h,'v'+i+'@example.org',null,{'x-forwarded-for':'198.51.100.1','x-real-ip':'198.51.100.1'});
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),35);
+  assert.equal(h.n("SELECT count(*) n FROM account_send_counts WHERE scope LIKE 'addr:%'"),0);
+  // IPv6 is cut to its /64 and equivalent spellings match; IPv4-mapped equals IPv4
+  h=wHost();const spellings=['2001:db8:0:0:1:2:3:4','2001:DB8::ffff','2001:0db8:0000:0000:aaaa:bbbb:cccc:dddd','2001:db8::','[2001:db8::1]'];
+  for(let i=0;i<30;i++)await go(h,'w'+i+'@example.org',spellings[i%spellings.length].replace(/^\[|\]$/g,''));
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),30);
+  await go(h,'w99@example.org','2001:db8:0:0:f:f:f:f');assert.equal(h.n('SELECT count(*) n FROM account_challenges'),30);
+  await go(h,'w98@example.org','2001:db8:0:1::1');assert.equal(h.n('SELECT count(*) n FROM account_challenges'),31,'a different /64 is a different address');
+  h=wHost();for(let i=0;i<30;i++)await go(h,'m'+i+'@example.org',i%2?'::ffff:203.0.113.9':'203.0.113.9');
+  await go(h,'m99@example.org','203.0.113.9');assert.equal(h.n('SELECT count(*) n FROM account_challenges'),30);
+  // next hour is a new window; the raw address is never stored
+  clock=T0+HOUR;await go(h,'m100@example.org','203.0.113.9');assert.equal(h.n('SELECT count(*) n FROM account_challenges'),31);
+  const dump=['account_challenges','account_send_counts'].map(tb=>JSON.stringify(h.sql.prepare('SELECT * FROM '+tb).all())).join('');
+  assert.ok(!dump.includes('203.0.113'));
+});
+await t('a FIELD_AUTH_SECRET equal to any other configured token or secret closes sign-in with 503',async()=>{
+  clock=T0;sent.length=0;
+  for(const name of ['FIELD_EMAIL_API_KEY','FIELD_JOBS_TOKEN','FIELD_WA_RELAY_TOKEN','FIELD_AUTH_RELAY_TOKEN','FIELD_ARCHIVE_SECRET','FIELD_ARCHIVE_SESSION_KEY','SITES_TOKEN']){
+    const base=wHost();const h=wHost({[name]:base.env.FIELD_AUTH_SECRET});
+    for(const [path,body] of [['start',{contact:'0412 345 678'}],['verify',{code:'123456'}]]){const r=await new WBrowser(h).post(path,body);assert.equal(r.status,503,name);assert.deepEqual(r.json,{error:'sign_in_unavailable'})}
+    assert.equal(h.log.length,0);
+  }
+  const h=wHost({FIELD_JOBS_TOKEN:'a-different-token-'+'j'.repeat(30),FIELD_AUTH_RELAY_TOKEN:'another-token-'+'r'.repeat(30)});assert.equal((await new WBrowser(h).start('0412 345 678')).status,202);
+});
+
 Date.now=realNow;globalThis.fetch=realFetch;for(const m of Object.keys(realConsole))console[m]=realConsole[m];
 
 console.log('auth component: passed',checks,'assertions');

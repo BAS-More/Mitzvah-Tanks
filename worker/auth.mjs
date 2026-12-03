@@ -9,8 +9,15 @@ const authSealPattern = /^v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22,}$/;
 const authEmailLocal = /^[^\s<>@,;:"()[\]\\\x00-\x1f\x7f]+$/;
 const authEmailDomain = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
 
+// Ready only if long enough and not reused as any other token, secret or key the Worker is
+// configured with (any env value whose name says TOKEN, SECRET, KEY or PASSWORD).
+const authOtherSecretName = /TOKEN|SECRET|KEY|PASSWORD/i;
 export function authSecretReady(env) {
-  return typeof env?.FIELD_AUTH_SECRET === 'string' && env.FIELD_AUTH_SECRET.length >= authSecretMin;
+  if (typeof env?.FIELD_AUTH_SECRET !== 'string' || env.FIELD_AUTH_SECRET.length < authSecretMin) return false;
+  for (const name of Object.keys(env)) {
+    if (name !== 'FIELD_AUTH_SECRET' && authOtherSecretName.test(name) && env[name] === env.FIELD_AUTH_SECRET) return false;
+  }
+  return true;
 }
 
 // Returns {kind:'phone'|'email', value} in the one stored form, or null.
@@ -119,7 +126,7 @@ const authHourMs = 60 * 60 * 1000;
 const authDayMs = 24 * authHourMs;
 const authIdleMs = 30 * authDayMs;
 const authTotalMs = 90 * authDayMs;
-const authLiveMax = 3, authHourMax = 5, authDayMax = 10;
+const authLiveMax = 3, authHourMax = 5, authDayMax = 10, authAddressHourMax = 30;
 const authSiteHourMax = 60, authSiteDayMax = 300, authSiteEmailDayMax = 90;
 const authEmailTimeoutMs = 10000;
 const authTokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -210,6 +217,32 @@ export async function authDeliver(env, contact, code, challengeId) {
   }
 }
 
+// cf-connecting-ip only (forwarded headers are client-controlled). IPv6 is cut to its /64 and
+// written canonically, IPv4-mapped IPv6 equals IPv4. Returns null when the header is absent.
+function authAddressKey(request) {
+  const raw = request.headers.get('cf-connecting-ip');
+  if (!raw || !raw.trim()) return null;
+  let text = raw.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  const v4 = list => list.length === 4 && list.every(n => /^[0-9]{1,3}$/.test(n) && Number(n) < 256) ? '4:' + list.map(Number).join('.') : null;
+  if (!text.includes(':')) return v4(text.split('.')) || 'x:' + text.slice(0, 100);
+  const tail = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
+  if (tail) {
+    const octets = tail[1].split('.').map(Number);
+    if (octets.some(n => n > 255)) return 'x:' + text.slice(0, 100);
+    text = text.slice(0, -tail[1].length) + ((octets[0] << 8) | octets[1]).toString(16) + ':' + ((octets[2] << 8) | octets[3]).toString(16);
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return 'x:' + text.slice(0, 100);
+  const part = x => x === '' ? [] : x.split(':');
+  const head = part(halves[0]), back = halves.length === 2 ? part(halves[1]) : [];
+  const fill = 8 - head.length - back.length;
+  const groups = halves.length === 2 ? [...head, ...Array(Math.max(fill, 0)).fill('0'), ...back] : head;
+  if (groups.length !== 8 || !groups.every(g => /^[0-9a-f]{1,4}$/.test(g))) return 'x:' + text.slice(0, 100);
+  const numbers = groups.map(g => parseInt(g, 16));
+  if (numbers.slice(0, 5).every(n => n === 0) && numbers[5] === 0xffff) return '4:' + [numbers[6] >> 8, numbers[6] & 255, numbers[7] >> 8, numbers[7] & 255].join('.');
+  return '6:' + numbers.slice(0, 4).map(n => n.toString(16)).join(':');
+}
+
 async function authBody(request) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return {status: 415};
   const body = await readJSON(request);
@@ -254,6 +287,7 @@ function authStartStatements(env, d) {
     'NOT EXISTS (SELECT 1 FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + ' AND created_at>' + q(d.now - authResendMs) + ') AND ' +
     '(SELECT count(*) FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL)<' + q(authLiveMax) + ' AND ' +
     count('contact:' + d.contactMac, 'hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + count('contact:' + d.contactMac, 'day', d.dayBucket) + '<' + q(authDayMax) +
+    (d.addressMac ? ' AND ' + count('addr:' + d.addressMac, 'hour', d.hourBucket) + '<' + q(authAddressHourMax) : '') +
     ' RETURNING id,member_id,invite_id,deliver';
   const statements = [env.DB.prepare(insert).bind(...params)];
   const bump = (scope, window, bucket, lifetime, onlyDelivered) =>
@@ -261,6 +295,7 @@ function authStartStatements(env, d) {
       (onlyDelivered ? ' AND deliver=1' : '') + ') ON CONFLICT(scope,window,bucket) DO UPDATE SET count=count+1,updated_at=excluded.updated_at')
       .bind(scope, window, bucket, d.now, bucket + lifetime + authHourMs, d.id);
   statements.push(bump('contact:' + d.contactMac, 'hour', d.hourBucket, authHourMs, false), bump('contact:' + d.contactMac, 'day', d.dayBucket, authDayMs, false));
+  if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
   return statements;
@@ -279,21 +314,27 @@ async function authStart(request, env, ctx) {
   const now = Date.now();
   const id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
   const invited = typeof inviteToken === 'string';
+  const address = authAddressKey(request);
   const statements = authStartStatements(env, {
     id, now, contact, purpose: invited ? 'invite' : 'signin',
     tokenHash: invited ? await authSha256Hex(inviteToken) : null,
     contactMac: await authMac(env, 'contact', contact.kind + ':' + contact.value),
     browserMac: await authMac(env, 'browser', secret),
     codeMac: await authMac(env, 'code', id + ':' + code),
+    addressMac: address ? await authMac(env, 'address', address) : null,
     hourBucket: Math.floor(now / authHourMs) * authHourMs,
     dayBucket: Math.floor(now / authDayMs) * authDayMs
   });
   const saved = (await env.DB.batch(statements))[0].results?.[0];
-  // Refused by a limit: the same reply, and the browser keeps the challenge it already has.
-  if (!saved) return authReply({sent: true}, 202);
+  // Refused by a limit: the same reply. A browser with no challenge cookie gets a decoy of the
+  // same shape (it never matches a stored challenge); one that has a cookie keeps its live one.
+  if (!saved) {
+    const decoy = authCookieValue(request, authChallengeCookie) ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
+    return authReply({sent: true}, 202, decoy);
+  }
   if (saved.deliver === 1) {
-    // Started after the reply is built, so a member's request does no extra work before answering.
-    if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(Promise.resolve().then(() => authDeliver(env, contact, code, id)));
+    // After the reply: a macrotask, so the reply is built and returned before any outbound work starts.
+    if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(new Promise(resolve => setTimeout(resolve, 0)).then(() => authDeliver(env, contact, code, id)));
     else await authDeliver(env, contact, code, id);
   }
   return authReply({sent: true}, 202, [authCookie(authChallengeCookie, id + '.' + secret, authCodeMs / 1000)]);
@@ -311,16 +352,26 @@ async function authVerify(request, env) {
   const now = Date.now();
   const [browserMac, codeMac, row] = await Promise.all([
     authMac(env, 'browser', secret), authMac(env, 'code', id + ':' + code),
-    env.DB.prepare('SELECT browser_mac,code_mac FROM account_challenges WHERE id=?').bind(id).first()
+    env.DB.prepare('SELECT browser_mac,code_mac,member_id,contact_kind,contact_mac FROM account_challenges WHERE id=?').bind(id).first()
   ]);
   // A request that does not hold this browser's cookie cannot touch the challenge at all.
   if (!row || !authEqual(row.browser_mac, browserMac)) return wrong();
   const live = 'id=? AND used_at IS NULL AND verified_at IS NULL AND expires_at>? AND attempts<5';
   if (authEqual(row.code_mac, codeMac)) {
+    // Bind the code to the contact it was sent to: that contact must still be one of this member's
+    // verified contacts, and not re-verified since the challenge was created (checked in the claim).
+    let contactValue = '';
+    if (row.member_id) {
+      const owned = await env.DB.prepare('SELECT value FROM account_contacts WHERE member_id=? AND kind=? AND verified_at IS NOT NULL').bind(row.member_id, row.contact_kind).all();
+      for (const own of owned.results || []) {
+        if (authEqual(await authMac(env, 'contact', row.contact_kind + ':' + own.value), row.contact_mac)) contactValue = own.value;
+      }
+    }
     // One conditional UPDATE claims the challenge; of two simultaneous requests only one gets a row.
     const claimed = (await env.DB.prepare('UPDATE account_challenges SET used_at=CASE WHEN purpose=\'invite\' THEN NULL ELSE ? END,verified_at=? WHERE ' + live +
-      " AND purpose IN ('signin','invite') AND (member_id IS NOT NULL OR invite_id IS NOT NULL) RETURNING purpose,member_id")
-      .bind(now, now, id, now).all()).results?.[0];
+      " AND purpose IN ('signin','invite') AND (member_id IS NOT NULL OR invite_id IS NOT NULL)" +
+      ' AND (member_id IS NULL OR EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=account_challenges.member_id AND k.kind=account_challenges.contact_kind AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=account_challenges.created_at)) RETURNING purpose,member_id')
+      .bind(now, now, id, now, contactValue).all()).results?.[0];
     if (claimed) {
       if (claimed.purpose === 'invite') return authReply({verified: true}, 200);
       try {
