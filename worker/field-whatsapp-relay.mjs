@@ -144,15 +144,15 @@ async function fieldWARelayStatus(db,now) {
   return {...row,online:freshForSeconds>0,freshForSeconds};
 }
 async function fieldWAHeartbeat(db,body,now) {
-  if(Object.keys(body).some(k=>!['action','state','engine'].includes(k))||
+  if(Object.keys(body).some(k=>!['action','state','engine','codes'].includes(k))||(body.codes!==undefined&&typeof body.codes!=='boolean')||
     !['paired','unpaired','unavailable'].includes(body.state)||
     !(body.engine===null||body.engine==='GOWS')||(body.state==='paired'&&body.engine!=='GOWS'))
     return json({error:'invalid_heartbeat'},400);
-  const row=await db.prepare(`INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at) VALUES(1,?,?,?)
-    ON CONFLICT(singleton) DO UPDATE SET state=excluded.state,engine=excluded.engine,seen_at=excluded.seen_at
+  const row=await db.prepare(`INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes) VALUES(1,?,?,?,?)
+    ON CONFLICT(singleton) DO UPDATE SET state=excluded.state,engine=excluded.engine,seen_at=excluded.seen_at,codes=excluded.codes
     WHERE seen_at<=excluded.seen_at-? OR (seen_at<=excluded.seen_at-5 AND
-      (state<>excluded.state OR engine IS NOT excluded.engine)) RETURNING singleton`)
-    .bind(body.state,body.engine,now,fieldWAHeartbeatInterval).first();
+      (state<>excluded.state OR engine IS NOT excluded.engine OR codes<>excluded.codes)) RETURNING singleton`)
+    .bind(body.state,body.engine,now,body.codes===true?1:0,fieldWAHeartbeatInterval).first();
   return json({recorded:!!row});
 }
 export async function fieldWARelayRequest(req,env) {
@@ -160,10 +160,15 @@ export async function fieldWARelayRequest(req,env) {
   if(url.pathname!=='/api/linked-device/relay'||url.protocol!=='https:'||
     (env.FIELD_WA_RELAY_ORIGIN&&env.FIELD_WA_RELAY_ORIGIN!==url.origin))return json({error:'not_found'},404);
   if(req.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
-  if(req.headers.has('Origin')||!await fieldWARelayAuthorized(req,env.FIELD_WA_RELAY_TOKEN))return json({error:'unauthorised_relay'},403);
+  const reminderAuthorized=!req.headers.has('Origin')&&await fieldWARelayAuthorized(req,env.FIELD_WA_RELAY_TOKEN);
+  const codeAuthorized=!req.headers.has('Origin')&&await authRelayAuthorized(req,env);
+  if(!reminderAuthorized&&!codeAuthorized)return json({error:'unauthorised_relay'},403);
   const body=await fieldWARelayBody(req);
   if(!body || typeof body!=='object')return json({error:'invalid_payload'},400);
   const config=fieldWAConfig(env),seconds=Math.floor(Date.now()/1000),db=env.DB;
+  // The sign-in code queue has its own token: neither token opens the other's actions.
+  if(body.action==='claim-code')return codeAuthorized?json({job:await authClaimCode(env,Date.now())}):json({error:'unauthorised_relay'},403);
+  if(!reminderAuthorized)return json({error:'unauthorised_relay'},403);
   if(body.action==='heartbeat')return fieldWAHeartbeat(db,body,seconds);
   if(body.action==='claim')return json({job:await fieldWALease(env,config,seconds)});
   if(body.action==='validate'){
