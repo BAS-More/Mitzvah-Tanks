@@ -312,7 +312,9 @@ function authOwnOk(q, d) {
   const scope = 'member:' + d.memberMac;
   const since = ms => "(SELECT COALESCE(SUM(count),0) FROM account_send_counts WHERE scope=" + q(scope) + " AND window='minute' AND bucket>" + q(d.now - ms) + ')';
   const total = (window, bucket) => '(SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0))';
-  return since(authResendMs) + '=0 AND ' + since(authCodeMs) + '<' + q(authLiveMax) + ' AND ' + total('hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + total('day', d.dayBucket) + '<' + q(authDayMax);
+  // The address limit does not depend on the contact, but a request it refuses is not one of the member's own: it is not recorded.
+  const address = () => d.addressMac ? ' AND (SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q('addr:' + d.addressMac) + " AND window='hour' AND bucket=" + q(d.hourBucket) + '),0))<' + q(authAddressHourMax) : '';
+  return since(authResendMs) + '=0 AND ' + since(authCodeMs) + '<' + q(authLiveMax) + ' AND ' + total('hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + total('day', d.dayBucket) + '<' + q(authDayMax) + address();
 }
 
 // One batch (one transaction) holds every limit check and write, so concurrent requests
@@ -320,6 +322,8 @@ function authOwnOk(q, d) {
 // three-live, per-hour and per-day limits all pass; counters move only if it was inserted,
 // and the site counters only if a delivery was reserved (a known contact, under the site caps).
 // Known and unknown contacts run the same statements, differing only in bound values.
+// A signed-in member's own-contact request is the exception to "only if inserted": it is recorded under the member's own
+// 'member:' scope whenever their own limits and the address limit pass, even if the shared limits then make no challenge.
 function authStartStatements(env, d) {
   const params = [];
   const q = value => { params.push(value); return '?'; };
@@ -444,7 +448,10 @@ async function authSendCode(request, env, ctx, d) {
   // Refused by a limit: the same reply. A browser with no challenge cookie gets a decoy of the
   // same shape (it never matches a stored challenge); one that has a cookie keeps its live one.
   if (!saved) {
-    const decoy = authCookieValue(request, authChallengeCookie) ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
+    // Anonymous: a browser that already holds a challenge keeps it (a double click must not replace a live one), so a refused send
+    // shows as "no Set-Cookie" there: a known signal that someone asked for this contact recently. A signed-in own-contact request
+    // (memberMac) always gets the decoy, so its reply looks exactly like an accepted one.
+    const decoy = authCookieValue(request, authChallengeCookie) && !send.memberMac ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
     return authReply({sent: true}, 202, decoy);
   }
   if (saved.deliver === 1) {
