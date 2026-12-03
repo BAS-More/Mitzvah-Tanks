@@ -88,14 +88,51 @@ async function rbSaveProfile(form,person){
   const result=await response.json();
   return result.profile;
 }
+// Another person's payment instructions need a fresh code (403 check_required). The account page has a guard for that
+// (accountSignInFetch); this page does not, so a small prompt does the same: ask, send the code once, repeat the request once.
+function rbCheckPrompt(){
+  return new Promise(resolve=>{
+    dialog('Confirm it is you','<form id="rb-check"><p>Payment instructions need a fresh code. We are sending one to your saved phone or email.</p>'+
+      '<label>6-digit code<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>'+
+      '<p class="message" role="status" data-rb-check-status></p><div class="actions"><button class="primary" type="submit">Confirm</button><button type="button" data-rb-check-cancel>Cancel</button></div></form>');
+    const d=document.querySelector('#dlg'),form=d.querySelector('#rb-check'),status=form.querySelector('[data-rb-check-status]');
+    let confirmed=false;
+    const post=(step,body)=>fetch('/api/auth/check/'+step,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    d.addEventListener('close',()=>resolve(confirmed),{once:true});
+    form.querySelector('[data-rb-check-cancel]').addEventListener('click',()=>d.close());
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      const button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
+      try{
+        const reply=await post('verify',{code:form.elements.code.value.trim()});form.elements.code.value='';
+        if(reply.ok){confirmed=true;d.close();return}
+        status.textContent=reply.status===401?'That code is wrong or has expired. Check it and try again.':'Could not confirm the code. Try again later.';
+      }catch{status.textContent='Could not reach the workspace. Check your connection and try again.'}
+      button.disabled=false;
+    });
+    post('start',{}).then(reply=>{if(!reply.ok)status.textContent='Could not send a code. Cancel and try again in a minute.'}).catch(()=>{status.textContent='Could not reach the workspace. Check your connection and try again.'});
+    form.elements.code.focus();
+  });
+}
+async function rbCheckedFetch(url,options){
+  if(typeof accountSignInFetch==='function')return accountSignInFetch(url,options);
+  const response=await fetch(url,options);
+  if(response.status!==403)return response;
+  let result={};try{result=await response.clone().json()}catch{}
+  if(result.error!=='check_required'||!await rbCheckPrompt())return response;
+  return fetch(url,options);
+}
 async function rbOpenPaymentDetails(expense){
   const p=expense?.reimbursement;
   if(!p?.profileRef||p.practice)return;
   const viewer=personId;
   try{
     const params=new URLSearchParams({person:expense.who,viewer,ref:p.profileRef});
-    const response=await fetch(rbProfileEndpoint+'?'+params,{cache:'no-store'});
-    if(!response.ok)throw Error('Your verified account cannot access these payment instructions.');
+    const response=await rbCheckedFetch(rbProfileEndpoint+'?'+params,{cache:'no-store',credentials:'same-origin'});
+    if(!response.ok){
+      const reason=await response.json().then(v=>v.error,()=>'');
+      throw Error(reason==='check_required'?'The extra check was not completed. Nothing was shown.':'Your verified account cannot access these payment instructions.');
+    }
     const {details}=await response.json();
     if(personId!==viewer)return;
     const rows=[['Method',opMethodName(details.method)]];

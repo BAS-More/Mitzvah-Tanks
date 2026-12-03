@@ -330,6 +330,7 @@ export async function fieldMediaRequest(req,env,member) {
     if(!c?.profile_ref || !viewer?.personId || !['approved','paid'].includes(c.status))return fmDenied();
     const rights=await fmExpenseRights(env,actor,c);
     if(!rights.pay || !viewer.finance)return fmDenied();
+    if(c.payee_person!==viewer.personId){const needsCheck=await authCheckGate(req,env);if(needsCheck)return needsCheck;}
     const endpoint=new URL('/api/reimbursement-profile',req.url);
     endpoint.searchParams.set('person',c.payee_person);endpoint.searchParams.set('viewer',viewer.personId);endpoint.searchParams.set('ref',c.profile_ref);
     return reimbursementProfileRequest(new Request(endpoint,{headers:req.headers}),env);
@@ -348,6 +349,7 @@ export async function fieldMediaRequest(req,env,member) {
   if(parts.length===2 && parts[1]==='decision' && req.method==='POST')return fmApplyDecision(env,actor,row,(await accountBody(req))||{},false,req);
   if(parts.length===2 && parts[1]==='original' && ['GET','HEAD'].includes(req.method)) {
     if(!await fmAccess(env,actor,row))return fmDenied();
+    if(row.kind==='licence'&&row.owner_id!==actor.id){const needsCheck=await authCheckGate(req,env);if(needsCheck)return needsCheck;}
     if(!env.BUCKET)return json({error:'original_storage_unavailable'},503);
     return fmOriginal(req,env,row);
   }
@@ -370,6 +372,8 @@ async function fieldReimbursementRequest(req,env,member) {
     return reimbursementProfileRequest(req,env);
   }
   if(req.method!=='GET'||!ref||!linked.finance||!fmManager(member))return fmDenied();
+  const needsCheck=await authCheckGate(req,env);
+  if(needsCheck)return needsCheck;
   if(!member.tank && positionAllows(member,'markPaid','write',{assignedIds:[]}))return reimbursementProfileRequest(req,env);
   const claims=await env.DB.prepare("SELECT * FROM field_expenses WHERE payee_person=? AND profile_ref=? AND status IN ('approved','paid')").bind(person,ref).all();
   for(const c of claims.results)if((await fmExpenseRights(env,member,c)).pay)return reimbursementProfileRequest(req,env);

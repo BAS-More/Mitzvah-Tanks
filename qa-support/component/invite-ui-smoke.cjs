@@ -1,6 +1,6 @@
 const fs=require('node:fs'), assert=require('node:assert/strict'), {JSDOM}=require('jsdom');
 const dir=(process.env.MT_APP_ROOT || process.cwd()) + '/';
-const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
+const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_SIGN_IN__*/',fs.existsSync(dir+'app/account-sign-in.js')?fs.readFileSync(dir+'app/account-sign-in.js','utf8'):'').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
 const interactive=(w,type,target)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));const pause=()=>new Promise(r=>setTimeout(r,10));
 (async()=>{
 const dom=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'});const w=dom.window;
@@ -20,7 +20,19 @@ await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-whatsapp]'));
 w.confirm=()=>true;await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-revoke]'));assert.equal(records[0].status,'revoked');assert.equal(w.document.querySelectorAll('[data-invite-share]').length,0);assert.equal(w.document.querySelectorAll('[data-invite-copy]').length,1);w.close();
 const t='a'.repeat(43),join=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'});const j=join.window;
 j.accountInviteJoin(null);assert.equal(j.location.hash,'#invite='+t);assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);
-const signin=j.document.querySelector('a[href*="signin-with-chatgpt"]');assert.equal(signin.target,'_top');assert.doesNotMatch(signin.href,new RegExp(t));
+assert.doesNotMatch(j.document.body.textContent,/chatgpt/i);assert.equal(j.document.querySelectorAll('a[href*="signin-with"]').length,0);
+const startForm=j.document.querySelector('#signin-start');assert.ok(startForm,'invite join shows the sign-in form');
+const seen=[];startForm.elements.contact.value='0412 345 678';
+j.fetch=async(path,o)=>{seen.push([path,o&&o.body?JSON.parse(o.body):null]);return Response.json({sent:true},{status:202})};
+await j.accountSignInStart(startForm);assert.deepEqual(seen,[['/api/auth/start',{contact:'0412 345 678',inviteToken:t}]]);assert.ok(seen.every(([p])=>!p.includes(t)),'token is never in a URL');
+assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);assert.equal(j.location.hash,'#invite='+t);
+const codeForm=j.document.querySelector('#signin-verify');assert.ok(codeForm);assert.equal(codeForm.elements.code.getAttribute('autocomplete'),'one-time-code');assert.equal(codeForm.elements.code.getAttribute('inputmode'),'numeric');
+codeForm.elements.code.value='123 456';seen.length=0;j.fetch=async(path,o)=>{seen.push([path,JSON.parse(o.body)]);return Response.json({verified:true})};
+await j.accountSignInVerify(codeForm);await pause();assert.deepEqual(seen.slice(0,1),[['/api/auth/verify',{code:'123 456'}]]);
+const nameForm=j.document.querySelector('#invite-redeem');assert.ok(nameForm,'a verified invite asks for the display name');assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);
+nameForm.elements.name.value='New Person';seen.length=0;j.fetch=async(path,o)=>{seen.push([path,JSON.parse(o.body)]);return Response.json({account:{status:'active'}})};
+await j.inviteRedeem(nameForm);assert.deepEqual(seen,[['/api/invites/redeem',{token:t,name:'New Person'}]]);
+assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),null,'a finished invitation forgets its token');j.sessionStorage.setItem('mitzvah-pending-member-invite',t);
 j.history.replaceState(null,'','/join');
 j.fetch=async(path,o)=>{assert.equal(path,'/api/invites/preview');assert.equal(JSON.parse(o.body).token,t);return Response.json({invite:{positionName:'Stock lead',name:'Invited Name',email:'other@example.invalid'}})};
 await j.accountInviteJoin({name:'Example',email:'other@example.invalid'});assert.match(j.document.querySelector('main').textContent,/Stock lead/);const f=j.document.querySelector('#invite-redeem');assert.ok(f);assert.equal(f.elements.name.value,'Example');assert.equal(f.querySelector('button[type=submit]').textContent,'Finish setup');
@@ -29,5 +41,40 @@ assert.equal(j.document.querySelectorAll('select').length,0);
 await j.accountInviteJoin({name:'Wrong',email:'wrong@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem'),null);assert.match(j.document.querySelector('#invite-status').textContent,/different account/);
 j.fetch=async()=>Response.json({error:'invite_expired'},{status:410});await j.accountInviteJoin({name:'Any',email:'other@example.invalid'});assert.match(j.document.querySelector('#invite-status').textContent,/expired/);
 j.fetch=async()=>Response.json({invite:{positionName:'Driver',name:'Fictional Recipient',email:'other@example.invalid'}});
-await j.accountInviteJoin({name:'other@example.invalid',email:'other@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem').elements.name.value,'Fictional Recipient');j.close();console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
+await j.accountInviteJoin({name:'other@example.invalid',email:'other@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem').elements.name.value,'Fictional Recipient');
+// Item 12: after the code, a new invitee sees the position and name from the preview; a redeem 401 explains itself.
+{const k=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;k.accountInviteJoin(null);
+ const seenK=[];k.fetch=async(path,o)=>{seenK.push(path);return path==='/api/invites/preview'?Response.json({invite:{positionName:'Stock lead',name:'Invited Name',phone:'61412345678'}}):Response.json({verified:true})};
+ const start=k.document.querySelector('#signin-start');start.elements.contact.value='0412 345 678';await k.accountSignInStart(start);
+ const verify=k.document.querySelector('#signin-verify');verify.elements.code.value='123456';await k.accountSignInVerify(verify);await pause();
+ assert.ok(seenK.includes('/api/invites/preview'),'preview is read after the code');
+ assert.match(k.document.querySelector('main').textContent,/Stock lead/);const nf=k.document.querySelector('#invite-redeem');assert.equal(nf.elements.name.value,'Invited Name');assert.ok(nf.querySelector('[data-signin-switch]'),'a way to use a different account is on this form');
+ k.fetch=async()=>Response.json({error:'unauthenticated'},{status:401});await k.inviteRedeem(nf);await pause();
+ assert.ok(k.document.querySelector('#signin-start'),'sign-in is shown again');assert.match(k.document.querySelector('#signin-status').textContent,/sign-in ended/i);k.close();}
+// Item 3: an explicit #invite beats a contact link left in this tab; ordinary sign-in forgets it; the link page has a way out.
+const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
+{const seed=u=>new JSDOM(html,{url:u,runScripts:'dangerously',beforeParse(win){win.sessionStorage.setItem(linkKey,linkTok)}}).window;
+ const m=seed('https://example.test/join#invite='+t);const calls2=[];m.fetch=async(path,o)=>{calls2.push([path,JSON.parse(o.body)]);return Response.json({sent:true},{status:202})};
+ await m.accountInviteJoin(null);const f2=m.document.querySelector('#signin-start');f2.elements.contact.value='0412 345 678';await m.accountSignInStart(f2);
+ assert.deepEqual(calls2.filter(c=>c[0]!=='/api/auth/options'),[['/api/auth/start',{contact:'0412 345 678',inviteToken:t}]],'the invitation, not the stale contact link, is used');assert.equal(m.sessionStorage.getItem(linkKey),null,'the stale link is forgotten');m.close();
+ const o=seed('https://example.test/');o.accountSignInRender();assert.equal(o.sessionStorage.getItem(linkKey),null,'ordinary sign-in forgets a stale link');o.close();
+ const l=seed('https://example.test/join');assert.equal(l.accountSignInLinkPage(),true);assert.ok(l.document.querySelector('[data-signin-usual]'),'the link page has a way out');
+ l.document.querySelector('[data-signin-usual]').click();assert.equal(l.sessionStorage.getItem(linkKey),null,'the way out forgets the link');l.close();}
+// Item 7: phone and email invitations; never the word null; the contacts are shown.
+{const a=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;const recs=[],posted=[];
+ a.fetch=async(path,o)=>{if(path==='/api/account/positions')return Response.json({positions:[{id:'driver',name:'Driver',baseRole:'driver'},{id:'admin',name:'Admin',baseRole:'admin'}]});
+  if(path==='/api/invites'&&o.method==='POST'){const b=JSON.parse(o.body);posted.push(b);const item={id:'p'+recs.length,email:b.email??null,phone:b.phone?'61'+b.phone.replace(/\D/g,'').slice(1):null,name:b.name,role:b.role,positionId:b.positionId,status:'pending',expiresAt:'2026-12-31T22:00:00.000Z'};recs.unshift(item);return Response.json({invite:item,token:'c'.repeat(43)},{status:201})}
+  return Response.json({invites:[...recs]})};
+ a.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'}");await a.accountInviteAdmin();
+ const set=(n,v)=>{const i=a.document.querySelector('[data-invite-row] [name="'+n+'"]');i.value=v;interactive(a,'input',i)};
+ set('positionId','admin');set('email','boss@example.invalid');await a.inviteCreateLinks(a.document.querySelector('#invite-create'));
+ assert.equal(posted.length,0);assert.match(a.document.querySelector('#invite-recipients').textContent,/both a phone number and an email/);
+ set('positionId','driver');set('email','');set('phone','');await a.inviteCreateLinks(a.document.querySelector('#invite-create'));assert.equal(posted.length,0);assert.match(a.document.querySelector('#invite-recipients').textContent,/phone number, an email address, or both/);
+ set('phone','0412 345 678');set('name','Phone Person');await a.inviteCreateLinks(a.document.querySelector('#invite-create'));
+ assert.deepEqual(posted,[{name:'Phone Person',role:'driver',positionId:'driver',phone:'0412 345 678'}],'only the contact given is sent');
+ const shown=a.document.querySelector('#invite-history').textContent;assert.doesNotMatch(shown,/null|undefined/);assert.match(shown,/\+61412345678/);
+ assert.equal(a.document.querySelectorAll('[data-invite-email]').length,0,'no email draft for a phone-only invitation');
+ let wa='';a.open=u=>wa=u;await a.inviteHistoryAction(a.document.querySelector('[data-invite-whatsapp]'));assert.match(wa,/^https:\/\/wa\.me\/61412345678\?text=/);assert.doesNotMatch(decodeURIComponent(wa),/null/);assert.match(decodeURIComponent(wa),/\+61412345678/);
+ assert.match(a.accountInviteError({message:'both_contacts_required'}),/both/);assert.match(a.accountInviteError({message:'invalid_phone'}),/phone/);a.close();}
+j.close();console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
 })().catch(e=>{console.error(e);process.exitCode=1});

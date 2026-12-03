@@ -21,7 +21,7 @@ with server({},members=[member(k,None,'pending') for k in ('driver','bochur','or
   r=admin.locator('[data-member-id]').filter(has_text=user+'@example.invalid')
   expect(r).to_have_count(1)
   return r
- anon=client(None);heading(anon,'Sign in to your workspace');assert anon.get_by_role('link',name='Sign in with ChatGPT').is_visible()
+ anon=client(None);heading(anon,'Sign in to your workspace');expect(anon.get_by_label('Phone number or email')).to_be_visible();expect(anon.get_by_role('button',name='Send code')).to_be_visible();assert 'chatgpt' not in anon.content().lower() and not anon.locator('a[href*="signin-with"]').count()
  admin=client('owner');checkRole(admin,'admin');admin.on('dialog',lambda diag:diag.accept())
  unknown=client('other');heading(unknown,'Sign in to your workspace')  # no row, so no session
  unknown.evaluate("sessionStorage.setItem('mt-fieldbook-seat-2','a1');sessionStorage.setItem('fieldbook-person-v1','a1');localStorage.setItem('role','admin')")

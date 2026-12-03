@@ -70,6 +70,13 @@ A phone entry sends by WhatsApp; an email entry sends by email. Australian numbe
 
 **First Admin and recovery.** `FIELD_INITIAL_ADMIN_EMAIL` replaces `FIELD_INITIAL_ADMIN_ID`. The first code sign-in with it becomes Admin only while no Admin has ever existed, keeping today's `owner_bootstrap` rule. A second Admin is recommended. If every Admin loses both contacts, the operator repairs the database by hand; there is no back door.
 
+**Replacing a lost contact (Admin).** Approved by Avi on 2026-12-03: an Admin who lost one contact may replace it using the other, after a 24-hour wait and a notice to all other Admins. The details below are the builder's calls.
+- Start: an active Admin with two contacts, signed in, with a code entered in the last 15 minutes on the remaining contact. It names the new contact of the same kind as the lost one. One request per member may be open. This code permits only this request and its completion; all other Admin changes keep the strict extra check.
+- Notice: email to every other active Admin with a verified email, to the member's own remaining email, and to the lost contact if it is an email. No phone notice (the relay sends only codes); the member's own signed-in pages and other Admins' member list show the open request. If email is unavailable, the start is refused and nothing is written.
+- Wait: 24 hours, then 7 days to complete. Completing needs a fresh code on the remaining contact and a code on the new contact, and replaces the lost contact in one guarded write: still active, still Admin, both old contacts unchanged, not cancelled, the new contact free. It ends every other session of the member and sends the notice again.
+- Cancel: any other Admin (with the normal extra check), the member, or any code proved on the lost contact. A change of either contact or of the member's status or role cancels it too.
+- A sole Admin follows the same rules; there is then no other Admin to notify.
+
 **Email.** Resend's HTTP API (free: 3,000 a month, 100 a day). `FIELD_EMAIL_API_KEY` and `FIELD_EMAIL_FROM` are hosted values; a domain Avi controls must be verified there. The site-wide daily cap for email is 90.
 
 **WhatsApp.** A separate queue, `account_code_jobs`, not the reminder outbox: a code must never wait behind reminders, and it needs no reminder consent record. A job holds the phone and the code encrypted (AES-GCM, key derived from `FIELD_AUTH_SECRET`); both are erased when claimed or expired. A job expires with its code and is never retried after an unknown result.

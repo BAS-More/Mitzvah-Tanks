@@ -27,10 +27,12 @@ try {
   assert.equal((await dispatch('incorrect')).status, 403);
   const dispatchResponse = await dispatch(jobsToken);
   assert.equal(dispatchResponse.status, 200);
-  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok'});
+  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok', signin:'ok'});
   const failedJobs = await dispatch(jobsToken, {...jobsEnv, DB:{prepare(){throw Error('test DB unavailable');}}});
   assert.equal(failedJobs.status, 503);
-  assert.equal((await failedJobs.json()).jobs.reminders, 'failed');
+  const failedBody = (await failedJobs.json()).jobs;
+  assert.equal(failedBody.reminders, 'failed');
+  assert.equal(failedBody.signin, 'failed');
   let scheduledRun;
   await worker.scheduled({}, jobsEnv, {waitUntil(job){scheduledRun = job;}});
   assert.ok(scheduledRun instanceof Promise);
@@ -151,9 +153,16 @@ try {
   await relay({action:'events',events:[input('2',pair.verificationText)]});
   assert.equal((await (await call(wa,'men')).json()).subscription.state,'active');
   const orgPair=await (await call(wa,'org',{action:'pair',phone:orgNumber,consent:true,organiserAlerts:true})).json();
-  await relay({action:'events',events:[input('org2',orgPair.verificationText,undefined,orgNumber)]});
+  // A report is stamped by the database clock (unixepoch, whole seconds) and a tick reads the Worker clock. Read straight after the report,
+  // the Worker clock can still be a millisecond behind the database, and a reminder is not due before its stamp. A real tick runs later.
+  const TICK_LAG_MS=2000; // longer than the clock difference between the two clocks, far shorter than any real tick interval
+  const tickAfterReport=()=>fieldWhatsAppTick(env,Date.now()+TICK_LAG_MS);
+  // The Worker clock (JS) and the database clock (unixepoch) are separate clocks. Activate with the Worker clock five seconds ahead (always a different second)
+  // of the database: the first alert, created a moment later by the database clock, must still be delivered.
+  const workerClock=Date.now;Date.now=()=>workerClock()+5000;
+  try{await relay({action:'events',events:[input('org2',orgPair.verificationText,undefined,orgNumber)]});}finally{Date.now=workerClock;}
   await call(route,'men',{...report,eventId:'new-distinct-event'});
-  await fieldWhatsAppTick(env);
+  await tickAfterReport();
   const {job}=await relay({action:'claim'});assert.equal(job.kind,'help');assert.equal(job.phone,orgNumber);
   assert.match(job.text,/men needs help/);assert.match(job.text,/Meeting point: Depot/);
   assert.equal((await relay({action:'validate',id:job.id})).valid,true);
@@ -167,7 +176,7 @@ try {
   assert.ok((await (await call(route,'men')).json()).help.acknowledgedAt);
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM field_wa_incoming WHERE message_id=?').get(ack.id).n,1);
   assert.equal((await relay({action:'claim'})).job,null);
-  await call(route,'men',{...report,eventId:'unknown-handoff-event'});await fieldWhatsAppTick(env);
+  const handoff=await call(route,'men',{...report,eventId:'unknown-handoff-event'});assert.equal(handoff.status,200,'help POST: '+handoff.status+' '+await handoff.clone().text());await tickAfterReport();
   const ambiguous=(await relay({action:'claim'})).job;
   assert.equal(ambiguous?.kind,'help');
   assert.notEqual(ambiguous.jobId,job.jobId);
@@ -175,7 +184,7 @@ try {
   assert.equal((await send({action:'result',id:ambiguous.id,state:'retry'})).status,409);
   assert.equal((await relay({action:'claim'})).job,null);
   assert.equal((await call(wa,'org',{action:'alert-preference',organiserAlerts:false})).status,200);
-  await call(route,'men',{...report,eventId:'another-distinct-event'});await fieldWhatsAppTick(env);
+  await call(route,'men',{...report,eventId:'another-distinct-event'});await tickAfterReport();
   assert.equal((await relay({action:'claim'})).job,null);
   const pick=new Date(now+86400000);pick.setUTCHours(12,0,0,0);
   sql.prepare(`INSERT INTO field_shifts(id,tank_id,driver_id,driver_status,date,start_time,end_time,pickup,destination,return_to)

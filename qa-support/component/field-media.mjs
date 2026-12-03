@@ -95,6 +95,15 @@ assert.equal(sqlite.prepare('SELECT status FROM field_expenses WHERE id=?').get(
 const ref=sqlite.prepare('SELECT profile_ref FROM field_expenses WHERE id=?').get(claim).profile_ref;
 const oldPayee='/api/reimbursement-profile?person=private-driver&viewer=private-finance&ref='+ref;
 await json('organiser','GET',oldPayee);
+// Another person's bank details and licence file need a code entered in the last 15 minutes; a person's own records do not.
+sqlite.prepare('UPDATE account_sessions SET checked_at=?').run(Date.now()-15*60*1000);
+for(const [role,method,path] of [['organiser','GET',oldPayee],['organiser','GET',claimPath+'/payee'],['admin','GET',base+'/'+licence+'/original'],['admin','HEAD',base+'/'+licence+'/original']]){
+  const r=await http(role,method,path);assert.equal(r.status,403,path);if(method==='GET')assert.deepEqual(await r.json(),{error:'check_required'});}
+assert.equal((await http('bochur','GET',claimPath+'/payee')).status,404);assert.equal((await http('outsider','GET',base+'/'+licence+'/original')).status,404);
+for(const path of [base+'/'+licence+'/original',base+'/'+receipt+'/original',base+'/'+walk+'/original',base+'/profile',base])assert.equal((await http('driver','GET',path)).status,200,path);
+await json('driver','GET','/api/reimbursement-profile?person=private-driver');assert.equal((await http('admin','GET',base+'/'+walk+'/original')).status,200);
+sqlite.prepare('UPDATE account_sessions SET checked_at=?').run(Date.now());
+await json('organiser','GET',claimPath+'/payee');assert.equal((await http('admin','GET',base+'/'+licence+'/original')).status,200);
 sqlite.prepare("UPDATE account_members SET role='bochur',position_id='bochur',version=version+1 WHERE id='organiser'").run();
 assert.equal((await http('organiser','GET',oldPayee)).status,404);assert.equal((await http('organiser','GET',claimPath+'/payee')).status,404);
 sqlite.prepare("UPDATE account_members SET role='organiser',position_id='organiser',version=version+1 WHERE id='organiser'").run();

@@ -4,6 +4,7 @@ const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys = ON;');for(c
 const ctx=vm.createContext({crypto:webcrypto,Request,Response,URL,TextDecoder,TextEncoder,Date,ArrayBuffer,File,btoa,atob});
 vm.runInContext(['auth','api','members','positions'].map(n=>read('worker/'+n+'.mjs','utf8')).join('\n').replace(/export (async )?function/g,'$1function'),ctx);
 const env={DB:{prepare(sql){const q=db.prepare(sql);return{bind(...args){return{async first(){return q.get(...args)||null},async all(){return{results:q.all(...args)}},async run(){return q.run(...args)}}}}}}};
+env.DB.batch=items=>Promise.all(items.map(x=>x.all())); // each statement runs synchronously, so the batch is not interleaved
 // People are real rows with real sessions; a key with no row has no session. Identity is the session cookie alone.
 const ids={},cookies={};
 async function person(key,role,status='active'){ids[key]=randomUUID();seedMember(db,{id:ids[key],subject:'subject-'+key,name:key,email:key+'@example.invalid',role,status});cookies[key]=await sessionCookie(db,ids[key]);return ids[key]}
@@ -21,6 +22,10 @@ const owner=signedIn[1].account, edit=(by,target,status,role,version=target.vers
 equal(await edit('initial',owner,'active','driver'),409,'last_admin');equal(await edit('initial',owner,'revoked'),409,'last_admin');
 equal(await call('initial','request','POST',{}),404);
 const other=(await call('b'))[1].account;
+// Cross-origin writes with a valid admin session are refused before anything is read or written.
+const before=db.prepare('SELECT status,role,version FROM account_members WHERE id=?').get(other.id);
+for(const extra of [{origin:'https://elsewhere.test'},{'Sec-Fetch-Site':'cross-site'}]){equal(await call('initial','members','PATCH',{id:other.id,version:other.version,status:'active',role:'driver'},extra),403,'origin_mismatch');assert.deepEqual({...db.prepare('SELECT status,role,version FROM account_members WHERE id=?').get(other.id)},{...before})}
+
 assert.equal((await call('initial','members'))[1].members.some(p=>'subject' in p),false);
 equal(await edit('b',other,'active','admin'),403);
 const approve=await edit('initial',other,'active','driver');equal(approve,200);const driver=approve[1].member;

@@ -5,13 +5,25 @@ function fieldMediaPanel(shift) {
   return '<details class="card" data-field-media-panel="'+e(shift?.id||'')+'"><summary>'+
     (shift?'Private originals and expenses':'Private documents and reimbursement')+'</summary><div data-media-body></div><p role="status" data-media-status></p></details>';
 }
+// Requests go through accountSignInFetch when the account page provides it, so a 403 check_required opens the
+// code prompt in place and the request is repeated once. A cancelled check ends here with a plain message.
+const fmSend=(url,options)=>typeof accountSignInFetch==='function'?accountSignInFetch(url,options):fetch(url,options);
 async function fmClient(url,method='GET',body,headers) {
   const binary=body instanceof Blob;
-  const response=await fetch(url,{method,credentials:'same-origin',cache:'no-store',
+  const response=await fmSend(url,{method,credentials:'same-origin',cache:'no-store',
     headers:headers || (body&&!binary?{'Content-Type':'application/json'}:{}),body:body?(binary?body:JSON.stringify(body)):undefined});
   const value=await response.json().catch(()=>({}));
-  if(!response.ok)throw Error(value.error||'Request failed ('+response.status+')');
+  if(!response.ok)throw Error(value.error==='check_required'?'The extra check was not completed. Nothing changed.':value.error||'Request failed ('+response.status+')');
   return value;
+}
+// The licence original is fetched through the same guard (a plain link cannot answer check_required), then saved as a file.
+async function fmDownload(link,panel) {
+  try{
+    const response=await fmSend(link.getAttribute('href'),{credentials:'same-origin',cache:'no-store'});
+    if(!response.ok){const value=await response.json().catch(()=>({}));throw Error(value.error==='check_required'?'The extra check was not completed. Nothing changed.':value.error||'Download failed ('+response.status+')');}
+    const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');
+    a.href=url;a.download=link.dataset.mediaDownload||'original';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+  }catch(err){fmMessage(panel,err.message.replace(/_/g,' '));}
 }
 async function fmClientHash(buffer) {
   const hash=await crypto.subtle.digest('SHA-256',buffer);
@@ -97,7 +109,7 @@ async function fmLoadPanel(panel) {
   const items=documents.map(d=>'<article class="card" data-media-id="'+e(d.id)+'"><h3>'+e(({licence:'Driver licence',receipt:'Expense receipt',outreach:'Outreach photo',walkaround:'Walkaround video'})[d.kind])+'</h3><p>'+
     e(d.ownerName||'')+(d.ownerName?' · ':'')+'Uploaded '+e(d.uploadedAt)+(d.capturedAt?' · captured '+e(d.capturedAt):'')+(d.decision?' · '+e(d.decision)+(d.expiresOn?' until '+e(d.expiresOn):''):'')+
     (d.consent?' · '+e(d.consent==='publication'?'Publication consent recorded':'Team only'):'')+'</p>'+
-    (d.consentNote?'<p>'+e(d.consentNote)+'</p>':'')+'<a href="'+fieldMediaBase+'/'+e(d.id)+'/original" download>Download original</a><div class="actions">'+
+    (d.consentNote?'<p>'+e(d.consentNote)+'</p>':'')+'<a href="'+fieldMediaBase+'/'+e(d.id)+'/original" data-media-download="'+e('original-'+d.id)+'" download>Download original</a><div class="actions">'+
     (d.review?'<label>Reviewed licence expiry <input type="date" name="licenceExpiry" required></label> '+fmBtn('Confirm identity and approve licence','approved')+fmBtn('Decline licence','declined'):'')+
     (d.archive?'<span>OneDrive archive · '+e(d.archive.state)+(d.archive.error?' · '+e(d.archive.error.replace(/_/g,' ')):'')+'</span>'+
       (d.archive.state==='verified'?'':fmBtn(d.archive.state==='available'?'Archive this original in OneDrive':'Continue archive','archive')):'')+
@@ -141,6 +153,8 @@ document.addEventListener('submit',event=>{
   });
 });
 document.addEventListener('click',event=>{
+  const link=event.target.closest('[data-media-download]');
+  if(link){event.preventDefault();fmDownload(link,link.closest('[data-field-media-panel]'));return;}
   const b=event.target.closest('[data-document-action]');if(!b)return;
   const p=b.closest('[data-field-media-panel]'),claim=b.closest('[data-claim-id]');
   if(b.dataset.documentAction==='payee'){

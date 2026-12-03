@@ -1,10 +1,12 @@
 """Fully synthetic relay tests: no network contact with WhatsApp, WAHA, the Worker or a real phone."""
 import contextlib
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -15,7 +17,8 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler,HTTPServer
 from unittest.mock import patch
 
-from relay import Client,HttpFailure,MACHINE_PATH,SESSION_INFO,Relay,ledger,read_config,worker_headers
+import relay as relay_module
+from relay import Client,HttpFailure,MACHINE_PATH,SESSION_INFO,Relay,ledger,read_config,worker_headers,full_due,FULL_INTERVAL,WAKE_INTERVAL
 import jobs
 from host import DIGESTS,SESSION_CONFIG,pair,up,reviewed_container,container_env,NAME,NETWORK,VOLUME
 
@@ -56,10 +59,21 @@ class FakeWorker:
     def __init__(self):
         self.job={'id':LEASE,'phone':PHONE,'text':'Synthetic pickup: 09:00','kind':'pickup'}
         self.allowed=True;self.events=[];self.results=[];self.calls=[];self.drop=False
+        # With a clock, heartbeats follow worker/field-whatsapp-relay.mjs: recorded only if the stored one is 30 s old
+        # (5 s if state, engine or codes changed), in whole seconds. beats lists (time, state) of recorded ones.
+        self.clock=None;self.stored=None;self.beats=[];self.rejected=0;self.skew=lambda n:0
+    def heartbeat(self,data):
+        if self.clock is None:return {'recorded':True}
+        self.arrivals=getattr(self,'arrivals',0)+1
+        now=int(self.clock()+self.skew(self.arrivals));key=(data['state'],data.get('engine'),data.get('codes'))
+        if self.stored is None or self.stored[0]<=now-30 or (self.stored[0]<=now-5 and self.stored[1]!=key):
+            self.stored=(now,key);self.beats.append((self.clock(),data['state']));return {'recorded':True}
+        self.rejected+=1;return {'recorded':False}
     def request(self,path,data):
         assert path==MACHINE_PATH
         self.calls.append(data['action'])
         action=data['action']
+        if action=='heartbeat':return self.heartbeat(data)
         if action=='claim':
             j=self.job;self.job=None
             return {'job':j}
@@ -78,11 +92,12 @@ class Tests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
         self.local=FakeLocal();self.remote=FakeWorker();self.relay=Relay(CONFIG,self.db,self.local,self.remote)
     def tearDown(self):self.db.close();self.temp.cleanup()
+    def reset(self):self.tearDown();self.setUp()
     def test_health_only_reports_verified_identity_without_processing_messages(self):
         events=[]
         def clock_request(path,data):
             self.assertEqual(path,MACHINE_PATH);events.append(data);return {'recorded':True}
-        with patch.object(self.remote,'request',side_effect=clock_request),patch('relay.time.monotonic',side_effect=[0,10,30,31,36,41,46]):
+        with patch.object(self.remote,'request',side_effect=clock_request),patch('relay.time.monotonic',side_effect=[0,10,31,31,36,41,46]):
             self.assertEqual(self.relay.connection(),'paired')
             self.relay.connection();self.relay.connection()
             self.local.info['status']='SCAN_QR_CODE'
@@ -236,7 +251,7 @@ class Tests(unittest.TestCase):
             self.private('relay.json',{**base,'sitesToken':bad})
             with self.assertRaises(ValueError):read_config(self.dir)
     def test_job_ticker(self):
-        seen=[];replies=[(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok'}}),(503,{'jobs':{'reminders':'failed'}}),(302,{}),(403,{}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'failed'}}),(200,{'jobs':{}}),(200,{'hello':'sign in'})]
+        seen=[];replies=[(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok'}}),(503,{'jobs':{'reminders':'failed'}}),(302,{}),(403,{}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'failed'}}),(200,{'jobs':{}}),(200,{'hello':'sign in'}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok'}}),(200,{'jobs':{**{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok'},'extra':'ok'}})]
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers['Content-Length']))
@@ -250,7 +265,7 @@ class Tests(unittest.TestCase):
             thr=threading.Thread(target=lambda:[srv.handle_request() for _ in replies]);thr.start()
             cfg['workerOrigin']='http://127.0.0.1:'+str(srv.server_port)
             got=[jobs.run_once(cfg) for _ in replies];thr.join(5)
-        self.assertEqual(got,['ok','HTTP 503','HTTP 302','HTTP 403','unexpected reply','unexpected reply','unexpected reply'])
+        self.assertEqual(got,['ok','HTTP 503','HTTP 302','HTTP 403']+['unexpected reply']*5) # the old three-job report and an extra job are refused too
         self.assertEqual(set(seen),{('/api/v1/jobs/tick','Bearer '+'j'*40,'Bearer '+'s'*40)})
         for change in ({'workerOrigin':'http://fixture.invalid'},{'jobsToken':'short'},{'sitesToken':'j'*40}):
             self.private('jobs.json',{'workerOrigin':'https://fixture.invalid','jobsToken':'j'*40,**change})
@@ -276,6 +291,421 @@ class Tests(unittest.TestCase):
             thr=threading.Thread(target=srv.handle_request);thr.start()
             with self.assertRaises(OSError):Client('https://127.0.0.1:'+str(srv.server_port),{}).request('/must-reject')
             thr.join();self.assertEqual(calls,['/first'])
+
+
+CODE_TOKEN='c'*40
+CODE_CONFIG={**CONFIG,'enableCodes':True,'codeToken':CODE_TOKEN}
+CODE_TEXT='Your Mitzvah Tank sign-in code is {}. It expires in 10 minutes. Do not share it.'
+
+
+class FakeCodes:
+    """Stands in for the Worker's claim-code action. Jobs are handed out once, as the Worker erases them."""
+    def __init__(self):
+        self.jobs=[];self.calls=[]
+    def request(self,path,data):
+        assert path==MACHINE_PATH
+        self.calls.append(data)
+        if data!={'action':'claim-code'}:raise AssertionError(data)
+        return {'job':self.jobs.pop(0) if self.jobs else None}
+
+
+def code_job(n=0,code='482915',phone=PHONE):
+    return {'id':'code-job-%d'%n,'phone':phone,'code':code}
+
+
+class CodeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
+        self.local=FakeLocal();self.remote=FakeWorker();self.codes=FakeCodes()
+        self.relay=self.make()
+    def make(self,cfg=CODE_CONFIG):
+        return Relay(cfg,self.db,self.local,self.remote,None,self.codes)
+    def tearDown(self):self.db.close();self.temp.cleanup()
+    def reset(self):self.tearDown();self.setUp()
+    def private(self,value):
+        f=self.dir/'relay.json';f.write_text(json.dumps(value));f.chmod(0o600)
+    def test_text_is_fixed_and_goes_only_to_the_code_phone(self):
+        self.remote.job=None;self.codes.jobs=[code_job(0,'123456',OTHER)]
+        self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),1)
+        self.assertEqual(self.local.sent[0],{'session':'default','chatId':OTHER+'@c.us','text':CODE_TEXT.format('123456'),
+                                             'linkPreview':False,'linkPreviewHighQuality':False})
+        self.assertEqual(CODE_TEXT.format('123456'),'Your Mitzvah Tank sign-in code is 123456. It expires in 10 minutes. Do not share it.')
+        # The code action goes only through the code client: exactly one claim per job and one to learn there is no more.
+        # The reminder client carries nothing but the heartbeat.
+        self.assertEqual(self.codes.calls,[{'action':'claim-code'},{'action':'claim-code'}])
+        self.assertEqual(self.remote.calls,['heartbeat'])
+    def test_bad_reply_sends_nothing(self):
+        bad_codes=['12345','1234567','12345a','123456\n','123456\x00',' 123456','123 456','\uff11\uff12\uff13\uff14\uff15\uff16','','1e5555',123456,None,['123456']]
+        bad_phones=['0412345678','+15550100101','1555010010x',PHONE+'\n',' '+PHONE,'1234567','1'*16,'05550100101',15550100101,None,SENDER]
+        jobs=[code_job(i,c) for i,c in enumerate(bad_codes)]+[code_job(50+i,'482915',p) for i,p in enumerate(bad_phones)]
+        jobs+=[{'id':'x1','phone':PHONE},{'id':'x2','phone':PHONE,'code':'482915','extra':1},{'phone':PHONE,'code':'482915'},
+               {'id':'','phone':PHONE,'code':'482915'},{'id':'a b','phone':PHONE,'code':'482915'},{'id':5,'phone':PHONE,'code':'482915'},
+               'job',['x'],5,True]
+        for j in jobs:
+            self.codes.jobs=[j]
+            with contextlib.redirect_stderr(io.StringIO()) as err:self.relay.tick_codes()
+            self.assertNotIn('482915',err.getvalue())
+        self.assertEqual(self.local.sent,[])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],0)
+    def test_bad_reply_envelope_sends_nothing(self):
+        for reply in ({'job':code_job(),'extra':1},{},{'jobs':[code_job()]},[code_job()],'x',None):
+            with patch.object(self.codes,'request',return_value=reply),contextlib.redirect_stderr(io.StringIO()):
+                self.relay.tick_codes()
+        self.assertEqual(self.local.sent,[])
+    def test_hourly_cap_is_rolling_and_survives_restart(self):
+        self.codes.jobs=[code_job(i,'%06d'%(100000+i)) for i in range(31)]
+        for _ in range(12):self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),30)
+        # The 31st stays unclaimed: refusing after claiming would waste a live code.
+        self.assertEqual(len(self.codes.jobs),1)
+        self.db.close();self.db=ledger(self.dir);self.relay=self.make()
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),30);self.assertEqual(len(self.codes.jobs),1)
+        # Sends age out of the window one at a time, not all at once.
+        self.db.execute("UPDATE codes SET created=unixepoch()-3601 WHERE id='code-job-0'");self.db.commit()
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),31);self.assertEqual(self.codes.jobs,[])
+        self.codes.jobs=[code_job(99)]
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),31)
+    def test_cap_is_enforced_inside_the_write_not_by_a_prior_read(self):
+        # Another writer fills the hour between the pre-claim check and the reservation. Only the guard inside
+        # the INSERT can stop this send; a read-then-write cap would let the 31st code out.
+        other=ledger(self.dir);self.addCleanup(other.close)
+        original=self.relay.claim_code
+        def claim_then_fill():
+            job=original()
+            with other:other.executemany("INSERT INTO codes(id,state) VALUES(?,'accepted')",[('rival-%d'%i,) for i in range(30)])
+            return job
+        self.codes.jobs=[code_job(0)]
+        with patch.object(self.relay,'claim_code',side_effect=claim_then_fill):self.relay.tick_codes()
+        self.assertEqual(self.local.sent,[])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM codes WHERE id='code-job-0'").fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],30)
+    def test_send_code_alone_refuses_the_31st(self):
+        # Called directly, so the pre-claim check in code_pass cannot be what stops it.
+        for i in range(30):self.relay.send_code(code_job(i,'%06d'%(300000+i)))
+        self.assertEqual(len(self.local.sent),30)
+        self.relay.send_code(code_job(30,'999999'))
+        self.assertEqual(len(self.local.sent),30)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],30)
+    def test_cap_does_not_depend_on_send_outcome(self):
+        self.local.lose_reply=True
+        self.codes.jobs=[code_job(i,'%06d'%(200000+i)) for i in range(31)]
+        for _ in range(12):self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),30)
+    def test_ledger_holds_neither_code_nor_hash(self):
+        code='907351';job=code_job(0,code)
+        self.codes.jobs=[job];err=io.StringIO();out=io.StringIO()
+        with contextlib.redirect_stderr(err),contextlib.redirect_stdout(out):self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),1)
+        self.db.execute('PRAGMA wal_checkpoint(FULL)')
+        needles=[code.encode()]+[getattr(hashlib,h)(code.encode()).hexdigest().encode() for h in ('md5','sha1','sha256','sha512')]
+        needles+=[getattr(hashlib,h)((job['id']+code).encode()).hexdigest().encode() for h in ('sha256',)]
+        found=0
+        for f in self.dir.iterdir():
+            data=f.read_bytes();found+=1
+            for n in needles:self.assertNotIn(n,data,f.name)
+        self.assertGreater(found,1)
+        self.assertEqual(sorted(r[1] for r in self.db.execute('PRAGMA table_info(codes)')),['created','id','state'])
+        self.assertNotIn(code,err.getvalue()+out.getvalue())
+    def test_timeout_is_never_resent(self):
+        self.local.lose_reply=True;self.codes.jobs=[code_job(0)]
+        self.relay.tick_codes()
+        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-0'").fetchone()[0],'unknown')
+        self.local.lose_reply=False
+        for _ in range(3):
+            self.codes.jobs=[code_job(0)];self.relay.tick_codes()
+        self.assertEqual(len(self.local.sent),1)
+    def test_crash_before_result_is_unknown_and_not_resent(self):
+        self.db.execute("INSERT INTO codes(id,state) VALUES('code-job-0','sending')");self.db.commit()
+        self.codes.jobs=[code_job(0)];self.relay.tick_codes()
+        self.assertEqual(self.local.sent,[])
+        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-0'").fetchone()[0],'unknown')
+    def test_job_is_recorded_before_the_send(self):
+        seen=[]
+        original=self.local.request
+        def request(path,data=None,accept='application/json'):
+            if path=='/api/sendText':seen.append(self.db.execute("SELECT state FROM codes WHERE id='code-job-0'").fetchone()[0])
+            return original(path,data,accept)
+        self.codes.jobs=[code_job(0)]
+        with patch.object(self.local,'request',side_effect=request):self.relay.tick_codes()
+        self.assertEqual(seen,['sending'])
+        self.assertEqual(self.db.execute("SELECT state FROM codes").fetchone()[0],'accepted')
+    def test_send_failures_are_final(self):
+        for n,status in enumerate((400,403,429,500)):
+            with patch.object(self.local,'request',side_effect=lambda p,d=None,a='application/json',s=status:
+                              (_ for _ in ()).throw(HttpFailure(s)) if p=='/api/sendText' else FakeLocal.request(self.local,p,d,a)):
+                self.codes.jobs=[code_job(n)];self.relay.tick_codes()
+        self.assertEqual([r[0] for r in self.db.execute('SELECT state FROM codes ORDER BY id')],['failed','failed','failed','unknown'])
+        self.assertEqual(self.local.sent,[])
+    def test_codes_go_while_a_reminder_is_pending(self):
+        self.codes.jobs=[code_job(0)]
+        self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state,reported) VALUES('old','f',?,'retry',1)",(PHONE,));self.db.commit()
+        self.relay.tick(1700000000)
+        texts=[m['text'] for m in self.local.sent]
+        self.assertEqual(texts,[CODE_TEXT.format('482915'),'Synthetic pickup: 09:00'])
+    def test_code_is_sent_even_if_the_reminder_pass_fails(self):
+        self.codes.jobs=[code_job(0)]
+        with patch.object(self.relay,'collect',side_effect=OSError):
+            with self.assertRaises(OSError):self.relay.tick(1700000000)
+        self.assertEqual([m['text'] for m in self.local.sent],[CODE_TEXT.format('482915')])
+    def test_reminder_allowlist_still_blocks_reminders_but_not_codes(self):
+        self.remote.job['phone']=OTHER;self.codes.jobs=[code_job(0,'482915',OTHER)]
+        self.relay.tick(1700000000)
+        self.assertEqual([(m['chatId'],m['text']) for m in self.local.sent],[(OTHER+'@c.us',CODE_TEXT.format('482915'))])
+        self.assertEqual(self.remote.results[-1]['state'],'failed')
+    def test_codes_off_never_claims(self):
+        for cfg in (CONFIG,{**CODE_CONFIG,'enableCodes':False}):
+            relay=self.make(cfg);self.codes.jobs=[code_job()]
+            relay.tick(1700000000);relay.tick_codes()
+        self.assertEqual(self.codes.calls,[]);self.assertEqual(len(self.codes.jobs),1)
+        self.assertEqual([m['text'] for m in self.local.sent],['Synthetic pickup: 09:00'])
+    def test_codes_not_claimed_unless_paired(self):
+        self.codes.jobs=[code_job()];self.local.info['status']='SCAN_QR_CODE'
+        self.relay.tick_codes();self.relay.tick(1700000000)
+        self.assertEqual(self.codes.calls,[]);self.assertEqual(self.local.sent,[])
+    def test_heartbeat_reports_codes_only_when_enabled(self):
+        beats=[]
+        def record(path,data):
+            beats.append(data);return {'recorded':True}
+        with patch.object(self.remote,'request',side_effect=record):
+            self.relay.connection()
+            self.local.info['status']='SCAN_QR_CODE';self.relay.heartbeat.clear();self.relay.connection()
+            plain=self.make(CONFIG);plain.connection()
+        self.assertEqual(beats,[{'action':'heartbeat','state':'paired','engine':'GOWS','codes':True},
+                                {'action':'heartbeat','state':'unpaired','engine':'GOWS','codes':False},
+                                {'action':'heartbeat','state':'unpaired','engine':'GOWS'}])
+    def test_same_job_id_twice_sends_once(self):
+        self.codes.jobs=[code_job(0),code_job(0,'111111')]
+        self.relay.tick_codes();self.assertEqual(len(self.local.sent),1)
+        self.assertEqual(self.local.sent[0]['text'],CODE_TEXT.format('482915'))
+    def test_config_rules(self):
+        base={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+        for cfg in ({**base,'codeToken':CODE_TOKEN,'enableCodes':True},{**base,'codeToken':CODE_TOKEN},{**base,'sitesToken':'s'*40,'codeToken':CODE_TOKEN,'enableCodes':False}):
+            self.private(cfg);self.assertEqual(read_config(self.dir).get('codeToken'),cfg['codeToken'])
+        self.private(base);self.assertFalse(read_config(self.dir).get('enableCodes',False))
+        for change in ({'codeToken':'short','enableCodes':True},{'codeToken':'r'*40},{'codeToken':'w'*40,'sitesToken':'w'*40},
+                       {'codeToken':CONFIG['wahaKey']},{'codeToken':'c'*31},{'codeToken':'c'*40+chr(10)+'X: 1'},{'codeToken':'c'*20+' '+'c'*20},
+                       {'codeToken':5},{'codeToken':None},{'codeToken':''},{'enableCodes':True},{'enableCodes':'yes','codeToken':CODE_TOKEN},
+                       {'enableCodes':1,'codeToken':CODE_TOKEN}):
+            self.private({**base,**change})
+            with self.assertRaises(ValueError,msg=str(change)):read_config(self.dir)
+        # Header for the code action carries the code token, never the reminder token.
+        self.private({**base,'sitesToken':'s'*40,'codeToken':CODE_TOKEN,'enableCodes':True})
+        cfg=read_config(self.dir)
+        self.assertEqual(worker_headers(cfg,'codeToken'),{'Authorization':'Bearer '+CODE_TOKEN,'OAI-Sites-Authorization':'Bearer '+'s'*40})
+        self.assertEqual(worker_headers(cfg)['Authorization'],'Bearer '+'r'*40)
+    def test_failing_code_claim_never_stops_reminders_events_or_receipts(self):
+        failures=[HttpFailure(500),HttpFailure(401),HttpFailure(404),TimeoutError(),json.JSONDecodeError('bad','x',0),OSError(),
+                  sqlite3.OperationalError()]
+        for n,failure in enumerate(failures):
+            with self.subTest(failure=type(failure).__name__+str(n)):
+                self.reset();self.local.lid_only=True
+                self.codes.jobs=[code_job(0)]
+                err=io.StringIO()
+                with patch.object(self.codes,'request',side_effect=failure),contextlib.redirect_stderr(err):
+                    self.relay.tick(1700000000)
+                    self.local.messages=[{'id':'msg1','from':'555@lid','fromMe':False,'timestamp':1700000010,'body':'ACK','replyTo':{'id':'ABCD'}}]
+                    self.relay.tick(1700000015);self.relay.tick(1700000030)
+                self.assertEqual([m['text'] for m in self.local.sent],['Synthetic pickup: 09:00'])
+                self.assertEqual([e.get('type') for e in self.remote.events],['message','ack'])
+                self.assertIn('Code step failed ('+('HTTP '+str(failure.status) if isinstance(failure,HttpFailure) else type(failure).__name__)+')',err.getvalue())
+                for secret in (CODE_TOKEN,PHONE,'482915','r'*8):self.assertNotIn(secret,err.getvalue())
+    def test_code_send_failures_do_not_stop_reminders_or_resend(self):
+        for failure in (HttpFailure(500),TimeoutError(),HttpFailure(429),ValueError()):
+            self.reset();self.codes.jobs=[code_job(0),code_job(1,'111111')]
+            original=self.local.request
+            def request(path,data=None,accept='application/json',original=original,failure=failure):
+                if path=='/api/sendText' and data['text']!='Synthetic pickup: 09:00':raise failure
+                return original(path,data,accept)
+            err=io.StringIO()
+            with patch.object(self.local,'request',side_effect=request),contextlib.redirect_stderr(err):
+                self.relay.tick(1700000000);self.relay.tick(1700000015)
+            texts=[m['text'] for m in self.local.sent]
+            self.assertEqual(texts,['Synthetic pickup: 09:00'])
+            self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],2)
+            for secret in ('482915','111111',PHONE,CODE_TOKEN):self.assertNotIn(secret,err.getvalue())
+    def test_init_leaves_codes_off_with_their_own_token(self):
+        import host
+        old=os.umask(0o077);self.addCleanup(os.umask,old)
+        answers=iter(['https://fixture.invalid',SENDER,PHONE])
+        secrets_in=iter(['r'*40,'',CODE_TOKEN])
+        with patch('builtins.input',lambda *_:next(answers)),patch('host.getpass.getpass',lambda *_:next(secrets_in)),contextlib.redirect_stdout(io.StringIO()):
+            host.init(self.dir/'fresh')
+        cfg=read_config(self.dir/'fresh')
+        self.assertEqual((cfg['codeToken'],cfg['enableCodes'],cfg['enableSends']),(CODE_TOKEN,False,False))
+        answers=iter(['https://fixture.invalid',SENDER,PHONE]);secrets_in=iter(['r'*40,'','r'*40])
+        with patch('builtins.input',lambda *_:next(answers)),patch('host.getpass.getpass',lambda *_:next(secrets_in)):
+            with self.assertRaises(ValueError):host.init(self.dir/'same')
+        self.assertFalse((self.dir/'same'/'relay.json').exists())
+    def test_wake_and_full_pass_cadence(self):
+        self.assertEqual((WAKE_INTERVAL,FULL_INTERVAL),(5,15))
+        self.assertFalse(full_due(100,104.9));self.assertFalse(full_due(100,114.9));self.assertTrue(full_due(100,115))
+        self.assertTrue(full_due(float('-inf'),0))
+
+
+class StopLoop(BaseException):
+    pass
+
+
+class Clock:
+    """Fake monotonic clock. Local WAHA calls advance it, so a slow WAHA is a slow pass."""
+    def __init__(self,start=1000.0):self.now=start
+    def __call__(self):return self.now
+
+
+class SlowLocal(FakeLocal):
+    def __init__(self,clock,cost,on_tick=None):
+        super().__init__();self.clock,self.cost,self.on_tick=clock,cost,on_tick
+        self.fail=False
+    def request(self,path,data=None,accept='application/json'):
+        if self.fail:raise OSError()
+        self.clock.now+=self.cost;self.last_path=path
+        if self.on_tick:self.on_tick()
+        return super().request(path,data,accept)
+
+
+class PacingTests(unittest.TestCase):
+    """Timing, logging and exit codes, driving relay.main() on a fake clock."""
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
+        self.local=FakeLocal();self.remote=FakeWorker();self.codes=FakeCodes()
+        self.relay=Relay(CODE_CONFIG,self.db,self.local,self.remote,None,self.codes)
+    def tearDown(self):self.db.close();self.temp.cleanup()
+    def reset(self):self.tearDown();self.setUp()
+    def main_run(self,argv,sleeps=None,seconds=None,schedule=None,cost=0,on_tick=None,cfg=None,real_rule=False,start=1000.0):
+        """Run relay.main() against fakes. schedule(n,local,clock) runs before each wake n, so a test can change the world."""
+        clock=Clock(start);self.clock=clock;local=SlowLocal(clock,cost,None)
+        if real_rule:self.remote.clock=clock
+        state={'n':0}
+        local.on_tick=(lambda:on_tick(local,clock,start)) if on_tick else None
+        if schedule:schedule(0,local,clock)
+        def client(origin,headers):
+            return self.codes if headers['Authorization'].endswith(CODE_TOKEN) else self.remote
+        def sleep(seconds_):
+            clock.now+=seconds_;state['n']+=1
+            if (sleeps is not None and state['n']>=sleeps) or (seconds is not None and clock.now-start>=seconds):raise StopLoop()
+            if schedule:schedule(state['n'],local,clock)
+        cfg=cfg or {**CODE_CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40,'codeToken':CODE_TOKEN}
+        out,err=io.StringIO(),io.StringIO();code=None
+        with patch('relay.read_config',return_value=cfg),patch('relay.waha',return_value=local),patch('relay.Client',client),\
+             patch('relay.time.monotonic',clock),patch('relay.time.sleep',sleep),patch('sys.argv',['relay.py','--state',str(self.dir)]+argv),\
+             contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+            self.db.close()
+            try:relay_module.main()
+            except SystemExit as e:code=e.code
+            except StopLoop:code='looped'
+        self.db=ledger(self.dir);self.main_local=local
+        return code,out.getvalue(),err.getvalue()
+    def gaps(self):
+        times=[t for t,_ in self.remote.beats]
+        return [b-a for a,b in zip(times,times[1:])]
+    def test_recorded_checkins_stay_fresh_and_are_never_wasted(self):
+        # The Worker calls a relay down after 60 s without a RECORDED check-in and rejects one under 30 s old. Each WAHA
+        # call costs the given time; 12 s is the most the client timeout allows.
+        for cost in (0.1,3,8,12):
+            self.reset();self.remote.job=None
+            self.main_run([],seconds=900,cost=cost,real_rule=True)
+            gaps=self.gaps()
+            self.assertGreater(len(gaps),8,cost)
+            self.assertLess(max(gaps),60,(cost,gaps));self.assertGreaterEqual(min(gaps),30,(cost,gaps))
+            self.assertEqual(self.remote.rejected,0,cost)
+    def test_checkins_survive_arrival_jitter(self):
+        # The Worker counts whole seconds on its own clock. A request that arrives a little early must not be refused.
+        self.remote.job=None;self.remote.skew=lambda n:-0.3 if n%2 else 0
+        self.main_run([],seconds=900,cost=0.1,real_rule=True,start=1000.1)
+        self.assertEqual(self.remote.rejected,0);self.assertLess(max(self.gaps()),60)
+    def test_fast_relay_beats_about_every_30_seconds(self):
+        self.remote.job=None
+        self.main_run([],seconds=600,cost=0.1,real_rule=True)
+        self.assertLessEqual(max(self.gaps()),37,self.gaps())
+    def test_slow_pass_does_not_delay_a_code(self):
+        # A code becomes claimable while a slow reminder pass is running. It must not wait for the pass to end.
+        seen={'at':None,'sent':None}
+        def on_tick(local,clock,start):
+            if seen['at'] is None and clock.now-start>=25:seen['at']=clock.now;self.codes.jobs.append(code_job(7,'555123'))
+            sent=[m for m in local.sent if m['text']==CODE_TEXT.format('555123')]
+            if sent and seen['sent'] is None:seen['sent']=clock.now
+        self.remote.job=None
+        self.main_run([],seconds=300,cost=6,on_tick=on_tick,real_rule=True)
+        self.assertIsNotNone(seen['at']);self.assertIsNotNone(seen['sent'],'never sent')
+        self.assertLessEqual(seen['sent']-seen['at'],25,seen)
+        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-7'").fetchone()[0],'accepted')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],1)
+    def test_link_lost_mid_pass_reports_true_state_and_claims_nothing(self):
+        lost={'at':None}
+        def on_tick(local,clock,start):
+            # The link drops during a history read, in the middle of a pass.
+            if lost['at'] is None and clock.now-start>=100 and '%40c.us/messages?' in local.last_path:
+                lost['at']=clock.now;local.info['status']='SCAN_QR_CODE'
+                lost['claims']=len(self.codes.calls);self.codes.jobs.append(code_job(8,'777123'))
+        self.remote.job=None
+        code,out,err=self.main_run([],seconds=400,cost=12,on_tick=on_tick,real_rule=True)
+        self.assertIsNotNone(lost['at'])
+        after=[(t,st) for t,st in self.remote.beats if t>lost['at']]
+        self.assertTrue(after);self.assertEqual({st for _,st in after},{'unpaired'},after)
+        self.assertLessEqual(after[0][0]-lost['at'],45)
+        # The job stays unclaimed (so it is not erased at the Worker) and nothing was sent.
+        self.assertEqual(len(self.codes.calls),lost['claims']);self.assertEqual(len(self.codes.jobs),1)
+        self.assertNotIn('777123',[m['text'] for m in self.main_local.sent].__str__())
+        self.assertIn('LinkLost',err)
+    def test_failing_code_step_logs_once_until_it_changes(self):
+        err=io.StringIO()
+        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):
+            for n in range(6):self.relay.tick(1700000000+n)
+        self.assertEqual(err.getvalue().count('Code step failed (HTTP 500)'),1,err.getvalue())
+        with patch.object(self.codes,'request',side_effect=HttpFailure(401)),contextlib.redirect_stderr(err):
+            for n in range(3):self.relay.tick(1700000100+n)
+        self.assertEqual(err.getvalue().count('Code step failed (HTTP 401)'),1)
+        # Once it works again that is logged once, and the same failure is news again.
+        self.codes.jobs=[]
+        with contextlib.redirect_stderr(err):self.relay.tick(1700000200)
+        self.assertEqual(err.getvalue().count('Code step recovered'),1)
+        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):
+            self.relay.tick(1700000300)
+        self.assertEqual(err.getvalue().count('Code step failed (HTTP 500)'),2)
+    def test_rejected_job_logs_once(self):
+        err=io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for n in range(5):
+                self.codes.jobs=[code_job(n,'12345')];self.relay.tick_codes()
+        self.assertEqual(err.getvalue().count('Code job rejected'),1)
+    def test_outage_is_logged_once_per_source_and_recovery_once(self):
+        # Wakes 0-4 fail, 5-7 work, 8-10 fail again. Full passes and code-only wakes are different sources.
+        def sched(n,local,clock):local.fail=(n<5 or n>=8)
+        code,out,err=self.main_run([],sleeps=11,schedule=sched)
+        self.assertEqual(code,'looped')
+        for line in ('Relay unavailable (OSError)','Code check unavailable (OSError)'):self.assertEqual(err.count(line),2,err)
+        self.assertEqual((err.count('Relay recovered'),err.count('Code check recovered')),(1,1),err)
+    def test_a_host_with_codes_off_logs_a_constant_outage_once(self):
+        # Without codes the in-between wakes do nothing; they must not forget the failure of the full pass.
+        cfg={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+        code,out,err=self.main_run([],sleeps=14,schedule=lambda n,local,clock:setattr(local,'fail',True),cfg=cfg)
+        self.assertEqual(err.count('Relay unavailable (OSError)'),1,err)
+    def test_once_exits_non_zero_when_the_code_step_fails_but_reminders_still_run(self):
+        for failure in (HttpFailure(500),TimeoutError(),sqlite3.OperationalError()):
+            self.reset()
+            with patch.object(self.codes,'request',side_effect=failure):
+                code,out,err=self.main_run(['--once'])
+            self.assertEqual(code,1,failure)
+            self.assertIn('Code step failed',err)
+            self.assertEqual([m['text'] for m in self.main_local.sent],['Synthetic pickup: 09:00'])
+    def test_once_exits_non_zero_for_a_rejected_code_job(self):
+        self.codes.jobs=[code_job(0,'12345')]
+        code,out,err=self.main_run(['--once'])
+        self.assertEqual(code,1);self.assertIn('Code job rejected',err);self.assertNotIn('12345',err+out)
+    def test_once_exits_zero_when_everything_works(self):
+        self.codes.jobs=[code_job(0)]
+        code,out,err=self.main_run(['--once'])
+        self.assertIsNone(code);self.assertEqual(out.strip(),'ready');self.assertEqual(err,'')
+    def test_status_only_shares_the_error_tuple(self):
+        for failure in (sqlite3.OperationalError(),KeyError('x'),HttpFailure(500),OSError()):
+            err=io.StringIO();out=io.StringIO()
+            with patch.object(Relay,'connection',side_effect=failure),patch('relay.read_config',return_value={**CODE_CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}),\
+                 patch('relay.waha'),patch('relay.Client'),patch('sys.argv',['relay.py','--state',str(self.dir),'--status-only']),\
+                 contextlib.redirect_stderr(err),contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as caught:relay_module.main()
+            self.assertEqual(caught.exception.code,1,failure)
+            self.assertEqual(err.getvalue().strip(),'Connection check unavailable')
 
 
 if __name__=='__main__':unittest.main()
