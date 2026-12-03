@@ -171,6 +171,7 @@ export const accountRecoveries = sqliteTable("account_recoveries", {
   noticeTo: text("notice_to").notNull().default("[]"),
   noticeName: text("notice_name").notNull().default(""),
   noticeSingle: integer("notice_single").notNull().default(0),
+  noticeAccepted: integer("notice_accepted").notNull().default(0),
   noticeRefused: integer("notice_refused").notNull().default(0),
   noticeTriedAt: integer("notice_tried_at"),
   noticeSentAt: integer("notice_sent_at")

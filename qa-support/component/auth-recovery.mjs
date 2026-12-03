@@ -428,7 +428,7 @@ await t('email unavailable at start: refused and nothing written', async () => {
   }
   // No answer (the messages may have gone out): no request, but the allowance stays spent.
   clock = T0; mail = []; mailMode = 'ok'; const h = makeHost(), b = await proof(await h.as('ava')), n = h.sent(); mailMode = 'throw';
-  expect(await start(b), 503, 'email_unavailable'); assert.equal(h.row().state, 'cancelled'); assert.equal(h.sent(), n + 3); await W.authCleanup(h.env); assert.equal(h.rows(), 0);
+  expect(await start(b), 503, 'email_unavailable'); assert.equal(h.row().state, 'cancelled'); assert.equal(h.sent(), n + 3); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0);
   // Exactly the last of the allowance is usable.
   clock = T0; mailMode = 'ok'; const g = makeHost(), c = await proof(await g.as('ava'));
   g.emailCount(87, T0); expect(await start(c), 201); assert.equal(g.sent(), 90);
@@ -466,29 +466,29 @@ await t('the second notice fails after the write: the replacement stands and the
   const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; mailMode = '500'; const n = h.sentToday = () => h.n("SELECT count n FROM account_send_counts WHERE scope='site:email' AND bucket=?", Math.floor(DUE / DAY) * DAY), was = n();
   expect(await complete(b), 200); assert.equal(h.contacts('ava').phone, stored.phone); assert.equal(notices().length, 1);
   assert.equal(h.row().notice_sent_at, null);
-  await W.authCleanup(h.env); clock += 15 * MIN - 1; await assert.rejects(W.authCleanup(h.env)); assert.equal(notices().length, 1, 'not before a quarter of an hour');
-  clock += 1; mailMode = 'throw'; await assert.rejects(W.authCleanup(h.env)); assert.equal(notices().length, 2);
-  clock += 15 * MIN; mailMode = 'ok'; await W.authCleanup(h.env); assert.equal(notices().length, 3); assert.equal(h.row().notice_to, '[]', 'the list goes as soon as it is accepted');
+  await W.authRecoveryTick(h.env); clock += 15 * MIN - 1; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(notices().length, 1, 'not before a quarter of an hour');
+  clock += 1; mailMode = 'throw'; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(notices().length, 2);
+  clock += 15 * MIN; mailMode = 'ok'; await W.authRecoveryTick(h.env); assert.equal(notices().length, 3); assert.equal(h.row().notice_to, '[]', 'the list goes as soon as it is accepted');
   assert.equal(new Set(notices().map(m => m.key)).size, 1, 'one idempotency key');
   assert.deepEqual(recipients(notices()[2]).sort(), ['ava@example.com', 'ben@example.com', 'cid@example.com']);
   assert.equal(n(), was + 3, 'counted once');
-  clock += 15 * MIN; await W.authCleanup(h.env); assert.equal(notices().length, 3); assert.equal(h.rows(), 0, 'and the record goes');
+  clock += 15 * MIN; await W.authRecoveryTick(h.env); assert.equal(notices().length, 3); assert.equal(h.rows(), 0, 'and the record goes');
 });
 await t('the second notice does not wait for the email allowance, is given up after seven days, and never goes twice', async () => {
   const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; h.emailCount(90, DUE);
   expect(await complete(b), 200); assert.equal(notices().length, 1); assert.equal(h.n("SELECT count n FROM account_send_counts WHERE scope='site:email' AND bucket=?", Math.floor(DUE / DAY) * DAY), 93, 'past the limit, and counted');
   clock += 2 * MIN; mail = []; await new Browser(h).call('/api/auth/start', {contact: 'ben@example.com'}); assert.equal(mail.length, 0, 'ordinary codes stay refused');
   clock = T0; const g = makeHost(), c = await opened(g); await ready(g, c); mailMode = '500'; expect(await complete(c), 200);
-  clock = DUE + 7 * DAY - 1; await assert.rejects(W.authCleanup(g.env)); assert.equal(g.rows(), 1); clock++; await assert.rejects(W.authCleanup(g.env), 'dropped unsent: not ok'); assert.equal(g.rows(), 0); await W.authCleanup(g.env);
+  clock = DUE + 7 * DAY - 1; await assert.rejects(W.authRecoveryTick(g.env)); assert.equal(g.rows(), 1); clock++; await assert.rejects(W.authRecoveryTick(g.env), 'dropped unsent: not ok'); assert.equal(g.rows(), 0); await W.authRecoveryTick(g.env);
   // Completion does not wait for the email.
   clock = T0; mailMode = 'ok'; const k = makeHost(), d = await opened(k); await ready(k, d); mail = [];
   expect(await complete(d, '246802', {hold: true}), 200); assert.equal(notices().length, 0); await Promise.all(d.pending); assert.equal(notices().length, 1);
   // Two senders at once (the reply's own and the job): one notice.
   clock = T0; const x = makeHost(), e = await opened(x); await ready(x, e); mail = []; x.yield = true; expect(await complete(e, '246802', {hold: true}), 200);
-  await Promise.all([...e.pending, W.authCleanup(x.env), W.authCleanup(x.env)]); assert.equal(notices().length, 1);
+  await Promise.all([...e.pending, W.authRecoveryTick(x.env), W.authRecoveryTick(x.env)]); assert.equal(notices().length, 1);
   // Two jobs that both saw it due: one notice.
   clock = T0; const v = makeHost(), w = await opened(v); await ready(v, w); mailMode = '500'; expect(await complete(w), 200); clock += 15 * MIN; mailMode = 'ok'; mail = []; v.yield = true;
-  await Promise.all([1, 2, 3].map(() => W.authCleanup(v.env))); assert.equal(notices().length, 1);
+  await Promise.all([1, 2, 3].map(() => W.authRecoveryTick(v.env))); assert.equal(notices().length, 1);
   // The lost address has since become another Admin's: still one message to it, and that Admin's old address is told too.
   clock = T0; const u = makeHost(), z = await opened(u, 'email'); await ready(u, z, 'email'); mail = []; expect(await complete(z, '246802', {hold: true}), 200);
   u.sql.exec("UPDATE account_contacts SET value='ava@example.com' WHERE value='ben@example.com'"); await Promise.all(z.pending); assert.deepEqual(recipients(notices()[0]).sort(), ['ava@example.com', 'ben@example.com', 'cid@example.com']);
@@ -516,7 +516,7 @@ await t('the second notice goes to everyone told at the start and everyone due a
   };
   for (const [name, change] of Object.entries(changes)) for (const lost of ['phone', 'email']) {
     clock = T0; mail = []; mailMode = 'ok'; h = makeHost(); b = await opened(h, lost); await ready(h, b, lost); mail = []; mailMode = '500'; expect(await complete(b), 200);
-    await change(h, b); mailMode = 'ok'; clock += 15 * MIN; await W.authCleanup(h.env);
+    await change(h, b); mailMode = 'ok'; clock += 15 * MIN; await W.authRecoveryTick(h.env);
     assert.equal(notices().length, 2, name); assert.deepEqual(recipients(notices()[1]).sort(), everyone, name); assert.deepEqual(notices()[1].body, notices()[0].body, name); assert.equal(notices()[1].key, notices()[0].key, name);
   }
   // Changed between the start and completion: both the old and the new list.
@@ -540,15 +540,15 @@ await t('the second notice is counted once, for the request it is about, and the
 });
 await t('an idempotency key is never used with another body', async () => {
   const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; mailMode = '500'; expect(await complete(b), 200);
-  h.env.FIELD_EMAIL_FROM = 'y <y@example.invalid>'; clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env)); h.env.FIELD_EMAIL_FROM = 'x <x@example.invalid>'; clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env));
+  h.env.FIELD_EMAIL_FROM = 'y <y@example.invalid>'; clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); h.env.FIELD_EMAIL_FROM = 'x <x@example.invalid>'; clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env));
   const n = notices(); assert.equal(n.length, 3); assert.notEqual(n[0].key, n[1].key); assert.equal(n[0].key, n[2].key); assert.ok(n.every(m => m.key.length <= 256 && !/@|example/.test(m.key)));
 });
 await t('the minute job says failed while a second notice is unsent, and logs nothing about it', async () => {
-  const tick = async h => (await (await W.default.fetch(new Request(origin + '/api/v1/jobs/tick', {method: 'POST', headers: {Authorization: 'Bearer ' + h.env.FIELD_JOBS_TOKEN}}), h.env, {waitUntil() {}})).json()).jobs.signin;
+  const tick = async h => (await (await W.default.fetch(new Request(origin + '/api/v1/jobs/tick', {method: 'POST', headers: {Authorization: 'Bearer ' + h.env.FIELD_JOBS_TOKEN}}), h.env, {waitUntil() {}})).json()).jobs.recovery;
   const lines = [], old = {}; for (const k of ['log', 'warn', 'error', 'info']) { old[k] = console[k]; console[k] = (...a) => lines.push(a.join(' ')); }
   try {
     const h = makeHost(), b = await opened(h); await ready(h, b); assert.equal(await tick(h), 'ok'); mailMode = '403'; expect(await complete(b), 200);
-    assert.equal(await tick(h), 'ok', 'that attempt may still be under way'); clock += 30_000; assert.equal(await tick(h), 'ok'); clock += 1; assert.equal(await tick(h), 'failed'); clock += 15 * MIN; assert.equal(await tick(h), 'failed'); assert.equal(notices().length, 3);
+    assert.equal(await tick(h), 'ok', 'that attempt may still be under way'); clock += 28_000; assert.equal(await tick(h), 'ok'); clock += 1; assert.equal(await tick(h), 'failed'); clock += 15 * MIN; assert.equal(await tick(h), 'failed'); assert.equal(notices().length, 3);
     delete h.env.FIELD_EMAIL_API_KEY; clock += 15 * MIN; assert.equal(await tick(h), 'failed'); h.env.FIELD_EMAIL_API_KEY = 'fake-'.padEnd(20, 'k');
     mailMode = 'ok'; assert.equal(await tick(h), 'ok'); assert.equal(notices().length, 4); assert.equal(await tick(h), 'ok'); assert.equal(h.rows(), 0);
     // Never tried (the reply's own attempt was lost, or email is not configured).
@@ -562,9 +562,9 @@ await t('the retry gap: rows tried just now do not take the places of one that i
   const put = (i, tried) => { const k = 'a' + i, id = h.person(k, 'admin', {email: k + '@example.com', phone: '6140000010' + i}); h.sql.prepare("INSERT INTO account_recoveries(id,member_id,kind,lost_value,lost_verified_at,lost_mac,remaining_value,remaining_verified_at,new_value,state,created_at,opened_at,completed_at,notice_tried_at) VALUES(?,?,'phone','x',1,'m','y',1,'z','completed',1,?,?,?)").run('r' + i, id, T0, T0, tried); };
   for (let i = 0; i < 6; i++) put(i, i < 5 ? T0 - MIN : T0 - 15 * MIN);
   const tried = () => h.sql.prepare('SELECT notice_tried_at t FROM account_recoveries ORDER BY id').all().map(r => r.t);
-  await assert.rejects(W.authCleanup(h.env)); assert.deepEqual(tried(), [...Array(5).fill(T0 - MIN), T0]); assert.equal(notices().length, 1);
+  await assert.rejects(W.authRecoveryTick(h.env)); assert.deepEqual(tried(), [...Array(5).fill(T0 - MIN), T0]); assert.equal(notices().length, 1);
   // Six due at once: five, then the sixth.
-  clock = T0 + HOUR; await assert.rejects(W.authCleanup(h.env)); assert.equal(tried().filter(x => x === clock).length, 5); await assert.rejects(W.authCleanup(h.env)); assert.equal(tried().filter(x => x === clock).length, 6); assert.equal(notices().length, 7);
+  clock = T0 + HOUR; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(tried().filter(x => x === clock).length, 5); await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(tried().filter(x => x === clock).length, 6); assert.equal(notices().length, 7);
 });
 const singles = () => mail.filter(m => !Array.isArray(m.body) && m.url === 'https://api.resend.com/emails' && m.body.subject === 'An Admin contact was replaced');
 const to = m => m.body.to[0];
@@ -577,21 +577,69 @@ await t('a completion notice refused as a batch goes one by one; one bad address
     expect(await complete(b), 200); assert.equal(notices().length, 1); assert.deepEqual(singles().map(to).sort(), everyone); assert.equal(new Set(mail.map(m => m.key)).size, 4, 'own keys');
     for (const m of singles()) { assert.deepEqual(Object.keys(m.body).sort(), ['from', 'subject', 'text', 'to']); assert.equal(m.body.to.length, 1); assert.deepEqual(m.body, notices()[0].body.find(x => x.to[0] === to(m))); }
     assert.notEqual(h.row().notice_sent_at, null); assert.equal(h.row().notice_to, '[]');
-    const n = mail.length; await assert.rejects(W.authCleanup(h.env), 'the refused address is reported'); await W.authCleanup(h.env); assert.equal(h.rows(), 0); clock += HOUR; await W.authCleanup(h.env); assert.equal(mail.length, n);
+    const n = mail.length; await assert.rejects(W.authRecoveryTick(h.env), 'the refused address is reported'); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0); clock += HOUR; await W.authRecoveryTick(h.env); assert.equal(mail.length, n);
   }
   // Every address accepted one by one: nothing to report.
-  clock = T0; mail = []; onMail = null; const g = makeHost(), c = await opened(g); await ready(g, c); answers(422); expect(await complete(c), 200); await W.authCleanup(g.env); assert.equal(g.rows(), 0);
+  clock = T0; mail = []; onMail = null; const g = makeHost(), c = await opened(g); await ready(g, c); answers(422); expect(await complete(c), 200); await W.authRecoveryTick(g.env); assert.equal(g.rows(), 0);
   // Refused in the job's own run: that run says failed, the next does not.
   clock = T0; mail = []; onMail = null; const k = makeHost(), d = await opened(k); await ready(k, d); answers(500); expect(await complete(d), 200); answers(422, {'cid@example.com': 400}); clock += 15 * MIN;
-  await assert.rejects(W.authCleanup(k.env)); assert.notEqual(k.row().notice_sent_at, null); await W.authCleanup(k.env); assert.equal(k.rows(), 0);
+  await assert.rejects(W.authRecoveryTick(k.env)); assert.notEqual(k.row().notice_sent_at, null); await W.authRecoveryTick(k.env); assert.equal(k.rows(), 0);
   // No run for a week: the refused address is still reported, as the record goes.
-  clock = T0; mail = []; onMail = null; const u = makeHost(), v = await opened(u); await ready(u, v); answers(422, {'cid@example.com': 422}); expect(await complete(v), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authCleanup(u.env)); await W.authCleanup(u.env); assert.equal(u.rows(), 0);
+  clock = T0; mail = []; onMail = null; const u = makeHost(), v = await opened(u); await ready(u, v); answers(422, {'cid@example.com': 422}); expect(await complete(v), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authRecoveryTick(u.env)); await W.authRecoveryTick(u.env); assert.equal(u.rows(), 0);
   // A failing delete is reported.
-  u.before = {match: /DELETE FROM account_recoveries/, run: () => { throw new Error('gone'); }}; await assert.rejects(W.authCleanup(u.env)); await W.authCleanup(u.env);
+  u.before = {match: /DELETE FROM account_recoveries/, run: () => { throw new Error('gone'); }}; await assert.rejects(W.authRecoveryTick(u.env)); await W.authRecoveryTick(u.env);
   // Two runs at once: one report.
   clock = T0; mail = []; onMail = null; const z = makeHost(), y = await opened(z); await ready(z, y); answers(422, {'cid@example.com': 422}); expect(await complete(y), 200); z.yield = true;
-  const out = await Promise.allSettled([1, 2, 3].map(() => W.authCleanup(z.env))); assert.equal(out.filter(o => o.status === 'rejected').length, 1);
+  const out = await Promise.allSettled([1, 2, 3].map(() => W.authRecoveryTick(z.env))); assert.equal(out.filter(o => o.status === 'rejected').length, 1);
   onMail = null;
+});
+await t('an address is dropped only once another was accepted; a notice refused for everyone is kept and tried again', async () => {
+  const everyone = ['ava@example.com', 'ben@example.com', 'cid@example.com'], prep = async () => { clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; return [h, b]; };
+  for (const status of [400, 422]) {
+    // Everyone refused: kept, failed on every run, and sent once the sender is put right.
+    const [h, b] = await prep(), all = Object.fromEntries(everyone.map(x => [x, status])); answers(status, all); expect(await complete(b), 200);
+    assert.equal(singles().length, 3); assert.deepEqual(JSON.parse(h.row().notice_to).sort(), everyone); assert.deepEqual([h.row().notice_sent_at, h.row().notice_refused, h.row().notice_accepted], [null, 0, 0]);
+    clock += 15 * MIN - 1; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(singles().length, 3); clock += 1;
+    for (let i = 2; i < 5; i++) { await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(singles().length, 3 * i); assert.equal(h.row().notice_sent_at, null); clock += 15 * MIN; }
+    onMail = null; h.env.FIELD_EMAIL_FROM = 'y <y@example.invalid>'; await W.authRecoveryTick(h.env); assert.deepEqual(singles().slice(-3).map(to).sort(), everyone); assert.equal(notices().length, 1); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0);
+  }
+  // To the end of the week, then given up.
+  let [h, b] = await prep(); answers(422, Object.fromEntries(everyone.map(x => [x, 422]))); expect(await complete(b), 200); clock = DUE + 7 * DAY - 1; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(h.rows(), 1); assert.equal(JSON.parse(h.row().notice_to).length, 3); clock++; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(h.rows(), 0); await W.authRecoveryTick(h.env);
+  // One refused before the first acceptance, and one after it: both dropped, in the same run.
+  for (const good of everyone) {
+    [h, b] = await prep(); answers(422, Object.fromEntries(everyone.filter(x => x !== good).map(x => [x, 422]))); expect(await complete(b), 200);
+    assert.equal(singles().length, 3, good); assert.deepEqual([h.row().notice_to, h.row().notice_refused, h.row().notice_accepted], ['[]', 1, 1]); assert.notEqual(h.row().notice_sent_at, null);
+    await assert.rejects(W.authRecoveryTick(h.env)); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0); assert.equal(singles().length, 3);
+  }
+  // Refused in one run, the first acceptance in a later one; the order of the list does not matter.
+  [h, b] = await prep(); answers(422, {'ava@example.com': 422, 'ben@example.com': 500, 'cid@example.com': 422}); expect(await complete(b), 200); assert.equal(JSON.parse(h.row().notice_to).length, 3); assert.equal(h.row().notice_refused, 0);
+  answers(422, {'ava@example.com': 422, 'cid@example.com': 422}); clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(h.row().notice_to, '[]'); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0);
+  // Accepted in one run, the other refused for the first time in a later one.
+  [h, b] = await prep(); answers(422, {'ben@example.com': 500, 'cid@example.com': 500}); expect(await complete(b), 200); assert.equal(h.row().notice_accepted, 1);
+  answers(422, {'ben@example.com': 422, 'cid@example.com': 500}); clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(h.row().notice_to, '["cid@example.com"]'); onMail = null; clock += 15 * MIN; await W.authRecoveryTick(h.env); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0);
+  // Another notice's acceptance does not count.
+  [h, b] = await prep(); h.sql.exec("INSERT INTO account_recoveries(id,member_id,kind,lost_value,lost_verified_at,lost_mac,remaining_value,remaining_verified_at,new_value,state,created_at,completed_at,notice_accepted,notice_tried_at) SELECT 'o',id,'phone','x',1,'m','y',1,'z','completed',1," + DUE + ",1," + DUE + " FROM account_members WHERE name='ben'");
+  answers(422, Object.fromEntries(everyone.map(x => [x, 422]))); expect(await complete(b), 200); assert.equal(h.n("SELECT count(*) n FROM account_recoveries WHERE id<>'o' AND notice_sent_at IS NULL AND json_array_length(notice_to)=3"), 1);
+  // A single recipient.
+  clock = T0; mail = []; onMail = null; h = makeHost(); h.sql.prepare("UPDATE account_members SET role='driver' WHERE id IN (?,?)").run(h.ids.ben, h.ids.cid); b = await opened(h); await ready(h, b); mail = []; answers(422, {'ava@example.com': 422}); expect(await complete(b), 200);
+  assert.equal(h.row().notice_to, '["ava@example.com"]'); clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(h.row().notice_sent_at, null); onMail = null; clock += 15 * MIN; await W.authRecoveryTick(h.env); assert.equal(h.row().notice_to, '[]');
+  // Everyone refused, more than one run can ask: each run goes on where the last one stopped.
+  clock = T0; mail = []; h = makeHost(); for (let i = 0; i < 30; i++) h.person('x' + i, 'admin'); b = await opened(h); await ready(h, b); mail = []; onMail = async body => Array.isArray(body) || body.subject === 'An Admin contact was replaced' ? 422 : null; expect(await complete(b), 200); assert.equal(mail.length, 20);
+  clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(mail.length, 40); assert.equal(new Set(singles().map(to)).size, 33); assert.equal(JSON.parse(h.row().notice_to).length, 33);
+  // The Worker dies after a refusal and an acceptance: the refused one is already dropped and will be reported.
+  [h, b] = await prep(); let seen = 0; onMail = async body => { if (Array.isArray(body)) return 422; seen++; if (seen === 1) return 422; if (seen === 3) await new Promise(() => {}); };
+  await complete(b, '246802', {hold: true}); while (seen < 3) await new Promise(r => setImmediate(r)); assert.equal(JSON.parse(h.row().notice_to).length, 1); assert.deepEqual([h.row().notice_refused, h.row().notice_accepted], [1, 1]); onMail = null;
+});
+await t('a call starts only if its full timeout ends inside 30 seconds', async () => {
+  for (const [took, calls] of [[17_999, 2], [18_000, 1]]) {
+    clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; onMail = async body => { clock += took; return Array.isArray(body) ? 422 : null; }; expect(await complete(b), 200); assert.equal(mail.length, calls, took); onMail = null;
+  }
+});
+await t('cleanup of sign-in data and contact replacements are separate jobs', async () => {
+  const run = async h => { const r = await W.default.fetch(new Request(origin + '/api/v1/jobs/tick', {method: 'POST', headers: {Authorization: 'Bearer ' + h.env.FIELD_JOBS_TOKEN}}), h.env, {waitUntil() {}}); return (await r.json()).jobs; };
+  const h = makeHost(), b = await opened(h); await ready(h, b); mailMode = '500'; expect(await complete(b), 200); clock += HOUR; let j = await run(h); assert.deepEqual(Object.keys(j).sort(), ['archive', 'messaging', 'recovery', 'reminders', 'signin']); assert.deepEqual([j.signin, j.recovery], ['ok', 'failed']);
+  const n = notices().length; clock += HOUR; await W.authCleanup(h.env); assert.equal(notices().length, n, 'the sign-in job sends no notice'); mailMode = 'ok';
+  h.before = {match: /DELETE FROM account_sessions/, run: () => { throw new Error('gone'); }}; j = await run(h); assert.deepEqual([j.signin, j.recovery], ['failed', 'ok']);
 });
 await t('only 400 and 422 split the notice; a start is never split', async () => {
   for (const status of [401, 403, 404, 408, 409, 413, 429, 499, 500]) {
@@ -603,8 +651,8 @@ await t('a retry sends only to the addresses still open, with the same keys, and
   for (const doubt of [500, 429, 401, 403, 404, 413, 408, 409]) {
     clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; answers(422, {'ben@example.com': doubt});
     expect(await complete(b), 200); const first = singles().find(m => to(m) === 'ben@example.com'); assert.equal(singles().length, 3, 'the others are still sent'); assert.equal(h.row().notice_sent_at, null, doubt); assert.equal(h.row().notice_to, '["ben@example.com"]');
-    clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env)); assert.deepEqual(singles().slice(3).map(to), ['ben@example.com']); assert.equal(notices().length, 1);
-    onMail = null; clock += 15 * MIN; await W.authCleanup(h.env); assert.equal(singles().length, 5); assert.equal(notices().length, 1); assert.equal(singles()[4].key, first.key); assert.deepEqual(singles()[4].body, first.body); await W.authCleanup(h.env); assert.equal(h.rows(), 0);
+    clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.deepEqual(singles().slice(3).map(to), ['ben@example.com']); assert.equal(notices().length, 1);
+    onMail = null; clock += 15 * MIN; await W.authRecoveryTick(h.env); assert.equal(singles().length, 5); assert.equal(notices().length, 1); assert.equal(singles()[4].key, first.key); assert.deepEqual(singles()[4].body, first.body); await W.authRecoveryTick(h.env); assert.equal(h.rows(), 0);
   }
   // A network failure on one counts as doubtful too.
   clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = [];
@@ -613,22 +661,22 @@ await t('a retry sends only to the addresses still open, with the same keys, and
   clock = T0; mail = []; onMail = null; const g = makeHost(), c = await opened(g); await ready(g, c); mail = []; let seen = 0;
   onMail = async body => { if (Array.isArray(body)) return 422; if (++seen === 2) await new Promise(() => {}); };
   await complete(c, '246802', {hold: true}); while (seen < 2) await new Promise(r => setImmediate(r));
-  assert.equal(JSON.parse(g.row().notice_to).length, 2); onMail = null; mail = []; clock += 15 * MIN; await W.authCleanup(g.env); assert.equal(singles().length, 2); assert.equal(notices().length, 0); assert.notEqual(g.row().notice_sent_at, null);
+  assert.equal(JSON.parse(g.row().notice_to).length, 2); onMail = null; mail = []; clock += 15 * MIN; await W.authRecoveryTick(g.env); assert.equal(singles().length, 2); assert.equal(notices().length, 0); assert.notEqual(g.row().notice_sent_at, null);
   // Given up after seven days with one still open.
-  clock = T0; mail = []; const k = makeHost(), d = await opened(k); await ready(k, d); answers(422, {'ben@example.com': 500}); expect(await complete(d), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authCleanup(k.env)); assert.equal(k.rows(), 0); onMail = null;
+  clock = T0; mail = []; const k = makeHost(), d = await opened(k); await ready(k, d); answers(422, {'ben@example.com': 500}); expect(await complete(d), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authRecoveryTick(k.env)); assert.equal(k.rows(), 0); onMail = null;
 });
 await t('a run makes a bounded number of calls and starts none late; nobody is starved', async () => {
   clock = T0; mail = []; const h = makeHost(); for (let i = 0; i < 40; i++) h.person('x' + i, 'admin'); const b = await opened(h); await ready(h, b); mail = []; answers(422); expect(await complete(b), 200);
   assert.equal(mail.length, 20, 'the batch and 19 messages'); assert.equal(JSON.parse(h.row().notice_to).length, 43 - 19);
-  clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env)); assert.equal(mail.length, 40); clock += 15 * MIN; await W.authCleanup(h.env); assert.equal(new Set(singles().map(to)).size, 43); assert.equal(singles().length, 43);
+  clock += 15 * MIN; await assert.rejects(W.authRecoveryTick(h.env)); assert.equal(mail.length, 40); clock += 15 * MIN; await W.authRecoveryTick(h.env); assert.equal(new Set(singles().map(to)).size, 43); assert.equal(singles().length, 43);
   // Several requests share one run's calls; one that got none is not marked as tried.
   clock = T0; mail = []; onMail = null; const g = makeHost(); for (let i = 0; i < 3; i++) { const k = 'q' + i, id = g.person(k, 'admin', {email: k + '@example.com', phone: '6140000020' + i});
     g.sql.prepare("INSERT INTO account_recoveries(id,member_id,kind,lost_value,lost_verified_at,lost_mac,remaining_value,remaining_verified_at,new_value,state,created_at,opened_at,completed_at,notice_to) VALUES(?,?,'phone','x',1,'m','y',1,'z','completed',1,?,?,?)").run('q' + i, id, T0, T0, JSON.stringify(Array.from({length: 12}, (_, j) => 'r' + i + '-' + j + '@example.com'))); }
-  answers(422); await assert.rejects(W.authCleanup(g.env)); assert.equal(mail.length, 20); assert.deepEqual(g.sql.prepare('SELECT notice_tried_at IS NULL n FROM account_recoveries ORDER BY id').all().map(r => r.n), [0, 0, 1]);
+  answers(422); await assert.rejects(W.authRecoveryTick(g.env)); assert.equal(mail.length, 20); assert.deepEqual(g.sql.prepare('SELECT notice_tried_at IS NULL n FROM account_recoveries ORDER BY id').all().map(r => r.n), [0, 0, 1]);
   // Slow provider: no new call after 20 seconds; the ones that failed go to the back.
   clock = T0; mail = []; onMail = null; const k = makeHost(), c = await opened(k); await ready(k, c); mail = [];
   onMail = async body => { clock += 10_000; return Array.isArray(body) ? 422 : 500; }; expect(await complete(c), 200); assert.equal(mail.length, 2); const one = to(singles()[0]); assert.equal(JSON.parse(k.row().notice_to).at(-1), one);
-  clock += 15 * MIN; mail = []; await assert.rejects(W.authCleanup(k.env)); assert.equal(mail.length, 2); assert.ok(!singles().map(to).includes(one)); onMail = null;
+  clock += 15 * MIN; mail = []; await assert.rejects(W.authRecoveryTick(k.env)); assert.equal(mail.length, 2); assert.ok(!singles().map(to).includes(one)); onMail = null;
 });
 await t('a sole Admin follows the same rules; only their own addresses are told', async () => {
   for (const lost of ['phone', 'email']) {
@@ -888,8 +936,8 @@ await t('cleanup removes cancelled, expired, abandoned and told records only', a
   };
   put('can', 'ava', 'cancelled'); put('exp', 'ava', 'open', {opened_at: T0 - 8 * DAY - 1}); put('end', 'ben', 'open', {opened_at: T0 - 8 * DAY}); put('pold', 'cid', 'pending', {created_at: T0 - 5 * MIN}); put('pnew', 'dan', 'pending', {created_at: T0 - 5 * MIN + 1});
   put('told', 'ava', 'completed', {completed_at: T0, notice_sent_at: T0}); put('due', 'ava', 'completed', {completed_at: T0 - 7 * DAY + 1}); put('over', 'ava', 'completed', {completed_at: T0 - 7 * DAY});
-  await assert.rejects(W.authCleanup(h.env), 'one was given up unsent'); assert.deepEqual(h.sql.prepare('SELECT id FROM account_recoveries ORDER BY id').all().map(r => r.id), ['due', 'end', 'pnew']);
-  const res = await W.default.fetch(new Request(origin + '/api/v1/jobs/tick', {method: 'POST', headers: {Authorization: 'Bearer ' + h.env.FIELD_JOBS_TOKEN}}), h.env, {waitUntil() {}}); assert.equal((await res.json()).jobs.signin, 'ok');
+  await assert.rejects(W.authRecoveryTick(h.env), 'one was given up unsent'); assert.deepEqual(h.sql.prepare('SELECT id FROM account_recoveries ORDER BY id').all().map(r => r.id), ['due', 'end', 'pnew']);
+  const res = await W.default.fetch(new Request(origin + '/api/v1/jobs/tick', {method: 'POST', headers: {Authorization: 'Bearer ' + h.env.FIELD_JOBS_TOKEN}}), h.env, {waitUntil() {}}); assert.equal((await res.json()).jobs.recovery, 'ok');
 });
 await t('the table itself refuses a second open row and a bad state; no column stores a code', async () => {
   const h = makeHost(); await opened(h); const copy = st => h.sql.exec("INSERT INTO account_recoveries(id,member_id,kind,lost_value,lost_verified_at,lost_mac,remaining_value,remaining_verified_at,new_value,state,created_at) SELECT '" + randomUUID() + "',member_id,kind,lost_value,1,lost_mac,remaining_value,1,new_value,'" + st + "',1 FROM account_recoveries LIMIT 1");

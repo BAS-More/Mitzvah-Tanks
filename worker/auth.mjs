@@ -474,8 +474,8 @@ async function authClaimFirstAdmin(env, c) {
 // one failing does not stop the others, and the run still rejects so the jobs report says failed.
 // Code jobs go first, then the challenges of the very same capped set (no job outlives its
 // challenge); sessions past their 90-day end or 30 idle days (the tests authSession applies);
-// send counters whose window has closed. Then authRecoveryTick (contact replacements). Members, contacts
-// and invites are never touched.
+// send counters whose window has closed. Contact replacements have their own job (authRecoveryTick).
+// Members, contacts and invites are never touched.
 const authCleanupMax = 1000;
 export async function authCleanup(env) {
   const now = Date.now(), cap = authCleanupMax;
@@ -491,7 +491,6 @@ export async function authCleanup(env) {
   for (const group of groups) {
     try { await env.DB.batch(group); } catch { failed = true; }
   }
-  try { await authRecoveryTick(env); } catch { failed = true; }
   if (failed) throw new Error('auth_cleanup_failed');
 }
 
@@ -947,9 +946,10 @@ const authRecoveryWindowMs = 7 * authDayMs;
 const authRecoverySendingMs = 5 * 60 * 1000;
 const authRecoveryRetryMs = 15 * 60 * 1000;
 const authRecoveryDayMax = 3;
-// Per run: calls made for completion notices, and how long new ones are started.
+// Per run: calls made for completion notices, and how long new ones are started: a call that then takes its
+// whole timeout ends at 28 s, inside the 30 s a host may give the work after a reply.
 const authRecoveryCallMax = 20;
-const authRecoveryCallMs = 20 * 1000;
+const authRecoveryCallMs = 18 * 1000;
 const authOtherKind = {phone: 'email', email: 'phone'};
 
 const authAdminSql = (q, id) => inviteAdmin.replace('?', () => q(id));
@@ -1190,8 +1190,9 @@ async function authRecoverySend(env, id, stage, people, name, kind, {lost, remai
 // nothing done after completion changes who is told, and it does not wait for the daily email allowance
 // (it was counted at completion). One batch call; if that is invalid, so that one bad address does not
 // silence the others, one message per address, from then on. notice_to holds the addresses still open:
-// each leaves it when accepted or invalid on its own (notice_refused then makes the job report it once);
-// one in doubt goes to the back, for the next attempt. `budget` bounds the calls and the time.
+// each leaves it when accepted, or when invalid on its own and another was accepted (notice_refused then
+// makes the job report it once). While none was accepted, invalid for all means a fault of the sender or the
+// account, so they stay. Those that stay go to the back, for the next attempt. `budget` bounds the calls and the time.
 async function authRecoveryDone(env, id, budget) {
   if (!authEmailReady(env)) return false;
   const now = Date.now();
@@ -1199,8 +1200,8 @@ async function authRecoveryDone(env, id, budget) {
   if (!row) return true;
   const contacts = {lost: {kind: row.kind, value: row.lost_value}, remaining: {kind: authOtherKind[row.kind], value: row.remaining_value}};
   const send = people => { budget.calls--; return authRecoverySend(env, id, 'done', people, row.notice_name, row.kind, contacts); };
-  const save = (open, bad = 0) => authSql(env, q => 'UPDATE account_recoveries SET notice_to=' + q(JSON.stringify(open)) + ',notice_refused=max(notice_refused,' + q(bad) + ')' + (open.length ? '' : ',notice_sent_at=' + q(Date.now())) + ' WHERE id=' + q(id)).run();
-  let open = JSON.parse(row.notice_to);
+  const save = (open, bad = 0, accepted = 1) => authSql(env, q => 'UPDATE account_recoveries SET notice_to=' + q(JSON.stringify(open)) + ',notice_accepted=' + q(accepted) + ',notice_refused=max(notice_refused,' + q(bad) + ')' + (open.length ? '' : ',notice_sent_at=' + q(Date.now())) + ' WHERE id=' + q(id)).run();
+  let open = JSON.parse(row.notice_to), accepted = row.notice_accepted, held = [];   // held: invalid in this run
   if (!row.notice_single) {
     const told = await send(open);
     if (told === 'sent') { await save([]); return true; }
@@ -1210,9 +1211,13 @@ async function authRecoveryDone(env, id, budget) {
   for (const to of [...open]) {
     if (!authRecoveryMay(budget)) break;
     const told = await send(to);
+    if (told === 'sent') accepted = 1;
+    if (told === 'invalid') held.push(to);
     open = open.filter(x => x !== to);
-    if (told !== 'sent' && told !== 'invalid') open.push(to);
-    await save(open, told === 'invalid' ? 1 : 0);
+    if (told !== 'sent') open.push(to);
+    const dropped = accepted ? held : [];
+    open = open.filter(x => !dropped.includes(x));
+    await save(open, dropped.length ? 1 : 0, accepted);
   }
   return !open.length;
 }
@@ -1223,7 +1228,7 @@ const authRecoveryMay = budget => budget.calls > 0 && Date.now() < budget.until;
 // The minute job for contact replacements: deletes those that are over and sends the notices that are due.
 // Rejects while a notice that was tried is unsent (an attempt that may be under way is not counted) or
 // waits without email settings, when one was given up unsent, and once for addresses refused for good.
-async function authRecoveryTick(env) {
+export async function authRecoveryTick(env) {
   const now = Date.now(), cap = authCleanupMax;
   let failed = false;
   try {
