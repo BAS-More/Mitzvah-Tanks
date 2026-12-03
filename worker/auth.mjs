@@ -288,6 +288,11 @@ function authKnownSql(q, d) {
     return 'NULL AS member_id, (SELECT id FROM crew_invites WHERE token_hash=' + q(d.tokenHash) + " AND status='pending' AND expires_at>" + q(new Date(d.now).toISOString()) +
       ' AND ' + (d.contact.kind === 'email' ? 'email' : 'phone') + '=' + q(d.contact.value) + ') AS invite_id, 0 AS boot';
   }
+  // Replacing a lost contact: the Admin's remaining contact (both must be verified), then the new one.
+  if (d.purpose === 'recovery') return member(held + 'c.member_id=' + q(d.memberId) + ' AND ' + isContact() + ' AND c.verified_at IS NOT NULL AND ' + authAdminSql(q, d.memberId) +
+    ' AND (SELECT count(*) FROM account_contacts b WHERE b.member_id=c.member_id AND b.verified_at IS NOT NULL)=2');
+  if (d.purpose === 'recovery_new') return member('SELECT r.member_id FROM account_recoveries r WHERE r.member_id=' + q(d.memberId) + ' AND r.kind=' + q(d.contact.kind) + ' AND r.new_value=' + q(d.contact.value) +
+    ' AND ' + authRecoveryRipe(q, d.now) + ' AND ' + authAdminSql(q, d.memberId) + ' AND ' + authFreeSql(q, d.contact, d.memberId));
   // The member's own verified contact.
   if (d.purpose === 'check') return member(held + 'c.member_id=' + q(d.memberId) + ' AND ' + isContact() + " AND c.verified_at IS NOT NULL AND m.status='active'");
   // My account: a contact no one else holds.
@@ -353,7 +358,7 @@ async function authStart(request, env, ctx) {
   });
 }
 
-// The only way a code is sent: sign-in, invite, extra check, own contact and contact link. `d` is
+// The only way a code is sent: sign-in, invite, extra check, own contact, contact link and contact recovery. `d` is
 // {contact, purpose} plus what authKnownSql needs for that purpose: tokenHash, memberId, sessionId, initial.
 async function authSendCode(request, env, ctx, d) {
   const {contact} = d;
@@ -469,7 +474,8 @@ async function authClaimFirstAdmin(env, c) {
 // one failing does not stop the others, and the run still rejects so the jobs report says failed.
 // Code jobs go first, then the challenges of the very same capped set (no job outlives its
 // challenge); sessions past their 90-day end or 30 idle days (the tests authSession applies);
-// send counters whose window has closed. Members, contacts and invites are never touched.
+// send counters whose window has closed; contact replacements that are over. It also retries the second
+// notice of a completed replacement. Members, contacts and invites are never touched.
 const authCleanupMax = 1000;
 export async function authCleanup(env) {
   const now = Date.now(), cap = authCleanupMax;
@@ -479,12 +485,15 @@ export async function authCleanup(env) {
       env.DB.prepare('DELETE FROM account_code_jobs WHERE challenge_id IN (' + expired + ')').bind(now),
       env.DB.prepare('DELETE FROM account_challenges WHERE id IN (' + expired + ')').bind(now)],
     [env.DB.prepare('DELETE FROM account_sessions WHERE rowid IN (SELECT rowid FROM account_sessions WHERE expires_at<=? OR last_used_at<=? LIMIT ' + cap + ')').bind(now, now - authIdleMs)],
-    [env.DB.prepare('DELETE FROM account_send_counts WHERE rowid IN (SELECT rowid FROM account_send_counts WHERE expires_at<=? LIMIT ' + cap + ')').bind(now)]
+    [env.DB.prepare('DELETE FROM account_send_counts WHERE rowid IN (SELECT rowid FROM account_send_counts WHERE expires_at<=? LIMIT ' + cap + ')').bind(now)],
+    [authSql(env, q => "DELETE FROM account_recoveries WHERE rowid IN (SELECT rowid FROM account_recoveries WHERE state='cancelled' OR " + authRecoveryDead(q, now) +
+      " OR (state='completed' AND (notice_sent_at IS NOT NULL OR completed_at<=" + q(now - authRecoveryWindowMs) + ')) LIMIT ' + cap + ')')]
   ];
   let failed = false;
   for (const group of groups) {
     try { await env.DB.batch(group); } catch { failed = true; }
   }
+  try { await authRecoveryRetry(env, now); } catch { failed = true; }
   if (failed) throw new Error('auth_cleanup_failed');
 }
 
@@ -599,7 +608,7 @@ const authJobErase = "UPDATE account_code_jobs SET status='expired',sealed_phone
 // Whether challenge `c` may still be delivered to the phone, per purpose; a purpose not listed never is.
 // Sign-in and check: the phone is still a verified contact of the member, not re-verified since the
 // challenge (the same binding as verify). Check and own contact: the session that asked is still live, so
-// signing out stops delivery. Own contact: nobody else holds the phone. Contact link: the unverified
+// signing out stops delivery; the same for both codes of a contact replacement. Own contact: nobody else holds the phone. Contact link: the unverified
 // contact with a live link, not replaced since the challenge. Invite challenges have no member.
 function authClaimRules(q, phone, now) {
   const own = () => "EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=c.member_id AND k.kind='phone' AND k.value=" + q(phone);
@@ -612,7 +621,10 @@ function authClaimRules(q, phone, now) {
     "(c.purpose='signin' AND " + verified() + ')',
     "(c.purpose='check' AND " + verified() + ' AND ' + session() + ')',
     "(c.purpose='contact' AND c.session_id IS NOT NULL AND " + session() + ' AND ' + free() + ')',
-    "(c.purpose='contact' AND c.session_id IS NULL AND " + link() + ')'
+    "(c.purpose='contact' AND c.session_id IS NULL AND " + link() + ')',
+    "(c.purpose='recovery' AND " + verified() + ' AND ' + session() + ')',
+    "(c.purpose='recovery_new' AND " + session() + ' AND ' + free() + " AND EXISTS (SELECT 1 FROM account_members a WHERE a.id=c.member_id AND a.role='admin')" +
+      " AND EXISTS (SELECT 1 FROM account_recoveries r WHERE r.member_id=c.member_id AND r.kind='phone' AND r.new_value=" + q(phone) + ' AND ' + authRecoveryRipe(q, now) + '))'
   ].join(' OR ') + ')))';
 }
 
@@ -780,6 +792,7 @@ function authBodyContact(value) {
 export async function authContactsRequest(request, env, ctx) {
   const path = new URL(request.url).pathname;
   const verify = path === '/api/account/contacts/verify';
+  if (path === authRecoveryPath || path.startsWith(authRecoveryPath + '/')) return authRecoveryRequest(request, env, ctx);
   if (!verify && path !== '/api/account/contacts') return json({error: 'not_found'}, 404);
   if (request.method !== 'GET' && crossOrigin(request)) return json({error: 'origin_mismatch'}, 403);
   if (!(request.method === 'POST' || (!verify && request.method === 'GET'))) return json({error: 'method_not_allowed'}, 405, {Allow: verify ? 'POST' : 'GET, POST'});
@@ -919,6 +932,337 @@ async function authLinkRedeem(request, env) {
   ]);
   if (!result[0].results?.length) return authMiss(env, row.id);
   return authReply({signedIn: true}, 200, [authCookie(authSessionCookie, sessionToken, authTotalMs / 1000), authCookie(authChallengeCookie, '', 0)]);
+}
+
+// ---- Replacing a lost contact (Admin) ------------------------------------------------
+// An Admin who lost one of two contacts replaces it using the other: a code on the remaining contact
+// (kept in account_sessions.recovery_at, apart from checked_at, so it authorises nothing else), a notice
+// by email, 24 hours, then a fresh code there and a code on the new contact. Own routes, all under
+// /api/account/contacts/recovery: GET, POST, POST code | check | new-code | complete | cancel. Another
+// Admin: POST /api/account/members/:id/recovery/cancel. States: pending (the notice is being sent; counts
+// as nothing but the member's one place), open, cancelled, completed. The triggers in 0012 cancel a
+// pending or open request when either contact, the status, role or position changes, or any code is
+// proved on the lost contact, whichever statement does it; the writes below test the same things again.
+const authRecoveryPath = '/api/account/contacts/recovery';
+const authRecoveryWaitMs = authDayMs;
+const authRecoveryWindowMs = 7 * authDayMs;
+const authRecoverySendingMs = 5 * 60 * 1000;
+const authRecoveryRetryMs = 15 * 60 * 1000;
+const authRecoveryDayMax = 3;
+const authOtherKind = {phone: 'email', email: 'phone'};
+
+const authAdminSql = (q, id) => inviteAdmin.replace('?', () => q(id));
+// `r` is open and inside its window; ripe: the wait is over too.
+const authRecoveryLive = (q, now) => "r.state='open' AND r.opened_at>=" + q(now - authRecoveryWaitMs - authRecoveryWindowMs);
+const authRecoveryRipe = (q, now) => authRecoveryLive(q, now) + ' AND r.opened_at<=' + q(now - authRecoveryWaitMs);
+// Open but past its window, or left over from a start that never finished sending.
+const authRecoveryDead = (q, now) => "((state='open' AND opened_at<" + q(now - authRecoveryWaitMs - authRecoveryWindowMs) + ") OR (state='pending' AND created_at<=" + q(now - authRecoverySendingMs) + '))';
+// The session is live and holds a code entered in the last 15 minutes on the contact of kind `kind`.
+const authRecoveryProof = (q, s, kind, now) => 'EXISTS (SELECT 1 FROM account_sessions s WHERE s.id=' + q(s.sessionId) + ' AND s.member_id=' + q(s.memberId) + ' AND s.expires_at>' + q(now) + ' AND s.last_used_at>' + q(now - authIdleMs) +
+  ' AND s.recovery_kind=' + q(kind) + ' AND s.recovery_at>' + q(now - authCheckMs) + ' AND s.recovery_at<=' + q(now) + ')';
+// Both old contacts are exactly as they were at the start.
+const authRecoveryUnchanged = 'EXISTS (SELECT 1 FROM account_contacts l WHERE l.member_id=account_recoveries.member_id AND l.kind=account_recoveries.kind AND l.value=account_recoveries.lost_value AND l.verified_at=account_recoveries.lost_verified_at)' +
+  ' AND EXISTS (SELECT 1 FROM account_contacts o WHERE o.member_id=account_recoveries.member_id AND o.kind<>account_recoveries.kind AND o.value=account_recoveries.remaining_value AND o.verified_at=account_recoveries.remaining_verified_at)';
+
+const authRecoveryTimes = r => ({startedAt: new Date(r.opened_at).toISOString(), readyAt: new Date(r.opened_at + authRecoveryWaitMs).toISOString(),
+  expiresAt: new Date(r.opened_at + authRecoveryWaitMs + authRecoveryWindowMs).toISOString()});
+
+const authRecoveryRow = (env, memberId, now) => authSql(env, q => 'SELECT * FROM account_recoveries r WHERE r.member_id=' + q(memberId) + ' AND ' + authRecoveryLive(q, now)).first();
+
+// The member's own open request, or null.
+async function authRecoveryOwn(env, memberId) {
+  const r = await authRecoveryRow(env, memberId, Date.now());
+  return r ? {kind: r.kind, value: r.new_value, ...authRecoveryTimes(r)} : null;
+}
+
+// For the Admin member list: member id to open request, without any contact value.
+async function authRecoveryList(env) {
+  const rows = (await authSql(env, q => 'SELECT r.member_id,r.kind,r.opened_at FROM account_recoveries r WHERE ' + authRecoveryLive(q, Date.now())).all()).results || [];
+  return new Map(rows.map(r => [r.member_id, {kind: r.kind, ...authRecoveryTimes(r)}]));
+}
+
+async function authRecoveryRequest(request, env, ctx) {
+  const action = new URL(request.url).pathname.slice(authRecoveryPath.length + 1);
+  const handlers = {'': authRecoveryStart, 'code': authRecoveryCode, 'check': authRecoveryCheck, 'new-code': authRecoveryNewCode, 'complete': authRecoveryComplete, 'cancel': authRecoveryCancel};
+  if (!Object.hasOwn(handlers, action)) return json({error: 'not_found'}, 404);
+  const read = action === '' && request.method === 'GET';
+  if (!read && crossOrigin(request)) return json({error: 'origin_mismatch'}, 403);
+  if (!read && request.method !== 'POST') return json({error: 'method_not_allowed'}, 405, {Allow: action === '' ? 'GET, POST' : 'POST'});
+  if (!env.DB) return json({error: 'account_store_unavailable'}, 503);
+  try {
+    const session = await authSession(request, env);
+    if (!session) return json({error: 'unauthenticated'}, 401);
+    if (!await authSql(env, q => 'SELECT 1 AS ok WHERE ' + authAdminSql(q, session.memberId)).first()) return json({error: 'forbidden'}, 403);
+    if (read) return json({recovery: await authRecoveryOwn(env, session.memberId)});
+    const body = await authJsonBody(request, env);
+    if (body.refused) return body.refused;
+    return await handlers[action](request, env, ctx, session, body.value);
+  } catch { return json({error: 'account_store_unavailable'}, 503); }
+}
+
+// {lost, remaining} for a lost contact of `kind`, or null unless both are verified.
+async function authRecoveryPair(env, memberId, kind) {
+  const contacts = await authVerifiedContacts(env, memberId);
+  const lost = contacts.find(c => c.kind === kind), remaining = contacts.find(c => c.kind === authOtherKind[kind]);
+  return lost && remaining ? {lost, remaining} : null;
+}
+
+// Sends a code to the remaining contact. `kind` is the kind of the lost one.
+async function authRecoveryCode(request, env, ctx, session, body) {
+  if (typeof body.kind !== 'string' || !Object.hasOwn(authOtherKind, body.kind)) return json({error: 'invalid_request'}, 400);
+  const pair = await authRecoveryPair(env, session.memberId, body.kind);
+  if (!pair) return json({error: 'two_contacts_required'}, 409);
+  const reply = await authSendCode(request, env, ctx, {contact: pair.remaining, purpose: 'recovery', memberId: session.memberId, sessionId: session.sessionId});
+  return reply.status === 202 ? authReply({sent: true, kind: pair.remaining.kind}, 202, reply.headers.getSetCookie()) : reply;
+}
+
+async function authRecoveryCheck(request, env, ctx, session, body) {
+  if (!authCodeValid(body.code)) return json({error: 'invalid_request'}, 400);
+  const row = await authOwnChallenge(request, env);
+  if (!row || row.purpose !== 'recovery' || row.session_id !== session.sessionId || row.member_id !== session.memberId) return authWrongCode();
+  if (!await authCodeMatches(env, row, body.code)) return authMiss(env, row.id);
+  const contact = (await authVerifiedContacts(env, session.memberId)).find(c => c.kind === row.contact_kind);
+  if (!contact || !authEqual(await authMac(env, 'contact', contact.kind + ':' + contact.value), row.contact_mac)) return authMiss(env, row.id);
+  const now = Date.now();
+  const [claim, marked] = await env.DB.batch([
+    authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ',verified_at=' + q(now) + ' WHERE id=' + q(row.id) + ' AND used_at IS NULL AND verified_at IS NULL AND attempts<5 AND expires_at>' + q(now) +
+      " AND purpose='recovery' AND session_id=" + q(session.sessionId) + ' AND member_id=' + q(session.memberId) + ' AND ' + authAdminSql(q, session.memberId) +
+      ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.id=' + q(session.sessionId) + ' AND s.member_id=' + q(session.memberId) + ')' +
+      ' AND EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=account_challenges.member_id AND k.kind=account_challenges.contact_kind AND k.value=' + q(contact.value) + ' AND k.verified_at IS NOT NULL AND k.verified_at<=account_challenges.created_at) RETURNING id'),
+    authSql(env, q => 'UPDATE account_sessions SET recovery_at=' + q(now) + ',recovery_kind=' + q(contact.kind) + ' WHERE id=' + q(session.sessionId) + " AND EXISTS (SELECT 1 FROM account_challenges d WHERE d.purpose='recovery' AND d.session_id=account_sessions.id AND d.id=" + q(row.id) +
+      ' AND d.used_at=' + q(now) + ' AND d.verified_at=' + q(now) + ') RETURNING id')
+  ]);
+  if (!claim.results?.length || !marked.results?.length) return authMiss(env, row.id);
+  return authReply({checked: true, checkedAt: now}, 200, [authCookie(authChallengeCookie, '', 0)]);
+}
+
+// Why a write that needs the session's proof was refused (about the caller's own account only), or null.
+async function authRecoveryRefused(env, session, kind, now) {
+  if (!await authSql(env, q => "SELECT 1 AS ok FROM account_sessions s JOIN account_members m ON m.id=s.member_id WHERE m.status='active' AND s.id=" + q(session.sessionId) + ' AND s.expires_at>' + q(now) + ' AND s.last_used_at>' + q(now - authIdleMs)).first()) return json({error: 'unauthenticated'}, 401);
+  if (!await authSql(env, q => 'SELECT 1 AS ok WHERE ' + authAdminSql(q, session.memberId)).first()) return json({error: 'forbidden'}, 403);
+  if (!await authSql(env, q => 'SELECT 1 AS ok WHERE ' + authRecoveryProof(q, session, kind, now)).first()) return json({error: 'recovery_code_required'}, 403);
+  return null;
+}
+
+const authRecoveryCount = (q, scope, bucket) => "COALESCE((SELECT count FROM account_send_counts WHERE window='day' AND scope=" + q(scope) + ' AND bucket=' + q(bucket) + '),0)';
+// Adds `n` to a day counter when the condition `when(q)` holds (a function, so its values bind in order).
+const authRecoveryBump = (q, scope, bucket, n, now, when) => 'INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) SELECT ' + q(scope) + ",'day'," + [q(bucket), q(n), q(now), q(bucket + authDayMs + authHourMs)].join(',') +
+  ' WHERE ' + when(q) + ' ON CONFLICT(scope,window,bucket) DO UPDATE SET count=count+excluded.count,updated_at=excluded.updated_at';
+
+// Nobody is told whether another member holds the new contact: that is decided when its code is sent and
+// in the completing write. The row is 'pending' until the provider has accepted the whole notice.
+async function authRecoveryStart(request, env, ctx, session, body) {
+  const contact = authBodyContact(body);
+  if (!contact) return json({error: 'invalid_contact'}, 400);
+  const member = session.memberId, pair = await authRecoveryPair(env, member, contact.kind);
+  if (!pair) return json({error: 'two_contacts_required'}, 409);
+  if (pair.lost.value === contact.value) return json({error: 'same_contact'}, 409);
+  const rest = pair.remaining.kind, now = Date.now(), id = crypto.randomUUID();
+  const refused = await authRecoveryRefused(env, session, rest, now);
+  if (refused) return refused;
+  if (!authEmailReady(env)) return json({error: 'email_unavailable'}, 503);
+  const lostMac = await authMac(env, 'contact', pair.lost.kind + ':' + pair.lost.value);
+  const people = await authRecoveryPeople(env, member, [pair.lost, pair.remaining]);
+  const day = Math.floor(now / authDayMs) * authDayMs, mine = 'recovery:' + member;
+  const saved = await env.DB.batch([
+    authSql(env, q => 'DELETE FROM account_recoveries WHERE member_id=' + q(member) + ' AND ' + authRecoveryDead(q, now)),
+    authSql(env, q => 'INSERT INTO account_recoveries(id,member_id,kind,lost_value,lost_verified_at,lost_mac,remaining_value,remaining_verified_at,new_value,state,created_at) SELECT ' +
+      [q(id), 'l.member_id', 'l.kind', 'l.value', 'l.verified_at', q(lostMac), 'o.value', 'o.verified_at', q(contact.value)].join(',') + ",'pending'," + q(now) +
+      ' FROM account_contacts l JOIN account_contacts o ON o.member_id=l.member_id AND o.kind<>l.kind WHERE l.member_id=' + q(member) + ' AND l.kind=' + q(contact.kind) + ' AND l.value=' + q(pair.lost.value) + ' AND l.verified_at IS NOT NULL' +
+      ' AND o.value=' + q(pair.remaining.value) + ' AND o.verified_at IS NOT NULL AND o.verified_at<=(SELECT s.recovery_at FROM account_sessions s WHERE s.id=' + q(session.sessionId) + ')' +
+      ' AND ' + authAdminSql(q, member) + ' AND ' + authRecoveryProof(q, session, rest, now) +
+      " AND NOT EXISTS (SELECT 1 FROM account_recoveries r WHERE r.state IN ('pending','open') AND r.member_id=" + q(member) + ')' +
+      ' AND ' + authRecoveryCount(q, mine, day) + '<' + q(authRecoveryDayMax) + ' AND ' + authRecoveryCount(q, 'site:email', day) + '+' + q(people.length) + '<=' + q(authSiteEmailDayMax) + ' RETURNING id'),
+    authSql(env, q => authRecoveryBump(q, 'site:email', day, people.length, now, () => 'EXISTS (SELECT 1 FROM account_recoveries r WHERE r.id=' + q(id) + ')'))
+  ]);
+  if (!saved[1].results?.length) {
+    const why = await authRecoveryRefused(env, session, rest, now);
+    if (why) return why;
+    if (await authSql(env, q => "SELECT 1 AS ok FROM account_recoveries WHERE state IN ('pending','open') AND member_id=" + q(member)).first()) return json({error: 'request_open'}, 409);
+    if (await authSql(env, q => 'SELECT 1 AS ok WHERE ' + authRecoveryCount(q, mine, day) + '>=' + q(authRecoveryDayMax)).first()) return json({error: 'too_many_requests'}, 429);
+    if (await authSql(env, q => 'SELECT 1 AS ok WHERE ' + authRecoveryCount(q, 'site:email', day) + '+' + q(people.length) + '>' + q(authSiteEmailDayMax)).first()) return json({error: 'email_unavailable'}, 503);
+    return json({error: 'two_contacts_required'}, 409);
+  }
+  // Sent before the reply, because the answer depends on it. Refused by the provider: the row and the
+  // reserved allowance go, so nothing was written. No answer: the allowance stays spent, as the messages may have gone.
+  const told = await authRecoverySend(env, id, 'start', people, pair.lost.kind);
+  if (told !== 'sent') {
+    await env.DB.batch([
+      authSql(env, q => 'UPDATE account_send_counts SET count=max(count-' + q(told === 'refused' ? people.length : 0) + ",0) WHERE scope='site:email' AND window='day' AND bucket=" + q(day)),
+      authSql(env, q => 'DELETE FROM account_recoveries WHERE id=' + q(id))
+    ]);
+    return json({error: 'email_unavailable'}, 503);
+  }
+  const opened = Date.now();
+  const isOpen = q => "EXISTS (SELECT 1 FROM account_recoveries r WHERE r.state='open' AND r.id=" + q(id) + ')';
+  const [made] = await env.DB.batch([
+    authSql(env, q => "UPDATE account_recoveries SET state='open',opened_at=" + q(opened) + " WHERE state='pending' AND id=" + q(id) + ' AND ' + authAdminSql(q, member) + ' AND ' + authRecoveryUnchanged + ' RETURNING kind,new_value,opened_at'),
+    authSql(env, q => authRecoveryBump(q, mine, day, 1, now, isOpen)),
+    authSql(env, q => 'UPDATE account_sessions SET recovery_at=NULL,recovery_kind=NULL WHERE id=' + q(session.sessionId) + ' AND ' + isOpen(q))
+  ]);
+  const row = made.results?.[0];
+  if (!row) return json({error: 'request_cancelled'}, 409);
+  return json({recovery: {kind: row.kind, value: row.new_value, ...authRecoveryTimes(row)}}, 201);
+}
+
+// Who is told: {to, name} for every other active Admin with a verified email, and the member's own old
+// contacts that are emails (the remaining one, the lost one; name null). Each address once.
+async function authRecoveryPeople(env, memberId, oldContacts) {
+  const others = (await env.DB.prepare("SELECT DISTINCT c.value FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE c.kind='email' AND c.verified_at IS NOT NULL AND m.status='active' AND m.role='admin' AND m.id<>?").bind(memberId).all()).results || [];
+  const own = oldContacts.filter(c => c.kind === 'email').map(c => c.value);
+  const member = await env.DB.prepare("SELECT COALESCE(NULLIF(profile_name,''),name) AS name FROM account_members WHERE id=?").bind(memberId).first();
+  // Only letters, spaces, apostrophes and hyphens of a name, so a name cannot carry a link or look like a code.
+  const name = (member?.name || '').replace(/[^\p{L}\p{M}' -]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'without a name';
+  return [...own.map(to => ({to, name: null})), ...others.map(o => o.value).filter(to => !own.includes(to)).map(to => ({to, name}))];
+}
+
+function authRecoveryText(stage, kind, name) {
+  const what = kind === 'phone' ? 'phone number' : 'email address';
+  if (name === null) {
+    return stage === 'start'
+      ? 'Someone signed in to your Mitzvah Tank account asked to replace its ' + what + ', saying it is lost. It can be completed after 24 hours, for 7 days. If this was not you, or you still have it, sign in the usual way with the old ' + what + ', which cancels the request, or cancel it in My account.'
+      : 'The ' + what + ' of your Mitzvah Tank account has been replaced, and every other device was signed out. If this was not you, tell another Admin at once.';
+  }
+  return stage === 'start'
+    ? 'The Admin ' + name + ' asked to replace a lost ' + what + ' on Mitzvah Tank. It can be completed after 24 hours, for 7 days. If you are not sure it is really them, ask them in person, or sign in the usual way and cancel it in Members.'
+    : 'The ' + what + ' of the Admin ' + name + ' on Mitzvah Tank has been replaced. If you are not sure it was really them, sign in the usual way and revoke their access in Members.';
+}
+
+// One call to Resend's batch endpoint, one message per person. 'sent' (accepted), 'refused' (an error
+// answer) or 'unknown' (no answer). Like authSendEmail it never logs or returns an error text.
+async function authRecoverySend(env, id, stage, people, kind) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), authEmailTimeoutMs);
+  try {
+    const response = await fetch('https://api.resend.com/emails/batch', {
+      method: 'POST',
+      redirect: 'manual',
+      signal: abort.signal,
+      headers: {'Authorization': 'Bearer ' + env.FIELD_EMAIL_API_KEY, 'Content-Type': 'application/json', 'Idempotency-Key': 'mt-recovery-' + id + '-' + stage},
+      body: JSON.stringify(people.map(p => ({from: env.FIELD_EMAIL_FROM, to: [p.to],
+        subject: stage === 'start' ? 'Request to replace an Admin contact' : 'An Admin contact was replaced', text: authRecoveryText(stage, kind, p.name)})))
+    });
+    return response.ok ? 'sent' : 'refused';
+  } catch {
+    return 'unknown';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The notice after completion. The replacement already stands, so a failure never undoes it: whoever
+// claims the attempt (at most one per 15 minutes) tries, and the minute job tries again until it is
+// accepted or 7 days have passed. The daily email allowance is taken once, on the first attempt that fits.
+async function authRecoveryDone(env, id) {
+  if (!authEmailReady(env)) return;
+  const now = Date.now(), day = Math.floor(now / authDayMs) * authDayMs;
+  const row = (await authSql(env, q => 'UPDATE account_recoveries SET notice_tried_at=' + q(now) + " WHERE state='completed' AND notice_sent_at IS NULL AND id=" + q(id) + ' AND (notice_tried_at IS NULL OR notice_tried_at<=' + q(now - authRecoveryRetryMs) + ') RETURNING *').all()).results?.[0];
+  if (!row) return;
+  const people = await authRecoveryPeople(env, row.member_id, [{kind: row.kind, value: row.lost_value}, {kind: authOtherKind[row.kind], value: row.remaining_value}]);
+  if (!row.notice_counted) {
+    // Only the holder of this attempt gets here, so notice_counted=1 in the second statement is this call's own.
+    const [counted] = await env.DB.batch([
+      authSql(env, q => 'UPDATE account_recoveries SET notice_counted=1 WHERE id=' + q(id) + ' AND notice_counted=0 AND ' + authRecoveryCount(q, 'site:email', day) + '+' + q(people.length) + '<=' + q(authSiteEmailDayMax) + ' RETURNING id'),
+      authSql(env, q => authRecoveryBump(q, 'site:email', day, people.length, now, () => 'EXISTS (SELECT 1 FROM account_recoveries r WHERE r.notice_counted=1 AND r.id=' + q(id) + ')'))
+    ]);
+    if (!counted.results?.length) return;
+  }
+  if (await authRecoverySend(env, id, 'done', people, row.kind) === 'sent') await env.DB.prepare('UPDATE account_recoveries SET notice_sent_at=? WHERE id=?').bind(Date.now(), id).run();
+}
+
+async function authRecoveryRetry(env, now) {
+  if (!authEmailReady(env)) return;
+  const due = (await env.DB.prepare("SELECT id FROM account_recoveries WHERE state='completed' AND notice_sent_at IS NULL AND (notice_tried_at IS NULL OR notice_tried_at<=?) LIMIT 5").bind(now - authRecoveryRetryMs).all()).results || [];
+  for (const row of due) await authRecoveryDone(env, row.id);
+}
+
+// Sends a code to the new contact once the wait is over. Held by someone else: the same reply, no code.
+async function authRecoveryNewCode(request, env, ctx, session) {
+  const now = Date.now(), row = await authRecoveryRow(env, session.memberId, now);
+  if (!row) return json({error: 'no_open_request'}, 409);
+  if (row.opened_at > now - authRecoveryWaitMs) return json({error: 'too_early'}, 409);
+  const refused = await authRecoveryRefused(env, session, authOtherKind[row.kind], now);
+  if (refused) return refused;
+  return authSendCode(request, env, ctx, {contact: {kind: row.kind, value: row.new_value}, purpose: 'recovery_new', memberId: session.memberId, sessionId: session.sessionId});
+}
+
+// The replacement. Every condition is in the first UPDATE; the rest of the batch (one transaction) hangs
+// on the random receipt only that UPDATE stores. The triggers see the row completed and leave it alone.
+async function authRecoveryComplete(request, env, ctx, session, body) {
+  if (!authCodeValid(body.code)) return json({error: 'invalid_request'}, 400);
+  const member = session.memberId, now = Date.now(), row = await authRecoveryRow(env, member, now);
+  if (!row) return json({error: 'no_open_request'}, 409);
+  if (row.opened_at > now - authRecoveryWaitMs) return json({error: 'too_early'}, 409);
+  const rest = authOtherKind[row.kind], contact = {kind: row.kind, value: row.new_value};
+  const refused = await authRecoveryRefused(env, session, rest, now);
+  if (refused) return refused;
+  const challenge = await authOwnChallenge(request, env);
+  if (!challenge || challenge.purpose !== 'recovery_new' || challenge.session_id !== session.sessionId || challenge.member_id !== member) return authWrongCode();
+  const newMac = await authMac(env, 'contact', contact.kind + ':' + contact.value), lostMac = await authMac(env, 'contact', row.kind + ':' + row.lost_value);
+  if (!authEqual(challenge.contact_mac, newMac) || !await authCodeMatches(env, challenge, body.code)) return authMiss(env, challenge.id);
+  const receipt = crypto.randomUUID();
+  const done = q => "EXISTS (SELECT 1 FROM account_recoveries d WHERE d.state='completed' AND d.id=" + q(row.id) + ' AND d.receipt=' + q(receipt) + ')';
+  const result = await env.DB.batch([
+    authSql(env, q => "UPDATE account_recoveries SET state='completed',completed_at=" + q(now) + ',receipt=' + q(receipt) + ' WHERE id=' + q(row.id) + ' AND member_id=' + q(member) +
+      ' AND kind=' + q(row.kind) + ' AND new_value=' + q(contact.value) + ' AND lost_mac=' + q(lostMac) + ' AND id IN (SELECT r.id FROM account_recoveries r WHERE ' + authRecoveryRipe(q, now) + ')' +
+      ' AND ' + authAdminSql(q, member) + ' AND ' + authRecoveryUnchanged + ' AND ' + authRecoveryProof(q, session, rest, now) + ' AND ' + authFreeSql(q, contact, member) +
+      " AND EXISTS (SELECT 1 FROM account_challenges h WHERE h.purpose='recovery_new' AND h.id=" + q(challenge.id) + ' AND h.session_id=' + q(session.sessionId) + ' AND h.member_id=' + q(member) + ' AND h.contact_mac=' + q(newMac) +
+      ' AND h.browser_mac=' + q(challenge.browser_mac) + ' AND h.code_mac=' + q(challenge.code_mac) + ' AND h.used_at IS NULL AND h.verified_at IS NULL AND h.attempts<5 AND h.expires_at>' + q(now) + ') RETURNING id'),
+    authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ',verified_at=' + q(now) + ' WHERE id=' + q(challenge.id) + ' AND ' + done(q)),
+    authSql(env, q => 'UPDATE account_contacts SET value=' + q(contact.value) + ',verified_at=' + q(now) + ',created_at=' + q(now) + ',link_hash=NULL,link_expires_at=NULL WHERE member_id=' + q(member) + ' AND kind=' + q(contact.kind) + ' AND ' + done(q)),
+    ...(contact.kind === 'email' ? [authSql(env, q => 'UPDATE account_members SET email=' + q(contact.value) + ' WHERE id=' + q(member) + ' AND ' + done(q))] : []),
+    authSql(env, q => 'DELETE FROM account_sessions WHERE member_id=' + q(member) + ' AND id<>' + q(session.sessionId) + ' AND ' + done(q)),
+    authSql(env, q => 'UPDATE account_sessions SET recovery_at=NULL,recovery_kind=NULL,checked_at=NULL WHERE id=' + q(session.sessionId) + ' AND ' + done(q)),
+    authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ' WHERE used_at IS NULL AND member_id=' + q(member) + ' AND ' + done(q))
+  ]);
+  if (!result[0].results?.length) {
+    const still = await authRecoveryRow(env, member, now);
+    if (!still || still.id !== row.id) return json({error: 'no_open_request'}, 409);
+    if (still.opened_at > now - authRecoveryWaitMs) return json({error: 'too_early'}, 409);
+    const why = await authRecoveryRefused(env, session, rest, now);
+    if (why) return why;
+    const free = await authSql(env, q => 'SELECT 1 AS free WHERE ' + authFreeSql(q, contact, member)).first();
+    return free ? authMiss(env, challenge.id) : json({error: 'contact_unavailable'}, 409);
+  }
+  const notify = () => authRecoveryDone(env, row.id).catch(() => {});
+  if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(new Promise(resolve => setTimeout(resolve, 0)).then(notify));
+  else await notify();
+  return authReply({completed: true}, 200, [authCookie(authChallengeCookie, '', 0)]);
+}
+
+const authRecoveryCancelSql = (q, member, now) => "UPDATE account_recoveries SET state='cancelled' WHERE member_id=" + q(member) + " AND state IN ('pending','open') AND NOT " + authRecoveryDead(q, now);
+
+// The member, from any of their sessions, without a code.
+async function authRecoveryCancel(request, env, ctx, session) {
+  const gone = (await authSql(env, q => authRecoveryCancelSql(q, session.memberId, Date.now()) + ' RETURNING id').all()).results?.[0];
+  return gone ? json({cancelled: true}) : json({error: 'no_open_request'}, 409);
+}
+
+// Any other Admin, with the normal extra check.
+async function authRecoveryAdminCancel(request, env) {
+  const match = /^\/api\/account\/members\/([a-f\d-]{36})\/recovery\/cancel$/.exec(new URL(request.url).pathname);
+  if (!match) return json({error: 'not_found'}, 404);
+  if (request.method !== 'POST') return json({error: 'method_not_allowed'}, 405, {Allow: 'POST'});
+  if (crossOrigin(request)) return json({error: 'origin_mismatch'}, 403);
+  if (!env.DB) return json({error: 'account_store_unavailable'}, 503);
+  try {
+    const session = await authSession(request, env);
+    if (!session) return json({error: 'unauthenticated'}, 401);
+    const isAdmin = () => authSql(env, q => 'SELECT 1 AS ok WHERE ' + authAdminSql(q, session.memberId)).first();
+    if (!await isAdmin()) return json({error: 'forbidden'}, 403);
+    if (!authRecent(session)) return json({error: 'check_required'}, 403);
+    const target = match[1], now = Date.now();
+    if (target === session.memberId) return json({error: 'own_request'}, 403);
+    const gone = (await authSql(env, q => authRecoveryCancelSql(q, target, now) + ' AND ' + authAdminSql(q, session.memberId) +
+      ' AND EXISTS (SELECT 1 FROM account_sessions s WHERE s.id=' + q(session.sessionId) + ' AND s.member_id=' + q(session.memberId) + ' AND s.checked_at>' + q(now - authCheckMs) + ') RETURNING id').all()).results?.[0];
+    if (gone) return json({cancelled: true});
+    const fresh = await authSession(request, env);
+    if (!fresh) return json({error: 'unauthenticated'}, 401);
+    if (!await isAdmin()) return json({error: 'forbidden'}, 403);
+    if (!authRecent(fresh)) return json({error: 'check_required'}, 403);
+    const member = await env.DB.prepare('SELECT 1 AS ok FROM account_members WHERE id=?').bind(target).first();
+    return json({error: member ? 'no_open_request' : 'not_found'}, member ? 409 : 404);
+  } catch { return json({error: 'account_store_unavailable'}, 503); }
 }
 
 // Run in the same batch as a revocation: no session, contact link or outstanding code survives it.
