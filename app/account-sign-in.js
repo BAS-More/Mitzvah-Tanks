@@ -107,6 +107,7 @@ function accountSignInSay(text) { const node = document.getElementById('signin-s
 function accountSignInRender(options = {}) {
   accountSignInStopTimer();
   if (typeof accountRecoveryForget === 'function') accountRecoveryForget();
+  accountSignInForgetContacts();
   accountSignInInvite = options.inviteToken || '';
   accountSignInLink = options.linkToken || '';
   accountSignInVerified = options.onVerified || null;
@@ -287,18 +288,28 @@ function accountSignInCheckPrompt() {
 
 // ---- My account: contacts ----
 let accountSignInKnown = [];
+let accountSignInKnownFor = '';   // the account id the list above was loaded for
+// The contacts last loaded for the person signed in now; nothing for anyone else.
+function accountSignInContactsNow() { return account && accountSignInKnownFor === account.id ? accountSignInKnown : []; }
+function accountSignInForgetContacts(emptyBox = false) {
+  accountSignInKnown = []; accountSignInKnownFor = '';
+  const box = emptyBox ? document.querySelector('[data-account-contacts]') : null;
+  if (box) box.replaceChildren();
+}
 async function accountSignInFillContacts(focusForm = false) {
   const back = focusKeeper();
   const box = document.querySelector('[data-account-contacts]');
   if (!box || !account) return;
+  const who = account.id;
   let contacts;
   try { contacts = await accountSignInReadContacts(); }
   catch {
-    if (box.isConnected) { box.replaceChildren(); accountSignInContactsSay('Your contacts could not be loaded. Reload to try again.'); }
+    if (account?.id === who) accountSignInForgetContacts();
+    if (box.isConnected && account?.id === who) { box.replaceChildren(); accountSignInContactsSay('Your contacts could not be loaded. Reload to try again.'); }
     return;
   }
-  if (!box.isConnected) return;
-  accountSignInKnown = contacts;
+  if (!box.isConnected || account?.id !== who) return;   // a late answer for someone who has since signed out
+  accountSignInKnown = contacts; accountSignInKnownFor = who;
   box.replaceChildren();
   const list = accountSignInEl('dl', '', {class: 'account-data'});
   for (const [kind, label] of [['phone', 'Phone'], ['email', 'Email']]) {
@@ -338,7 +349,7 @@ async function accountSignInAddContact(form) {
   const button = form.querySelector('button');
   if (!value || button.disabled) return;
   button.disabled = true;
-  const replacing = accountSignInKnown.some(c => c.kind === kind);
+  const replacing = accountSignInContactsNow().some(c => c.kind === kind);
   accountSignInContactsSay('');
   const back = focusKeeper();
   const problem = await accountSignInContactAsk(kind, value);

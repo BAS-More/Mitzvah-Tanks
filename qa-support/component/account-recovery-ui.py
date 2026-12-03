@@ -94,6 +94,13 @@ class World:
             self.checked = self.checked or ok
             return self.say(r, 200 if ok else 401, {'checked': True, 'checkedAt': self.now} if ok else {'error': 'wrong_or_expired_code'})
         if uri == '/api/account/contacts' and method == 'GET':
+            if self.script.get('contacts'):
+                item = self.script['contacts'].pop(0)
+                if item == 'abort':
+                    return r.abort()
+                if item == 'hold':
+                    self.held['contacts'] = r
+                    return
             return self.say(r, 200, {'contacts': [dict(c) for c in self.contacts], 'checkedAt': None, 'checkRecent': False})
         if uri == '/api/account/positions':
             return self.say(r, 200, {'features': [], 'positions': [{'id': n, 'name': n.title(), 'baseRole': n, 'builtin': True, 'version': 1, 'tank': '', 'grants': {}} for n in ('admin', 'organiser', 'driver', 'bochur')]})
@@ -856,6 +863,68 @@ with sync_playwright() as pw:
         ck('a session that ended leaves no recovery screen', w.pg.get_by_text('Contact replacement').count() == 0)
         w.close()
     scenario(poll_ends)
+
+    # ===================================================================== contacts belong to one account
+    A_PHONE, A_MAIL = '61412345678', 'admin@example.invalid'
+
+    def switch_to_bee(w):
+        w.admin = {**w.admin, 'id': 'b1', 'subject': 'member:b1', 'name': 'Bee Person', 'email': 'bee@example.invalid'}
+        w.contacts = [{'kind': 'phone', 'value': '61411111111', 'verified': True}, {'kind': 'email', 'value': 'bee@example.invalid', 'verified': True}]
+        w.pg.evaluate("window.dispatchEvent(new Event('focus'))")
+
+    def other_account_failed_fetch():
+        w = World(b).home().account()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('+' + A_PHONE)
+        expect(lost_button(w, 'phone')).to_be_visible()
+        w.script['contacts'] = ['abort']
+        switch_to_bee(w)
+        w.account()
+        expect(w.pg.get_by_text('Your contacts could not be loaded')).to_be_visible()
+        t = w.pg.evaluate("document.body.innerText")
+        at = [t[max(0, t.find(x) - 60):t.find(x) + 40] for x in (A_PHONE, A_MAIL) if x in t]
+        ck("A's contacts are not shown to B when B's contacts could not be loaded", not at, at)
+        ck("A's contacts are not offered as lost to B", w.pg.get_by_role('button', name=re.compile('^I have lost this contact')).count() == 0)
+        w.close()
+    scenario(other_account_failed_fetch)
+
+    def late_answer_of_the_first():
+        w = World(b)
+        w.script['contacts'] = ['hold']
+        w.home()
+        w.pg.wait_for_timeout(200)
+        ck('the first answer is still on its way', 'contacts' in w.held)
+        switch_to_bee(w)
+        w.account()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('61411111111')
+        w.release('contacts', 200, {'contacts': [{'kind': 'phone', 'value': A_PHONE, 'verified': True}, {'kind': 'email', 'value': A_MAIL, 'verified': True}], 'checkedAt': None, 'checkRecent': False})
+        w.pg.wait_for_timeout(300)
+        t = w.text('[data-account-contacts]')
+        ck("a late answer for A does not replace B's contacts", A_PHONE not in t and A_MAIL not in t and '61411111111' in t, t)
+        w.close()
+    scenario(late_answer_of_the_first)
+
+    def after_completion():
+        w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+        w.tick(1000)
+        w.account()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('+' + A_PHONE)
+        w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+        w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+        w.pg.get_by_label('6-digit code').fill('111111')
+        w.pg.get_by_role('button', name='Check code').click()
+        w.pg.get_by_label('6-digit code').fill('222 222')
+        w.script['contacts'] = ['hold']
+        w.pg.get_by_role('button', name='Complete replacement').click()
+        w.pg.wait_for_timeout(500)
+        ck('the contacts are read again after completion', 'contacts' in w.held)
+        t = w.pg.evaluate("document.body.innerText")
+        ck('the replaced contact is not listed while the new list is loading', A_PHONE not in t, t[:300])
+        ck('and the lost-contact buttons are not offered from the old list', w.pg.get_by_role('button', name=re.compile('^I have lost this contact')).count() == 0)
+        w.release('contacts', 200, {'contacts': [dict(c) for c in w.contacts], 'checkedAt': None, 'checkRecent': False})
+        w.account() if not w.pg.locator('[data-account-contacts]').is_visible() else None
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('+61400000099')
+        w.close()
+    scenario(after_completion)
     b.close()
 
 print('checks passed: %d, failed: %d' % (passed[0], len(fails)))

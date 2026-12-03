@@ -108,7 +108,7 @@ function accountRecoveryAdmin() { return typeof currentAdmin === 'function' && c
 function accountRecoveryOnline() { return navigator.onLine !== false; }
 // Both contacts verified, or null.
 function accountRecoveryContacts() {
-  const find = kind => accountSignInKnown.find(c => c.kind === kind && c.verified);
+  const find = kind => accountSignInContactsNow().find(c => c.kind === kind && c.verified);
   const phone = find('phone'), email = find('email');
   return phone && email ? {phone, email} : null;
 }
@@ -237,7 +237,7 @@ function accountRecoveryOpenNode(open, ready, flow) {
 // ---- the steps ----
 function accountRecoveryFlowNodes(flow) {
   const kind = flow.lost, rest = accountRecoveryOther(kind);
-  const shownOf = which => { const c = accountSignInKnown.find(x => x.kind === which); return c ? accountRecoveryShowValue(which, c.value) : ''; };
+  const shownOf = which => { const c = accountSignInContactsNow().find(x => x.kind === which); return c ? accountRecoveryShowValue(which, c.value) : ''; };
   const remaining = shownOf(rest), lostShown = shownOf(kind);
   const open = accountRecoveryOpen, newWord = accountRecoveryWord(kind), newShown = open ? accountRecoveryShowValue(open.kind, open.value) : '';
   const leave = accountRecoveryNode('button', {type: 'button', 'data-recovery-leave': '', 'data-recovery-key': 'leave'}, flow.mode === 'start' ? 'Cancel' : 'Not now');
@@ -456,6 +456,7 @@ async function accountRecoveryComplete(form) {
   const done = accountRecoveryOpen;
   accountRecoveryLeave();
   accountRecoveryOpen = null;
+  accountSignInForgetContacts(true);   // the old contact must not stay on screen while the list is read again
   accountRecoveryNote = {where: 'banner', focus: true, announce: false,
     text: 'Your ' + accountRecoveryWord(done?.kind || flow.lost) + ' was replaced' + (done ? ' with ' + accountRecoveryShowValue(done.kind, done.value) : '') + '. Your other devices were signed out; this one stays signed in.'};
   // The page is read again so My account shows the new contact; the note appears with it and takes focus.
@@ -517,6 +518,7 @@ function accountRecoveryForget() {
   accountRecoveryLeave();
   accountRecoveryOpen = null;
   accountRecoveryNote = null;
+  accountSignInForgetContacts();
 }
 
 // ---- the member list (another Admin's open request) ----
