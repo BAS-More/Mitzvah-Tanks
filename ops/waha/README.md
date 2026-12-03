@@ -6,7 +6,7 @@ This kit links one dedicated WhatsApp account to an existing Linux host. WAHA ru
 
 Use an existing Linux amd64 or arm64 machine with persistent storage, Python 3.9+, systemd user services, OpenSSL for the tests, and either rootless Podman or Docker Engine 28+ on a local Unix socket. Run the kit under one dedicated service account in a stable checkout. Check available capacity before starting the image. The connector review uses two vCPUs and 4 GB RAM as its planning figure.
 
-Prepare the Fieldbook machine endpoint at `https://<relay-origin>/api/linked-device/relay`. The admin creates a high-entropy relay token in the existing secret manager. Configure that exact HTTPS origin, the dedicated sending number, the approved test recipients and the same token at the Worker. Start with sending disabled locally. The Worker’s configuration and member opt-in process are documented in the [pilot instructions](../../docs/validation/WHATSAPP-PILOT.md).
+Prepare the Fieldbook machine endpoint at `https://<relay-origin>/api/linked-device/relay`. The admin creates a high-entropy relay token in the existing secret manager. Configure that exact HTTPS origin, the dedicated sending number, the approved test recipients and the same token at the Worker. Start with sending disabled locally. With phone and email sign-in the site is public, so this endpoint has no ChatGPT gate and needs no `sitesToken`. That is NOT YET VERIFIED on a hosted public site. A private ChatGPT Site, the older mode, does need it (see section 2). The Worker’s configuration and member opt-in process are documented in the [pilot instructions](../../docs/validation/WHATSAPP-PILOT.md).
 
 Run from the project checkout on the approved Linux host.
 
@@ -16,7 +16,7 @@ python3 ops/waha/host.py init
 python3 ops/waha/host.py up
 ```
 
-`init` prompts privately for the relay token and creates a separate local WAHA API credential. It saves both in the service account’s mode-0600 configuration at `~/.local/state/mitzvah-waha/relay.json` inside a mode-0700 directory. Supply real numbers only for the approved phone pilot, with the country code and digits. `up` is the first command that pulls a container and changes the host. It creates one private container network, the session volume `mitzvah-waha-pilot-sessions`, and a named container. Repeating the command checks the existing container before starting it.
+`init` prompts privately for the relay token, then for an optional Sites bypass token, then for an optional sign-in code token (see "Sign-in codes through this relay"), and creates a separate local WAHA API credential. It saves them in the service account’s mode-0600 configuration at `~/.local/state/mitzvah-waha/relay.json` inside a mode-0700 directory. Supply real numbers only for the approved phone pilot, with the country code and digits. `up` is the first command that pulls a container and changes the host. It creates one private container network, the session volume `mitzvah-waha-pilot-sessions`, and a named container. Repeating the command checks the existing container before starting it.
 
 ## 2. Pair the dedicated phone in person
 
@@ -41,7 +41,7 @@ python3 ops/waha/relay.py --once
 
 `status` prints the session state and aggregate outbound counts. `--once` checks the actual GOWS engine, message-store configuration, expected phone and empty callback list. With local sends disabled it still imports eligible inbound verification messages, opt-outs and receipts.
 
-If the endpoint is a private ChatGPT Site, `init` also accepts that site’s bypass token as `sitesToken`. The relay sends it to the Worker origin only, never to WAHA. This path is untested on a real site. [Sites test](../../docs/validation/SITES-TEST.md)
+In the older private-Site mode, where the endpoint is a private ChatGPT Site, `init` also accepts that site’s bypass token as `sitesToken`. The relay sends it to the Worker origin only, never to WAHA. This path is untested on a real site. Do not set it for a public site. [Sites test](../../docs/validation/SITES-TEST.md)
 
 ## 3. Start the relay after reboot
 
@@ -76,15 +76,19 @@ Setting `enableSends` back to `false` pauses new local claims while preserving i
 
 ## Sign-in codes through this relay
 
-The sign-in feature adds a second job type for six-digit sign-in codes. The Worker queues each code and the relay claims it. The bullets below state what the code at d5942d4 does (`ops/waha/relay.py`, `worker/auth.mjs`). Delivery through WAHA has not been verified on a real device.
+The sign-in feature adds a second job type for six-digit sign-in codes. The Worker queues each code and the relay claims it. The bullets below state what the code does (`ops/waha/relay.py`, `worker/auth.mjs`). Delivery through WAHA has not been verified on a real device.
 
-- The relay claims codes with the `codeToken` in `relay.json`. The Worker requires `FIELD_AUTH_RELAY_TOKEN` to be at least 32 characters and different from `FIELD_AUTH_SECRET` and every other token (`worker/auth.mjs`).
+- The relay claims codes with the `codeToken` in `relay.json`. It must equal the Worker's `FIELD_AUTH_RELAY_TOKEN`, which must be at least 32 characters and differ from `FIELD_AUTH_SECRET` and every other token (`worker/auth.mjs`). A mismatch gets HTTP 403 `unauthorised_relay` and is not silent: the relay prints `Code step failed (HTTP 403)` in its full pass, or `Relay unavailable (HTTP 403)` in the 5-second code pass.
+- The relay refuses its whole `relay.json`, so reminders stop as well, if `codeToken` is shorter than 32 printable characters or equals `relayToken`, `wahaKey` or `sitesToken`, or if `enableCodes` is `true` without a `codeToken` (`code_settings` in `ops/waha/relay.py`).
 - The relay sends only codes that match six digits (`ops/waha/relay.py:27`), using one fixed text (`CODE_TEXT`, line 28).
-- Code sending is off unless `enableCodes` is `true` in `relay.json` (`ops/waha/relay.py:420`). The Worker also needs `FIELD_AUTH_ENABLE_WHATSAPP` set to `true`.
-- The relay stops at 30 code messages in any rolling hour, counted from its own `codes` table (`CODE_HOURLY_CAP`, `ops/waha/relay.py:29`).
-- Use a dedicated sender. Do not use a personal number. NOT YET VERIFIED (Task 7).
+- Code sending is off unless `enableCodes` is `true` in `relay.json` (`ops/waha/relay.py:420`). The Worker also needs `FIELD_AUTH_ENABLE_WHATSAPP` set to `true`, and offers WhatsApp only while the relay's check-in is paired, reports codes and is under 60 seconds old.
+- To enable codes on a new host, run `python3 ops/waha/host.py init`. It asks for a code token (hidden) and saves `codeToken` with `enableCodes` set to `false`. Then edit `relay.json` by hand and set `enableCodes` to `true`. The relay rereads the file every poll.
+- `init` refuses to run when `relay.json` already exists. On an existing host, edit `relay.json` by hand: add `codeToken` and set `enableCodes` to `true`. Keep the file's mode at 0600 and never write the token in a chat or in Git.
+- Deploy the Worker with this feature before you turn `enableCodes` on. A relay that reports `codes` to an older Worker is rejected with HTTP 400 `invalid_heartbeat`, which, by reading the code, stops the reminder pass. This was traced from the code and has not been run.
+- The relay stops at 30 code messages in any rolling hour, counted from its own `codes` table (`CODE_HOURLY_CAP`, `ops/waha/relay.py:29`). Every reserved attempt counts toward the 30, whether it ended accepted, failed or unknown.
+- Use a dedicated sender. Do not use a personal number. NOT YET VERIFIED. This is operator practice and no code checks it.
 - The Worker returns the plaintext code to the relay in the claim reply (`{job: {id, phone, code}}`). So the relay host, its token and the linked WhatsApp account can all see live codes. Protect the host as described above.
-- If the relay is down, phone sign-in points people to email. Email sign-in still works. NOT YET VERIFIED (Tasks 4 and 7).
+- If the relay is down or unpaired, phone sign-in answers `whatsapp_unavailable` and points people to email. Email sign-in still works. An Admin with only an email and with WhatsApp on is then limited to My account. NOT YET VERIFIED with a real outage.
 
 ## Pinned images and checks
 

@@ -23,14 +23,14 @@ Seven of the original 25 unfinished items meet their requested behaviour with lo
 
 ### Phone and email sign-in (not merged)
 
-Phone and email sign-in is built locally on branch `feat/phone-email-sign-in`, head `7f7450c`. It is not merged into main, and no remote branch exists. Parts are NOT YET VERIFIED (Tasks 4 to 7). Publishing steps are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
+Phone and email sign-in: the server is on branch `feat/phone-email-sign-in` and the screens are on the separate, unmerged branch `feat/sign-in-screens`. Neither is merged into main. The server review left one test-only issue open, and its fix is not reviewed yet. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. Publishing steps, including the repair an upgraded database needs, are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
 
 ### Inputs required for a field sign-off
 
 | Owner | Supply or decide |
 | --- | --- |
 | Avi and the responsible organisation | [Decisions of 3 December 2026](../owner-decisions.md). **06** and **19** need no further build. **23** Set the 12-month storage lifecycle and evidence-hold responsibilities. **50** Accept the rollout and security checks before any public access. [Partner decision](../external-organisations-decision.md) |
-| Hosting operator | An approved private staff deployment, first Admin identity, community D1 and private R2, and a separate approved HTTPS visitor origin with the same D1. Confirm community name, timezone, locale, currency, cutoff and monitoring owner. Provision a minute scheduler by cron or protected jobs endpoint. [Community runbook](../community-operations.md) |
+| Hosting operator | An approved staff deployment (public for sign-in by code, with its D1 and R2 private), first Admin email, and a separate approved HTTPS visitor origin with the same D1. Confirm community name, timezone, locale, currency, cutoff and monitoring owner. Provision a minute scheduler by cron or protected jobs endpoint. [Community runbook](../community-operations.md) |
 | WhatsApp host operator and participants | Approved amd64/arm64 Linux host with persistent storage, systemd, Podman or supported Docker, a private HTTPS machine endpoint, shared relay credential in secret management, dedicated WhatsApp handset and number, and opt-in test recipients. Qualify the pinned WAHA engine, pairing/restart, closed-app pickup, delivery receipts, quoted acknowledgement, SOS and STOP. [Host kit](../../ops/waha/README.md) · [Phone pilot](../validation/WHATSAPP-PILOT.md) |
 | Microsoft 365 administrator | Authorised tenant, scoped app registration and secret, drive/folder IDs, permitted transfer hosts and separately retained archive-session encryption key. Qualify an interrupted real walkaround upload and compare the retrieved original. [Archive runbook](../field-media-archive.md) |
 | Fleet and finance leads | Two suitable fleet phones, consensual GPS and a pilot route, authorised staff profiles, real licence/agency evidence, and permission to test the cameras. Check QR, offline replay, lock/reconnect behaviour, keys, photos/receipts and stock. Finance records the actual payment through its existing banking process. [Acceptance register](../validation/FIELD-PILOT.md) |
