@@ -27,7 +27,7 @@ try {
   assert.equal((await dispatch('incorrect')).status, 403);
   const dispatchResponse = await dispatch(jobsToken);
   assert.equal(dispatchResponse.status, 200);
-  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok', signin:'ok'});
+  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok', signin:'ok', recovery:'ok'});
   const failedJobs = await dispatch(jobsToken, {...jobsEnv, DB:{prepare(){throw Error('test DB unavailable');}}});
   assert.equal(failedJobs.status, 503);
   const failedBody = (await failedJobs.json()).jobs;

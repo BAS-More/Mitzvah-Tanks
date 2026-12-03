@@ -868,7 +868,7 @@ await t('the jobs endpoint runs cleanup as the "signin" job',async()=>{
   clock=T0;const h=wHost({FIELD_JOBS_TOKEN:'jobs-token-'+'j'.repeat(30)});
   h.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES('gone','signin','email','x','m1','b','c',1,2)").run();
   const r=await W.default.fetch(new Request('https://mitzvah.test/api/v1/jobs/tick',{method:'POST',headers:{Authorization:'Bearer '+h.env.FIELD_JOBS_TOKEN}}),h.env,wPending());
-  const body=await r.json();assert.equal(body.jobs.signin,'ok',JSON.stringify(body));assert.deepEqual(Object.keys(body.jobs).sort(),['archive','messaging','reminders','signin']);
+  const body=await r.json();assert.equal(body.jobs.signin,'ok',JSON.stringify(body));assert.deepEqual(Object.keys(body.jobs).sort(),['archive','messaging','recovery','reminders','signin']);
   assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE id='gone'"),0);
 });
 

@@ -46,6 +46,7 @@ export async function accountRequest(req, env) {
   const path = new URL(req.url).pathname;
   const item = /^\/api\/account\/members\/([a-f\d-]{36})$/.exec(path);
   const members = path==='/api/account/members';
+  if (/^\/api\/account\/members\/[^/]+\/recovery\/cancel$/.test(path)) return authRecoveryAdminCancel(req,env);
   if (!members && !item && path!=='/api/account/session') return json({error:'not_found'},404);
   if (req.method!=='GET' && crossOrigin(req)) return json({error:'origin_mismatch'},403);
   if (!env.DB) return json({error:'account_store_unavailable'},503);
@@ -54,14 +55,16 @@ export async function accountRequest(req, env) {
     if (!actor) return json({error:'unauthenticated'},401);
     if (path==='/api/account/session') {
       if (req.method!=='GET') return json({error:'method_not_allowed'},405,{Allow:'GET'});
-      return json({account:actor});
+      const recovery=actor.role==='admin'?await authRecoveryOwn(env,actor.id):null;
+      return json({account:actor,...(recovery?{recovery}:{})});
     }
     if (actor.status!=='active' || actor.role!=='admin' || actor.positionId!=='admin') return json({error:'forbidden'},403);
     const activeAdmin = "EXISTS (SELECT 1 FROM account_members AS actor WHERE actor.id=? AND actor.status='active' AND actor.role='admin' AND (actor.position_id IS NULL OR actor.position_id='admin'))";
     if (members && req.method==='GET') {
       const list=await env.DB.prepare('SELECT '+accountPublicFields+' FROM account_members WHERE '+activeAdmin+
         " ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, name COLLATE NOCASE, id").bind(actor.id).all();
-      return json({members:list.results});
+      const recoveries=list.results.length?await authRecoveryList(env):new Map();
+      return json({members:list.results.map(m=>recoveries.has(m.id)?{...m,recovery:recoveries.get(m.id)}:m)});
     }
     if (!['PATCH','POST'].includes(req.method)) return json({error:'method_not_allowed'},405,{Allow:members?'GET, PATCH, POST':'PATCH, POST'});
     const needsCheck=await authCheckGate(req,env);

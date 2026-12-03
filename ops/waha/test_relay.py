@@ -251,7 +251,7 @@ class Tests(unittest.TestCase):
             self.private('relay.json',{**base,'sitesToken':bad})
             with self.assertRaises(ValueError):read_config(self.dir)
     def test_job_ticker(self):
-        seen=[];replies=[(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok'}}),(503,{'jobs':{'reminders':'failed'}}),(302,{}),(403,{}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'failed'}}),(200,{'jobs':{}}),(200,{'hello':'sign in'}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok'}}),(200,{'jobs':{**{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok'},'extra':'ok'}})]
+        seen=[];replies=[(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok','recovery':'ok'}}),(503,{'jobs':{'reminders':'failed'}}),(302,{}),(403,{}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'failed','recovery':'ok'}}),(200,{'jobs':{}}),(200,{'hello':'sign in'}),(200,{'jobs':{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok'}}),(200,{'jobs':{**{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok','recovery':'ok'},'recovery':'failed'}}),(200,{'jobs':{**{'reminders':'ok','messaging':'ok','archive':'ok','signin':'ok','recovery':'ok'},'extra':'ok'}})]
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers['Content-Length']))
@@ -265,7 +265,7 @@ class Tests(unittest.TestCase):
             thr=threading.Thread(target=lambda:[srv.handle_request() for _ in replies]);thr.start()
             cfg['workerOrigin']='http://127.0.0.1:'+str(srv.server_port)
             got=[jobs.run_once(cfg) for _ in replies];thr.join(5)
-        self.assertEqual(got,['ok','HTTP 503','HTTP 302','HTTP 403']+['unexpected reply']*5) # the old three-job report and an extra job are refused too
+        self.assertEqual(got,['ok','HTTP 503','HTTP 302','HTTP 403']+['unexpected reply']*6) # the old four-job report and an extra job are refused too
         self.assertEqual(set(seen),{('/api/v1/jobs/tick','Bearer '+'j'*40,'Bearer '+'s'*40)})
         for change in ({'workerOrigin':'http://fixture.invalid'},{'jobsToken':'short'},{'sitesToken':'j'*40}):
             self.private('jobs.json',{'workerOrigin':'https://fixture.invalid','jobsToken':'j'*40,**change})
