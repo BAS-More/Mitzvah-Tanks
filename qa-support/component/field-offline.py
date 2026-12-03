@@ -333,9 +333,9 @@ def defect_scenarios(browser):
         if how=='cut':
             state['session']=429;pg.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(pg.locator('#offline-message')).to_contain_text('Workspace unavailable');state['session']=None;assert raw(pg)==before
         ctx.close()
-    # a body that stalls (AbortError) is no connection: the copy opens as offline
+    # a request the browser gave up on (AbortError) is no connection: the copy opens as offline
     ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1)
-    pg.evaluate("()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(String(u).includes('/api/'))r.json=async()=>{throw new DOMException('stalled','AbortError')};return r}}")
+    pg.evaluate("()=>{const f=window.fetch;window.fetch=async(u,o)=>{if(String(u).includes('/api/'))throw new DOMException('stopped','AbortError');return f(u,o)}}")
     pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup',timeout=20000);assert raw(pg)==before;ctx.close()
     ctx,pg=new_page();save_as(pg,A,[E2],P1);open_copy(pg,A,E2,P1);state['session']=401;pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('Sign in to the original active account');state['session']=None
     assert open_vault(pg,E2,P1)['requireActive'] is True;ctx.close()
