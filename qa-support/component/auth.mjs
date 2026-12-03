@@ -323,6 +323,7 @@ await t('known and unknown contacts get equal status, body, header names, cookie
   const id=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(g.jar))[1];
   h.sql.prepare('UPDATE account_challenges SET code_mac=? WHERE id=?').run(await W.authMac(h.env,'code',id+':123456'),id);
   const gv=await g.verify('123456');assert.equal(gv.status,401);assert.deepEqual(gv.json,{error:'wrong_or_expired_code'});assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+  assert.deepEqual({...h.sql.prepare('SELECT used_at,verified_at,attempts FROM account_challenges WHERE id=?').get(id)},{used_at:null,verified_at:null,attempts:1},'an unknown challenge is never claimed');
 });
 await t('second send inside 60 s (rolling) delivers nothing: 59.999 s blocked, 60 s allowed, known and unknown alike',async()=>{
   for(const [dt,delivered] of [[59_999,false],[60_000,true],[1,false]]){
