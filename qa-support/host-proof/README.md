@@ -1,6 +1,6 @@
 # Host proof for sign-in (Task 0 gate)
 
-Status: **not yet run on a real host.** Nothing below is proven until Avi fills in the results.
+Status: **run on a throwaway public ChatGPT Site on 2026-12-03.** All required checks passed; the host decision is still Avi's. The run proves `ctx.waitUntil` exists, not that background work completes.
 
 ## What it checks
 
@@ -30,14 +30,14 @@ Any other path or method returns 404. Every response is `Cache-Control: no-store
 6. Fill in the table below and the decision line. If any required row fails, the answer is Cloudflare.
 7. When done, ask ChatGPT to unpublish the throwaway Site (optional).
 
-## Results (to be filled in)
+## Results (2026-12-03)
 
 | Check | Pass when | Load 1 | Load 2 | Result |
 |---|---|---|---|---|
-| `fetchStatus` | 401, or another Resend response | | | not run |
-| `waitUntil` | `true` | | | not run |
-| `cookieEchoed` | `false` on load 1, `true` on load 2 | | | not run |
-| `clientAddressHeaders` | informational (record which names appear) | | | not run |
+| `fetchStatus` | 401, or another Resend response | 401 | 401 | pass |
+| `waitUntil` | `true` | `true` | `true` | pass |
+| `cookieEchoed` | `false` on load 1, `true` on load 2 | `false` | `true` | pass |
+| `clientAddressHeaders` | informational (record which names appear) | `cf-connecting-ip`, `x-real-ip` | same | recorded |
 
 ## Volume and charges
 
@@ -45,7 +45,7 @@ One claim every 5 seconds is 12 per minute, 17,280 per day, **518,400 requests p
 
 Published charges, looked up 2026-12-03 from official pages only (figures are as read on those pages that day):
 
-- **ChatGPT Sites** ([pricing FAQ](https://learn.chatgpt.com/docs/pricing), [usage and cost](https://learn.chatgpt.com/codex/sites/usage-and-cost)): hosting is free through 2027-01-31; usage shows in the app from 2027-01-01; charges above the monthly allowance start 2027-02-01 for Plus, Pro and Business. Rates: 15 credits per 100,000 requests (a page visit typically makes 30-50 requests); 25 credits per month for a Site with storage (an empty database counts); 150 credits per GiB-month of database storage; 3.75 credits per GiB-month of file storage. Monthly allowance: 125 credits Plus, 375 Pro. The page says all your sites share one hosting allowance; hosting is separate from Codex usage. CPU-time and outbound-fetch charges: not published for Sites (not listed on the page). These figures match the re-review's reading.
+- **ChatGPT Sites** ([pricing FAQ](https://learn.chatgpt.com/docs/pricing), [usage and cost](https://learn.chatgpt.com/codex/sites/usage-and-cost)): hosting is free through 2027-01-31; usage shows in the app from 2027-01-01; charges above the monthly allowance start 2027-02-01 for Plus, Pro and Business. Rates: 15 credits per 100,000 requests (a page visit typically makes 30-50 requests); 25 credits per month for a Site with storage (an empty database counts); 150 credits per GiB-month of database storage; 3.75 credits per GiB-month of file storage. Monthly allowance: 125 credits Plus, 375 Pro. The page says all your sites share one hosting allowance; hosting is separate from Codex usage. CPU-time and outbound-fetch charges: not published for Sites (not listed on the page).
 - **Cloudflare Workers** ([pricing](https://developers.cloudflare.com/workers/platform/pricing/), [limits](https://developers.cloudflare.com/workers/platform/limits/)): Free plan is 100,000 requests per day and 10 ms CPU time per invocation. Paid plan includes 10 million requests and 30 million CPU ms per month, then $0.30 per million requests and $0.02 per million CPU ms. Outbound subrequests are not billed.
 - **Cloudflare D1** ([pricing](https://developers.cloudflare.com/d1/platform/pricing/)): Free is 5 million rows read and 100,000 rows written per day. Paid includes 25 billion rows read and 50 million rows written per month.
 
