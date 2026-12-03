@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {seedMember, seedContact, sessionCookie} from '../session-fixture.mjs';
 
 const W = await import('../../dist/server/index.js');
-const migrations = readdirSync('drizzle').filter(x => x.endsWith('.sql')).sort();
+const migrations = readdirSync('drizzle').filter(x => x.endsWith('.sql')).sort().map(f => read('drizzle/' + f, 'utf8'));
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Math.floor(Date.now() / DAY) * DAY + HOUR, origin = 'https://mitzvah.test';
 const DUE = T0 + DAY, END = DUE + 7 * DAY;
 let clock = T0;
@@ -28,7 +28,7 @@ const wrong = c => String((Number(c) + 1) % 1e6).padStart(6, '0');
 function makeHost(extra = {}) {
   const sql = new DatabaseSync(':memory:');
   sql.exec('PRAGMA foreign_keys=ON');
-  for (const f of migrations) sql.exec(read('drizzle/' + f, 'utf8'));
+  for (const text of migrations) sql.exec(text);
   const h = {sql, yield: false, before: null, n: (q, ...a) => sql.prepare(q).get(...a)?.n};
   // Runs h.before.run once, just before the first statement matching h.before.match: a change between read and write.
   const tick = async queries => {
@@ -395,6 +395,12 @@ await t('the second notice waits when the email allowance is used up, is given u
   // Two senders at once (the reply's own and the job): one notice.
   clock = T0; const x = makeHost(), e = await opened(x); await ready(x, e); mail = []; x.yield = true; expect(await complete(e, '246802', {hold: true}), 200);
   await Promise.all([...e.pending, W.authCleanup(x.env), W.authCleanup(x.env)]); assert.equal(notices().length, 1);
+  // Two jobs that both saw it due: one notice.
+  clock = T0; const v = makeHost(), w = await opened(v); await ready(v, w); mailMode = '500'; expect(await complete(w), 200); clock += 15 * MIN; mailMode = 'ok'; mail = []; v.yield = true;
+  await Promise.all([1, 2, 3].map(() => W.authCleanup(v.env))); assert.equal(notices().length, 1);
+  // The lost address has since become another Admin's: still one message to it.
+  clock = T0; const u = makeHost(), z = await opened(u, 'email'); await ready(u, z, 'email'); mail = []; expect(await complete(z, '246802', {hold: true}), 200);
+  u.sql.exec("UPDATE account_contacts SET value='ava@example.com' WHERE value='ben@example.com'"); await Promise.all(z.pending); assert.deepEqual(recipients(notices()[0]).sort(), ['ava@example.com', 'cid@example.com']);
   // Without a ctx the same is awaited.
   clock = T0; const y = makeHost(), f = await opened(y); await ready(y, f); mail = [];
   const res = await W.authContactsRequest(new Request(origin + R + '/complete', {method: 'POST', headers: {'Content-Type': 'application/json', Cookie: [...f.jar].map(([k, v]) => k + '=' + v).join('; ')}, body: JSON.stringify({code: '246802'})}), y.env);
@@ -468,6 +474,11 @@ await t('concurrent completions: exactly one, one notice', async () => {
   assert.equal(out.filter(r => r.status === 200).length, 1, out.map(r => r.text).join()); assert.equal(h.contacts('ava').phone, stored.phone); assert.equal(notices().length, 1);
   expect(await complete(b), 409, 'no_open_request');     // a reused code after completion does nothing
 });
+await t('a completion that lost the race touches nothing, even what changed after the winner', async () => {
+  const h = makeHost(), b = await opened(h); await ready(h, b);
+  h.before = {match: /UPDATE account_recoveries SET state='completed'/, run: async () => { expect(await complete(b.twin()), 200); h.sql.exec("UPDATE account_contacts SET value='61400000088' WHERE value='61400000099'"); }};
+  expect(await complete(b), 409, 'no_open_request'); assert.equal(h.contacts('ava').phone, '61400000088');
+});
 await t('complete against cancel: whichever write is first wins, whole', async () => {
   for (const who of ['ava', 'ben']) {
     const cancel = (h, b) => who === 'ava' ? b.twin().call(R + '/cancel', {}) : h.as('ben', {checkedAt: clock}).then(x => adminCancel(x, h.ids.ava));
@@ -506,7 +517,7 @@ await t('the new contact gets a code only for an open, mature request with a rec
     clock = T0; const g = makeHost(), c = await opened(g); clock = DUE; await proof(c); dropTriggers(g);
     g.before = {match: /INSERT INTO account_challenges/, run: () => g.sql.exec(sql)}; expect(await c.call(R + '/new-code', {}), 202); assert.equal(g.before, null); assert.equal(jobs(g), 0, sql);
   }
-  for (const sql of ["UPDATE account_members SET role='driver' WHERE name='ava'", "UPDATE account_contacts SET verified_at=NULL WHERE value='61400000001'"]) {
+  for (const sql of ["UPDATE account_members SET role='driver' WHERE name='ava'", "UPDATE account_contacts SET verified_at=NULL WHERE value='61400000001'", "UPDATE account_contacts SET verified_at=NULL WHERE value='ava@example.com'"]) {
     clock = T0; const g = makeHost(), c = await g.as('ava'); g.before = {match: /INSERT INTO account_challenges/, run: () => g.sql.exec(sql)};
     expect(await c.call(R + '/code', {kind: 'email'}), 202); assert.equal(jobs(g), 0, sql);
   }
@@ -571,6 +582,11 @@ await t('a code proved on the lost contact cancels: ordinary sign-in, strict che
   clock = T0; const h = makeHost(); await opened(h); h.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,browser_mac,code_mac,created_at,expires_at,invite_id) SELECT 'i','invite','phone',lost_mac,'b','c',1,2,'x' FROM account_recoveries").run();
   h.sql.exec("UPDATE account_challenges SET attempts=1 WHERE id='i'"); assert.equal(h.row().state, 'open'); h.sql.exec("UPDATE account_challenges SET verified_at=1 WHERE id='i'"); assert.equal(h.row().state, 'cancelled');
 });
+await t('a finished request is never turned into a cancelled one', async () => {
+  const h = makeHost(), b = await opened(h); await ready(h, b); mailMode = '500'; expect(await complete(b), 200);
+  h.person('eve', 'driver', {phone: '61400000001'}); await signIn(h, '+61400000001'); h.sql.prepare("UPDATE account_contacts SET value='z@example.com' WHERE kind='email' AND member_id=?").run(h.ids.ava); h.sql.prepare("UPDATE account_members SET role='driver' WHERE id=?").run(h.ids.ava);
+  assert.equal(h.row().state, 'completed');
+});
 await t('a change of either contact, the status or the role cancels, whichever route or hand makes it', async () => {
   const ben = h => h.as('ben', {checkedAt: clock}), id = h => h.ids.ava;
   const changes = {
@@ -582,9 +598,10 @@ await t('a change of either contact, the status or the role cancels, whichever r
     'contact removed by hand': h => h.sql.prepare("DELETE FROM account_contacts WHERE kind='phone' AND member_id=?").run(id(h)),
     'contact unverified by hand': h => h.sql.prepare("UPDATE account_contacts SET verified_at=NULL WHERE kind='email' AND member_id=?").run(id(h)),
     'contact moved by hand': h => h.sql.prepare("UPDATE account_contacts SET member_id=? WHERE kind='phone' AND member_id=?").run(h.ids.dan, id(h)),
+    'role by hand, position kept': h => h.sql.prepare("UPDATE account_members SET role='driver' WHERE id=?").run(id(h)),
     'position by hand': h => h.sql.prepare("UPDATE account_members SET position_id='driver' WHERE id=?").run(id(h))
   };
-  for (const [name, change] of Object.entries(changes)) { clock = T0; const h = makeHost(); await opened(h); clock += 2 * MIN; await change(h); assert.equal(h.row().state, 'cancelled', name); }
+  for (const [name, change] of Object.entries(changes)) { clock = T0; const h = makeHost(); if (/kept/.test(name)) h.sql.exec("UPDATE account_members SET position_id='admin' WHERE name='ava'"); await opened(h); clock += 2 * MIN; await change(h); assert.equal(h.row().state, 'cancelled', name); }
   // restoring does not revive it
   clock = T0; const h = makeHost(), b = await opened(h); h.sql.prepare("UPDATE account_members SET role='driver' WHERE id=?").run(h.ids.ava); h.sql.prepare("UPDATE account_members SET role='admin' WHERE id=?").run(h.ids.ava);
   clock = DUE; await proof(b); expect(await b.call(R + '/new-code', {}), 409, 'no_open_request');
