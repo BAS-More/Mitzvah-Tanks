@@ -465,12 +465,16 @@ class Relay:
         # The ledger keeps the final state and it is never retried. The pass must still say it failed (a --once run exits 1).
         if state=='failed':self.note_code_problem('Code send refused ('+reason+')','send')
         elif state=='unknown':self.note_code_problem('Code send outcome unknown ('+reason+')','send')
-        elif self.heartbeat.get('code_kind')=='send' and self.heartbeat.pop('code_log',None):print('Code step recovered',file=sys.stderr,flush=True)
+        else:self.problem_cleared('send')
     def note_code_problem(self,line,kind='step'):
         # Logged when it first appears or changes, not on every 5 s wake. Names only: no code, phone or token.
-        self.code_error=line;self.pass_problem=True;self.heartbeat['code_kind']=kind
-        if self.heartbeat.get('code_log')!=line:
-            self.heartbeat['code_log']=line;print(line,file=sys.stderr,flush=True)
+        self.code_error=line;self.pass_problem=True
+        # Send problems and step problems are remembered apart: each clears only by its own kind of success.
+        if self.heartbeat.get(kind+'_log')!=line:
+            self.heartbeat[kind+'_log']=line;print(line,file=sys.stderr,flush=True)
+    def problem_cleared(self,kind):
+        if self.heartbeat.pop(kind+'_log',None) and not (self.heartbeat.get('send_log') or self.heartbeat.get('step_log')):
+            print('Code step recovered',file=sys.stderr,flush=True)
     def claim_codes(self):
         # Caller has confirmed the verified sender is paired. Check the cap first: a claimed code is erased at the Worker.
         for _ in range(CODE_BATCH):
@@ -486,7 +490,7 @@ class Relay:
     def code_pass(self):
         self.heartbeat['code_at']=time.monotonic();self.pass_problem=False;self.claim_ok=False
         # A step problem is over after a good claim. A send problem only after an accepted send (see send_code).
-        if self.claim_codes() and self.claim_ok and not self.pass_problem and self.heartbeat.get('code_kind')!='send' and self.heartbeat.pop('code_log',None):print('Code step recovered',file=sys.stderr,flush=True)
+        if self.claim_codes() and self.claim_ok and not self.pass_problem:self.problem_cleared('step')
     def code_step(self,settle=False):
         # A failing code step must never stop reminders, events or receipts.
         try:

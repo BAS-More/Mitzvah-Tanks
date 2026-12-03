@@ -933,6 +933,20 @@ class PacingTests(unittest.TestCase):
         self.codes.jobs=[code_job(1)]
         with contextlib.redirect_stderr(err):self.relay.tick_codes()
         self.assertEqual(err.getvalue().count('Code step recovered'),1)
+    def test_recovered_needs_both_a_cleared_send_problem_and_a_cleared_step_problem(self):
+        err=io.StringIO();real=self.local.request
+        def refuse(path,data=None,accept='application/json'):
+            if path=='/api/sendText':raise HttpFailure(429)
+            return real(path,data,accept)
+        self.codes.jobs=[code_job(0)]
+        with patch.object(self.local,'request',refuse),contextlib.redirect_stderr(err):self.relay.tick_codes()
+        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):self.relay.tick(1700000000)
+        self.assertIn('Code step failed (HTTP 500)',err.getvalue())
+        with contextlib.redirect_stderr(err):self.relay.tick_codes();self.relay.tick_codes()
+        self.assertNotIn('recovered',err.getvalue())
+        self.codes.jobs=[code_job(1)]
+        with contextlib.redirect_stderr(err):self.relay.tick_codes()
+        self.assertEqual(err.getvalue().count('Code step recovered'),1)
     def test_a_report_failure_does_not_replace_link_lost(self):
         clock,seen=self.batch(flip_after=2);real=self.remote.request
         def request(path,data):
