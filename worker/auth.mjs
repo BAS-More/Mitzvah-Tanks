@@ -278,6 +278,29 @@ export async function authRequest(request, env, ctx) {
   }
 }
 
+// Who a code is for, as SQL giving member_id, invite_id and boot (all NULL/0 for an unknown contact:
+// nothing is delivered and nothing can be claimed). `tokenHash` is the hash of the invite or contact link.
+function authKnownSql(q, d) {
+  const isContact = () => 'c.kind=' + q(d.contact.kind) + ' AND c.value=' + q(d.contact.value);
+  const member = sql => '(' + sql + ') AS member_id, NULL AS invite_id, 0 AS boot';
+  const held = 'SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE ';
+  if (d.purpose === 'invite') {
+    return 'NULL AS member_id, (SELECT id FROM crew_invites WHERE token_hash=' + q(d.tokenHash) + " AND status='pending' AND expires_at>" + q(new Date(d.now).toISOString()) +
+      ' AND ' + (d.contact.kind === 'email' ? 'email' : 'phone') + '=' + q(d.contact.value) + ') AS invite_id, 0 AS boot';
+  }
+  // The member's own verified contact.
+  if (d.purpose === 'check') return member(held + 'c.member_id=' + q(d.memberId) + ' AND ' + isContact() + " AND c.verified_at IS NOT NULL AND m.status='active'");
+  // My account: a contact no one else holds.
+  if (d.purpose === 'contact' && d.sessionId) return member("SELECT m.id FROM account_members m WHERE m.status='active' AND m.id=" + q(d.memberId) + ' AND ' + authFreeSql(q, d.contact, d.memberId));
+  // A contact link: exactly the unverified contact it was made for.
+  if (d.purpose === 'contact') return member(held + "m.status='active' AND c.verified_at IS NULL AND " + isContact() + ' AND c.link_hash=' + q(d.tokenHash) + ' AND c.link_expires_at>' + q(d.now));
+  // Sign-in. `boot` is 1 only for FIELD_INITIAL_ADMIN_EMAIL while no Admin has ever existed (the
+  // owner_bootstrap marker, or any admin row) and no member holds that address. It is the same statement
+  // for every contact; only the bound flag differs.
+  return '(' + held + isContact() + " AND c.verified_at IS NOT NULL AND m.status='active') AS member_id, NULL AS invite_id, " +
+    'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
+}
+
 // One batch (one transaction) holds every limit check and write, so concurrent requests
 // cannot both slip under a limit. The challenge row is inserted only if the rolling 60 s,
 // three-live, per-hour and per-day limits all pass; counters move only if it was inserted,
@@ -288,14 +311,7 @@ function authStartStatements(env, d) {
   const q = value => { params.push(value); return '?'; };
   const count = (scope, window, bucket) =>
     '(SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0))';
-  const invite = d.purpose === 'invite';
-  // `boot` is 1 only for FIELD_INITIAL_ADMIN_EMAIL while no Admin has ever existed (the owner_bootstrap
-  // marker, or any admin row) and no member holds that address. It is the same statement for every
-  // contact; only the bound flag differs.
-  const known = d.known ? '(' + d.known(q) + ') AS member_id, NULL AS invite_id, 0 AS boot' : invite
-    ? 'NULL AS member_id, (SELECT id FROM crew_invites WHERE token_hash=' + q(d.tokenHash) + " AND status='pending' AND expires_at>" + q(new Date(d.now).toISOString()) + ' AND ' + (d.contact.kind === 'email' ? 'email' : 'phone') + '=' + q(d.contact.value) + ') AS invite_id, 0 AS boot'
-    : '(SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE c.kind=' + q(d.contact.kind) + ' AND c.value=' + q(d.contact.value) + " AND c.verified_at IS NOT NULL AND m.status='active') AS member_id, NULL AS invite_id, " +
-      'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
+  const known = authKnownSql(q, d);
   const email = d.contact.kind === 'email';
   const insert = 'WITH k AS (SELECT ' + known + ') INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,invite_id,browser_mac,code_mac,created_at,expires_at,session_id,deliver) SELECT ' +
     [q(d.id), q(d.purpose), q(d.contact.kind), q(d.contactMac)].join(',') + ',k.member_id,k.invite_id,' + [q(d.browserMac), q(d.codeMac), q(d.now), q(d.now + authCodeMs), q(d.sessionId ?? null)].join(',') +
@@ -329,19 +345,27 @@ async function authStart(request, env, ctx) {
   if (inviteToken !== undefined && inviteToken !== null && (typeof inviteToken !== 'string' || inviteToken.length > 200)) return json({error: 'invalid_request'}, 400);
   const contact = authContact(rawContact);
   if (!contact) return json({error: 'invalid_contact'}, 400);
-  // Settings, not the contact, decide this answer, so it tells nothing about membership. It comes
-  // before any lookup or write.
+  const invited = typeof inviteToken === 'string';
+  return authSendCode(request, env, ctx, {
+    contact, purpose: invited ? 'invite' : 'signin',
+    tokenHash: invited ? await authSha256Hex(inviteToken) : null,
+    initial: !invited && contact.kind === 'email' && authInitialAdmin(env) === contact.value
+  });
+}
+
+// The only way a code is sent: sign-in, invite, extra check, own contact and contact link. `d` is
+// {contact, purpose} plus what authKnownSql needs for that purpose: tokenHash, memberId, sessionId, initial.
+async function authSendCode(request, env, ctx, d) {
+  const {contact} = d;
+  // Settings and the relay's check-in, not the contact, decide this answer, so it tells nothing about
+  // membership, the link or who holds the contact. It comes before any lookup or write.
   if (contact.kind === 'email' && !authEmailReady(env)) return json({error: 'email_unavailable'}, 503);
   if (contact.kind === 'phone' && !await authWhatsAppAvailable(env, Date.now())) return json({error: 'whatsapp_unavailable'}, 503);
-  const initialAdmin = authInitialAdmin(env);
   const now = Date.now();
   const id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
-  const invited = typeof inviteToken === 'string';
   const address = authAddressKey(request);
   const statements = authStartStatements(env, {
-    id, now, contact, purpose: invited ? 'invite' : 'signin',
-    initial: !invited && contact.kind === 'email' && initialAdmin === contact.value,
-    tokenHash: invited ? await authSha256Hex(inviteToken) : null,
+    ...d, id, now,
     contactMac: await authMac(env, 'contact', contact.kind + ':' + contact.value),
     browserMac: await authMac(env, 'browser', secret),
     codeMac: await authMac(env, 'code', id + ':' + code),
@@ -432,7 +456,7 @@ async function authClaimFirstAdmin(env, c) {
       .bind(memberId, 'member:' + memberId, email, email, email, email, c.id, c.contactMac, c.browserMac, c.codeMac, c.now),
     env.DB.prepare("INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) SELECT ?,'email',?,?,? WHERE " + created).bind(memberId, email, c.now, c.now, memberId),
     env.DB.prepare('UPDATE account_challenges SET used_at=?,verified_at=? WHERE id=? AND used_at IS NULL AND ' + created + ' RETURNING id').bind(c.now, c.now, c.id, memberId),
-    env.DB.prepare("INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at) SELECT ?,?,?,?,?,?,? WHERE " + created + ' AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND used_at=?) RETURNING id')
+    env.DB.prepare("INSERT INTO account_sessions(id,token_hash,member_id,created_at,last_used_at,expires_at,checked_at,signed_in_kind) SELECT ?,?,?,?,?,?,?,'email' WHERE " + created + ' AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND used_at=?) RETURNING id')
       .bind(crypto.randomUUID(), await authSha256Hex(token), memberId, c.now, c.now, c.now + authTotalMs, c.now, memberId, c.id, c.now)
   ]);
   if (!batch[3].results?.[0]) return null;
@@ -572,11 +596,30 @@ async function authJobOpen(env, sealed, jobId) {
 
 const authJobErase = "UPDATE account_code_jobs SET status='expired',sealed_phone=NULL,sealed_code=NULL WHERE status='queued' AND ";
 
+// Whether challenge `c` may still be delivered to the phone, per purpose; a purpose not listed never is.
+// Sign-in and check: the phone is still a verified contact of the member, not re-verified since the
+// challenge (the same binding as verify). Check and own contact: the session that asked is still live, so
+// signing out stops delivery. Own contact: nobody else holds the phone. Contact link: the unverified
+// contact with a live link, not replaced since the challenge. Invite challenges have no member.
+function authClaimRules(q, phone, now) {
+  const own = () => "EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=c.member_id AND k.kind='phone' AND k.value=" + q(phone);
+  const verified = () => own() + ' AND k.verified_at IS NOT NULL AND k.verified_at<=c.created_at)';
+  const session = () => 'EXISTS (SELECT 1 FROM account_sessions s WHERE s.id=c.session_id AND s.member_id=c.member_id AND s.expires_at>' + q(now) + ' AND s.last_used_at>' + q(now - authIdleMs) + ')';
+  const free = () => "NOT EXISTS (SELECT 1 FROM account_contacts k WHERE k.kind='phone' AND k.value=" + q(phone) + ' AND k.member_id<>c.member_id)';
+  const link = () => own() + ' AND k.verified_at IS NULL AND k.created_at<=c.created_at AND k.link_hash IS NOT NULL AND k.link_expires_at>' + q(now) + ')';
+  const active = "EXISTS (SELECT 1 FROM account_members m WHERE m.id=c.member_id AND m.status='active')";
+  return "((c.purpose='invite' AND c.member_id IS NULL) OR (" + active + ' AND (' + [
+    "(c.purpose='signin' AND " + verified() + ')',
+    "(c.purpose='check' AND " + verified() + ' AND ' + session() + ')',
+    "(c.purpose='contact' AND c.session_id IS NOT NULL AND " + session() + ' AND ' + free() + ')',
+    "(c.purpose='contact' AND c.session_id IS NULL AND " + link() + ')'
+  ].join(' OR ') + ')))';
+}
+
 // Hands the relay the oldest deliverable code, at most once. The single conditional UPDATE both
 // claims and erases the sealed values; it succeeds only for an unexpired job whose challenge is
-// unused, unverified and under five attempts, and whose phone is still a verified contact of the
-// member (not re-verified since the challenge: the same binding as verify). Invite challenges
-// have no member. Anything that fails is erased, so a relay outage never delivers a stale code.
+// unused, unverified and under five attempts, and only while authClaimRules still holds for its
+// purpose. Anything that fails is erased, so a relay outage never delivers a stale code.
 export async function authClaimCode(env, nowMs) {
   if (env?.FIELD_AUTH_ENABLE_WHATSAPP !== 'true' || !authRelayReady(env) || !env.DB) return null;
   await env.DB.prepare(authJobErase + '(expires_at<=? OR EXISTS (SELECT 1 FROM account_challenges c WHERE c.id=account_code_jobs.challenge_id AND (c.used_at IS NOT NULL OR c.verified_at IS NOT NULL OR c.attempts>=5 OR c.expires_at<=?)))')
@@ -592,10 +635,9 @@ export async function authClaimCode(env, nowMs) {
     } catch {
       phone = code = null;
     }
-    const claimed = phone === null ? null : (await env.DB.prepare("UPDATE account_code_jobs SET status='claimed',sealed_phone=NULL,sealed_code=NULL,claimed_at=? WHERE id=? AND status='queued' AND expires_at>? AND EXISTS (" +
-      'SELECT 1 FROM account_challenges c WHERE c.id=account_code_jobs.challenge_id AND c.used_at IS NULL AND c.verified_at IS NULL AND c.attempts<5 AND c.expires_at>? AND (c.member_id IS NULL OR EXISTS (' +
-      "SELECT 1 FROM account_contacts k WHERE k.member_id=c.member_id AND k.kind='phone' AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=c.created_at))) RETURNING id")
-      .bind(nowMs, row.id, nowMs, nowMs, phone).all()).results?.[0];
+    const claimed = phone === null ? null : (await authSql(env, q => "UPDATE account_code_jobs SET status='claimed',sealed_phone=NULL,sealed_code=NULL,claimed_at=" + q(nowMs) + ' WHERE id=' + q(row.id) +
+      " AND status='queued' AND expires_at>" + q(nowMs) + ' AND EXISTS (SELECT 1 FROM account_challenges c WHERE c.id=account_code_jobs.challenge_id AND c.used_at IS NULL AND c.verified_at IS NULL AND c.attempts<5 AND c.expires_at>' + q(nowMs) +
+      ' AND ' + authClaimRules(q, phone, nowMs) + ') RETURNING id').all()).results?.[0];
     if (claimed) return {id: row.id, phone, code};
     // Lost the race (already claimed, so this erase touches nothing) or not deliverable: never offer it again.
     await env.DB.prepare(authJobErase + 'id=?').bind(row.id).run();
@@ -646,32 +688,6 @@ function authClaimSession(env, challengeId, contactValue, tokenHash, now) {
     .bind(tokenHash, now, now, now + authTotalMs, now, challengeId, now, contactValue);
 }
 
-// Sends one code under the same limits, reply and delivery rules as authStart. `known(q)` is SQL that
-// yields the member the code is for, or NULL (then nothing is delivered and nothing can be claimed).
-async function authIssue(request, env, ctx, contact, purpose, sessionId, known) {
-  if (contact.kind === 'email' && !authEmailReady(env)) return json({error: 'email_unavailable'}, 503);
-  const now = Date.now(), id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
-  const address = authAddressKey(request);
-  const saved = (await env.DB.batch(authStartStatements(env, {
-    id, now, contact, purpose, sessionId, known,
-    contactMac: await authMac(env, 'contact', contact.kind + ':' + contact.value),
-    browserMac: await authMac(env, 'browser', secret),
-    codeMac: await authMac(env, 'code', id + ':' + code),
-    addressMac: address ? await authMac(env, 'address', address) : null,
-    hourBucket: Math.floor(now / authHourMs) * authHourMs,
-    dayBucket: Math.floor(now / authDayMs) * authDayMs
-  })))[0].results?.[0];
-  if (!saved) {
-    const decoy = authCookieValue(request, authChallengeCookie) ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
-    return authReply({sent: true}, 202, decoy);
-  }
-  if (saved.deliver === 1) {
-    if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(new Promise(resolve => setTimeout(resolve, 0)).then(() => authDeliver(env, contact, code, id)));
-    else await authDeliver(env, contact, code, id);
-  }
-  return authReply({sent: true}, 202, [authCookie(authChallengeCookie, id + '.' + secret, authCodeMs / 1000)]);
-}
-
 // The challenge this browser's cookie opens, or null. Without the cookie's secret nothing is touched.
 async function authOwnChallenge(request, env) {
   const match = authChallengePattern.exec(authCookieValue(request, authChallengeCookie) || '');
@@ -700,7 +716,8 @@ async function authVerifiedContacts(env, memberId) {
   return (await env.DB.prepare('SELECT kind,value FROM account_contacts WHERE member_id=? AND verified_at IS NOT NULL ORDER BY kind').bind(memberId).all()).results || [];
 }
 
-// The contact the check code goes to: the one not signed in with, or the only one.
+// The contact the check code goes to: the one not signed in with, or the only one. Strict: when that
+// channel is down the check waits, it never falls back to the contact signed in with. The whole choice is here.
 function authCheckTarget(session, contacts) {
   if (contacts.length < 2) return contacts[0] || null;
   if (!session.signedInKind) return null;
@@ -713,9 +730,7 @@ async function authCheckStart(request, env, ctx) {
   if (!session) return json({error: 'sign_in_required'}, 401);
   const contact = authCheckTarget(session, await authVerifiedContacts(env, session.memberId));
   if (!contact) return json({error: 'check_unavailable'}, 409);
-  const reply = await authIssue(request, env, ctx, contact, 'check', session.sessionId, q =>
-    'SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE c.member_id=' + q(session.memberId) +
-    ' AND c.kind=' + q(contact.kind) + ' AND c.value=' + q(contact.value) + " AND c.verified_at IS NOT NULL AND m.status='active'");
+  const reply = await authSendCode(request, env, ctx, {contact, purpose: 'check', memberId: session.memberId, sessionId: session.sessionId});
   return reply.status === 202 ? authReply({sent: true, kind: contact.kind}, 202, reply.headers.getSetCookie()) : reply;
 }
 
@@ -789,8 +804,7 @@ export async function authContactsRequest(request, env, ctx) {
 // else gets the same reply and no code.
 async function authOwnContactStart(request, env, ctx, session, contact) {
   if ((await authVerifiedContacts(env, session.memberId)).some(c => c.kind === contact.kind && c.value === contact.value)) return json({error: 'already_verified'}, 409);
-  return authIssue(request, env, ctx, contact, 'contact', session.sessionId, q =>
-    "SELECT m.id FROM account_members m WHERE m.status='active' AND m.id=" + q(session.memberId) + ' AND ' + authFreeSql(q, contact, session.memberId));
+  return authSendCode(request, env, ctx, {contact, purpose: 'contact', memberId: session.memberId, sessionId: session.sessionId});
 }
 
 async function authOwnContactVerify(request, env, session, contact, code) {
@@ -878,10 +892,7 @@ async function authLinkStart(request, env, ctx) {
   const {token} = body.value, contact = authContact(body.value.contact);
   if (typeof token !== 'string' || !authTokenPattern.test(token)) return json({error: 'invalid_link'}, 400);
   if (!contact) return json({error: 'invalid_contact'}, 400);
-  const hash = await authSha256Hex(token), now = Date.now();
-  return authIssue(request, env, ctx, contact, 'contact', null, q =>
-    "SELECT c.member_id FROM account_contacts c JOIN account_members m ON m.id=c.member_id WHERE m.status='active' AND c.verified_at IS NULL AND c.kind=" + q(contact.kind) +
-    ' AND c.value=' + q(contact.value) + ' AND c.link_hash=' + q(hash) + ' AND c.link_expires_at>' + q(now));
+  return authSendCode(request, env, ctx, {contact, purpose: 'contact', tokenHash: await authSha256Hex(token)});
 }
 
 // Link, code and this browser's challenge together verify the contact and sign in, in one batch.

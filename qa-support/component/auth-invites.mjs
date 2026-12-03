@@ -20,12 +20,12 @@ function makeHost(extra = {}) {
   const sql = new DatabaseSync(':memory:');
   sql.exec('PRAGMA foreign_keys=ON');
   for (const f of migrations) sql.exec(read('drizzle/' + f, 'utf8'));
-  const h = {sql, yield: false, n: (q, ...a) => sql.prepare(q).get(...a)?.n};
+  const h = {sql, log: [], yield: false, n: (q, ...a) => sql.prepare(q).get(...a)?.n};
   const tick = () => h.yield ? new Promise(r => setImmediate(r)) : undefined;
   const stmt = (q, v = []) => {
-    const run = () => ({results: sql.prepare(q).all(...v), success: true, meta: {}});
+    const run = () => (h.log.push(q), {results: sql.prepare(q).all(...v), success: true, meta: {}});
     return {bind: (...a) => stmt(q, a), execute: run, all: async () => { await tick(); return run(); }, run: async () => { await tick(); return run(); },
-      first: async () => { await tick(); return sql.prepare(q).get(...v) ?? null; }};
+      first: async () => { await tick(); h.log.push(q); return sql.prepare(q).get(...v) ?? null; }};
   };
   h.DB = {prepare: q => stmt(q), async batch(items) {
     await tick(); if (h.beforeBatch) { const f = h.beforeBatch; h.beforeBatch = null; f(); }
@@ -67,7 +67,7 @@ class Browser {
     return {status: res.status, json, text, cookies, error: json?.error};
   }
   get challenge() { return this.jar.get('__Host-mt_challenge')?.split('.')[0]; }
-  // Phone codes are not delivered in this suite: give the stored challenge a known code instead.
+  // For a code nobody reads here (a queued phone code, or one never sent): give the stored challenge a known code instead.
   async setCode(code = '135790') { this.h.sql.prepare('UPDATE account_challenges SET code_mac=? WHERE id=?').run(await W.authMac(this.h.env, 'code', this.challenge + ':' + code), this.challenge); return code; }
 }
 const expect = (r, status, error) => { assert.equal(r.status, status, r.text); if (error) assert.equal(r.error, error, r.text); return r; };
@@ -352,5 +352,132 @@ await t('with WhatsApp on, an Admin lacking a verified contact reaches only My a
     h.env.FIELD_AUTH_ENABLE_WHATSAPP = undefined; h.sql.prepare('UPDATE account_contacts SET verified_at=NULL WHERE member_id=?').run(h.ids.admin); expect(await b.call('/api/account/members'), 200);
     h.env.FIELD_AUTH_ENABLE_WHATSAPP = 'true'; expect(await b.call('/api/auth/sign-out', {}), 200);
   }
+});
+// ---- one send path: phone delivery through claim-code, caps and counters ----
+const relayClaim = async h => {
+  const res = await W.default.fetch(new Request(origin + '/api/linked-device/relay', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + h.env.FIELD_AUTH_RELAY_TOKEN}, body: '{"action":"claim-code"}'}), h.env, {waitUntil() {}});
+  assert.equal(res.status, 200); return (await res.json()).job;
+};
+// Each flow: {kind, value, start(headers) -> reply, finish(code) -> reply, b}. `second` is another Admin, for replacing an Admin's contact.
+const sends = {
+  check: async (h, kind) => {
+    const b = await h.as('admin', {checkedAt: null, signedInKind: kind === 'phone' ? 'email' : 'phone'});
+    return {b, kind, member: h.ids.admin, value: kind === 'phone' ? '61400000001' : 'admin@example.com', start: x => b.call('/api/auth/check/start', {}, 'POST', x), finish: code => b.call('/api/auth/check/verify', {code})};
+  },
+  contact: async (h, kind) => {
+    const b = await h.as('dana'), value = kind === 'phone' ? '61412345678' : 'dana2@example.com', body = {kind, value: kind === 'phone' ? '+' + value : value};
+    return {b, kind, member: h.ids.dana, value, start: x => b.call('/api/account/contacts', body, 'POST', x), finish: code => b.call('/api/account/contacts/verify', {...body, code})};
+  },
+  link: async (h, kind) => {
+    const value = kind === 'phone' ? '61412345678' : 'dana2@example.com', {token} = expect(await replace(h, kind === 'phone' ? '+' + value : value, kind), 201).json, b = new Browser(h);
+    return {b, kind, member: h.ids.dana, value, token, start: x => b.call('/api/auth/contact-link/start', {token, contact: kind === 'phone' ? '+' + value : value}, 'POST', x), finish: code => b.call('/api/auth/contact-link/redeem', {token, code})};
+  }
+};
+const jobRows = h => h.sql.prepare('SELECT * FROM account_code_jobs').all();
+await t('a phone check, own-contact and link code is queued, delivered once through claim-code, and works', async () => {
+  for (const [name, make] of Object.entries(sends)) {
+    sent.length = 0; const h = makeHost(), f = await make(h, 'phone');
+    expect(await f.start(), 202); assert.equal(jobRows(h).length, 1, name); assert.equal(jobRows(h)[0].status, 'queued');
+    const job = await relayClaim(h); assert.deepEqual(Object.keys(job).sort(), ['code', 'id', 'phone'], name); assert.equal(job.phone, f.value, name);
+    assert.equal(await relayClaim(h), null, name); assert.equal(jobRows(h)[0].sealed_code, null); assert.equal(jobRows(h)[0].sealed_phone, null);
+    expect(await f.finish(job.code), 200); assert.equal(sent.length, 0, name);
+  }
+});
+await t('a queued phone code is refused, and erased, after sign-out, replacement, revocation and expiry', async () => {
+  const sql = (q, ...a) => h => h.sql.prepare(q).run(...a);
+  const patch = async (h, id, body) => expect(await (await h.as('second')).call('/api/account/members/' + id, {version: h.sql.prepare('SELECT version v FROM account_members WHERE id=?').get(id).v, ...body}, 'PATCH'), 200);
+  const changeBy = (h, kind, value, key) => h.as('second').then(x => x.call('/api/account/members/' + h.ids[key] + '/contact', {kind, value})).then(r => expect(r, 201));
+  const session = {
+    'sign-out': async (h, f) => { expect(await f.b.call('/api/auth/sign-out', {}), 200); },
+    'sign-out everywhere': async (h, f, key) => { expect(await (await h.as(key)).call('/api/auth/sign-out-everywhere', {}), 200); },
+    'session past its end': h => sql('UPDATE account_sessions SET expires_at=?', clock)(h),
+    'session idle': h => sql('UPDATE account_sessions SET last_used_at=?', clock - 30 * DAY)(h),
+    'session of another member': h => sql('UPDATE account_sessions SET member_id=?', h.ids.second)(h)
+  };
+  const all = {
+    'challenge expired': () => { clock += 10 * MIN; },
+    'revoked by an Admin': (h, f) => patch(h, f.member, {status: 'revoked'}),
+    'revoked under the claim': (h, f) => sql("UPDATE account_members SET status='revoked',role=NULL WHERE id=?", f.member)(h),
+    'used': h => sql('UPDATE account_challenges SET used_at=1')(h), 'exhausted': h => sql('UPDATE account_challenges SET attempts=5')(h)
+  };
+  const cases = {
+    check: {...session, ...all, 'phone replaced by an Admin': h => changeBy(h, 'phone', '0499000000', 'admin'), 'email replaced by an Admin': h => changeBy(h, 'email', 'moved@example.com', 'admin'),
+      'phone changed': h => sql("UPDATE account_contacts SET value='61499000000' WHERE value='61400000001'")(h), 'phone unverified': h => sql("UPDATE account_contacts SET verified_at=NULL WHERE value='61400000001'")(h),
+      're-verified': h => sql("UPDATE account_contacts SET verified_at=? WHERE value='61400000001'", clock + 1)(h), 'phone removed': h => sql("DELETE FROM account_contacts WHERE value='61400000001'")(h)},
+    contact: {...session, ...all, 'contact replaced by an Admin': h => changeBy(h, 'email', 'moved@example.com', 'dana'), 'taken by another member': h => { h.person('late', 'driver', {phone: '61412345678'}); }},
+    link: {...all, 'replaced again': h => changeBy(h, 'phone', '0499000000', 'dana'), 'replaced again, same phone': async h => { clock += 1; await changeBy(h, 'phone', '0412345678', 'dana'); },
+      'link cleared': h => sql('UPDATE account_contacts SET link_hash=NULL,link_expires_at=NULL')(h), 'link expired': h => sql('UPDATE account_contacts SET link_expires_at=? WHERE link_hash IS NOT NULL', clock)(h),
+      'already verified': h => sql("UPDATE account_contacts SET verified_at=? WHERE value='61412345678'", clock)(h), 'phone changed': h => sql("UPDATE account_contacts SET value='61499000000' WHERE value='61412345678'")(h),
+      'same phone, newer row': h => sql("UPDATE account_contacts SET created_at=? WHERE value='61412345678'", clock + 1)(h),
+      'phone of another member': h => sql("UPDATE account_contacts SET member_id=? WHERE value='61412345678'", h.person('late', 'driver', {}))(h)}
+  };
+  for (const [name, set] of Object.entries(cases)) for (const [what, change] of Object.entries(set)) {
+    clock = T0; const h = makeHost(); h.person('second', 'admin', {email: 'second@example.com', phone: '61400000002'});
+    const f = await sends[name](h, 'phone'); expect(await f.start(), 202); assert.equal(jobRows(h).length, 1);
+    await change(h, f, name === 'check' ? 'admin' : 'dana');
+    assert.equal(await relayClaim(h), null, name + ': ' + what);
+    const row = jobRows(h)[0]; assert.deepEqual([row.status, row.sealed_phone, row.sealed_code], ['expired', null, null], name + ': ' + what);
+  }
+  // an unlisted combination is never delivered: a sign-in challenge without a member, a contact challenge without one
+  for (const set of ["purpose='signin',member_id=NULL", "purpose='contact',member_id=NULL", 'member_id=NULL']) {
+    clock = T0; const h = makeHost(), f = await sends.check(h, 'phone'); await f.start(); h.sql.prepare('UPDATE account_challenges SET ' + set).run(); assert.equal(await relayClaim(h), null, set);
+  }
+});
+await t('check, own-contact and link sends move every counter and stop at every cap with the same reply', async () => {
+  const ip = {'cf-connecting-ip': '203.0.113.9'}, HOUR = 36e5;
+  for (const [name, make] of Object.entries(sends)) for (const kind of ['email', 'phone']) {
+    const label = name + ' ' + kind;
+    const fresh = async () => { clock = T0; sent.length = 0; const h = makeHost(), f = await make(h, kind);
+      f.scope = 'contact:' + await W.authMac(h.env, 'contact', kind + ':' + f.value); f.addr = 'addr:' + await W.authMac(h.env, 'address', '4:203.0.113.9');
+      f.counts = () => Object.fromEntries(h.sql.prepare('SELECT scope,window,count FROM account_send_counts').all().map(r => [(r.scope === f.scope ? 'contact' : r.scope === f.addr ? 'addr' : r.scope) + ' ' + r.window, r.count]));
+      f.fill = (scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?)').run(scope, window, bucket, n, clock, bucket + 2 * w); };
+      f.out = () => kind === 'email' ? sent.length : jobRows(h).length; f.h = h; return f; };
+    let f = await fresh(); const ok = expect(await f.start(ip), 202); assert.equal(f.out(), 1, label);
+    const want = {'contact hour': 1, 'contact day': 1, 'addr hour': 1, 'site:all hour': 1, 'site:all day': 1, ...(kind === 'email' ? {'site:email day': 1} : {})};
+    assert.deepEqual(f.counts(), want, label);
+    const first = f.b.challenge, again = expect(await f.start(ip), 202); assert.equal(again.text, ok.text); assert.equal(f.out(), 1, label + ' 60 s'); assert.deepEqual(f.counts(), want, label + ' 60 s'); assert.equal(f.b.challenge, first, 'the live challenge is kept');
+    clock += 60_000; expect(await f.start(ip), 202); clock += 60_000; expect(await f.start(ip), 202); assert.equal(f.out(), 3, label);
+    clock += 60_000; expect(await f.start(ip), 202); assert.equal(f.out(), 3, label + ' three live'); assert.equal(f.counts()['contact day'], 3, label);
+    // per-contact and address caps: no challenge, no counter, no code
+    for (const [which, window, cap] of [['scope', 'hour', 5], ['scope', 'day', 10], ['addr', 'hour', 30]]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
+      f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = expect(await f.start(ip), 202);
+      assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) assert.deepEqual(f.counts(), before, label);
+    }
+    // site caps: the challenge and its per-contact counters exist, but nothing is delivered or counted site-wide
+    for (const [scope, window, cap] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ...(kind === 'email' ? [['site:email', 'day', 90]] : [])]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
+      f = await fresh(); f.fill(scope, window, n); const r = expect(await f.start(ip), 202); assert.equal(r.text, ok.text, label);
+      assert.equal(f.out(), through, label + ' ' + scope + ' ' + window + ' ' + n); assert.equal(f.counts()[scope + ' ' + window], cap - 1 + (n === cap ? 1 : through)); assert.equal(f.counts()['contact hour'], 1, label);
+      assert.equal(Object.keys(f.counts()).filter(k => k.startsWith('site')).length, through ? (kind === 'email' ? 3 : 2) : 1, label);
+    }
+  }
+});
+await t('a channel that is off refuses check, own-contact and link sends before any write, and tells nothing more', async () => {
+  const state = h => JSON.stringify(['account_challenges', 'account_send_counts', 'account_code_jobs', 'account_contacts'].map(x => h.sql.prepare('SELECT * FROM ' + x).all()));
+  for (const [kind, off, error] of [['phone', h => h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=1').run(), 'whatsapp_unavailable'], ['phone', h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = undefined; }, 'whatsapp_unavailable'], ['email', h => { h.env.FIELD_EMAIL_API_KEY = undefined; }, 'email_unavailable']])
+    for (const [name, make] of Object.entries(sends)) {
+      sent.length = 0; const h = makeHost(), f = await make(h, kind); off(h); const before = state(h);
+      const r = expect(await f.start(), 503, error); assert.deepEqual(Object.keys(r.json), ['error']); assert.equal(r.cookies.length, 0); assert.equal(state(h), before, name); assert.equal(sent.length, 0);
+      const others = name === 'link' ? [['/api/auth/contact-link/start', {token: 'A'.repeat(43), contact: kind === 'phone' ? '0499 111 222' : 'nobody@example.com'}], ['/api/auth/contact-link/start', {token: f.token, contact: kind === 'phone' ? '0400 000 001' : 'admin@example.com'}]]
+        : name === 'contact' ? [['/api/account/contacts', {kind, value: kind === 'phone' ? '0400 000 001' : 'admin@example.com'}]] : [];
+      for (const [p, body] of others) { const x = await f.b.call(p, body); assert.deepEqual([x.status, x.text, x.cookies.length], [503, r.text, 0], name); }
+    }
+  // the extra check never falls back to the contact signed in with
+  sent.length = 0; const h = makeHost(), f = await sends.check(h, 'phone'); h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=1').run(); expect(await f.start(), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0);
+});
+await t('known and unknown links and contacts do the same database work and get the same reply', async () => {
+  const shape = (h, r, mark) => JSON.stringify([r.status, r.text, r.cookies.map(c => c.replace(/=[^;]+/, '=*')), h.log.slice(mark)]);
+  for (const kind of ['phone', 'email']) {
+    const value = kind === 'phone' ? '+61412345678' : 'dana2@example.com', held = kind === 'phone' ? '+61400000001' : 'admin@example.com', seen = [];
+    for (const [good, contact] of [[true, value], [false, value], [true, held]]) { const h = makeHost(), {token} = expect(await replace(h, value, kind), 201).json, b = new Browser(h), mark = h.log.length; seen.push(shape(h, await b.call('/api/auth/contact-link/start', {token: good ? token : 'A'.repeat(43), contact}), mark)); }
+    assert.equal(new Set(seen).size, 1, kind); seen.length = 0;
+    for (const v of [value, held]) { const h = makeHost(), b = await h.as('dana'), mark = h.log.length; seen.push(shape(h, await b.call('/api/account/contacts', {kind, value: v}), mark)); }
+    assert.equal(new Set(seen).size, 1, kind);
+  }
+  assert.equal(read('worker/auth.mjs', 'utf8').match(/authRandomCode\(\)/g).length, 2, 'one definition, one use: the single send path');
+});
+await t('the first Admin session records that it signed in by email', async () => {
+  const h = makeHost({FIELD_INITIAL_ADMIN_EMAIL: 'owner@example.com'}); h.sql.exec('DELETE FROM account_contacts;DELETE FROM account_members');
+  const b = new Browser(h); await b.call('/api/auth/start', {contact: 'owner@example.com'}); expect(await b.call('/api/auth/verify', {code: mailed('owner@example.com')}), 200);
+  assert.deepEqual({...h.sql.prepare('SELECT signed_in_kind k,checked_at c FROM account_sessions').get()}, {k: 'email', c: T0});
 });
 console.log('Passed', passed, 'invite, contact and extra-check groups.');
