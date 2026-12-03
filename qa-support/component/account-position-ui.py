@@ -92,6 +92,10 @@ with sync_playwright() as pw:
  for code,want in((500,'not known whether Other Crew was saved'),(400,'Other Crew could not be saved')):
   p.get_by_label('Position to edit').select_option('other-id');saving();p.get_by_label('Position to edit').select_option('driver');kept.pop().fulfill(status=code,json={'error':'x'})
   expect(p.locator('#position-feedback')).to_contain_text(want)
+ # a save that worked after another position was opened: the list has it, the open form stays
+ p.get_by_label('Position to edit').select_option('other-id');saving();p.get_by_label('Position to edit').select_option('driver');p.get_by_label('Position name',exact=True).fill('Half typed')
+ kept.pop().fulfill(json={'position':dict(other,name='Renamed Crew',version=3)});expect(p.locator('#position-feedback')).to_contain_text('Renamed Crew was saved')
+ expect(p.locator('#position-picker option[value="other-id"]')).to_have_text('Renamed Crew');expect(p.get_by_label('Position name',exact=True)).to_have_value('Half typed');expect(p.get_by_label('Position to edit')).to_have_value('driver')
  # a save that gets no answer ends at the shared limit
  p.evaluate("()=>{const t=AbortSignal.timeout.bind(AbortSignal);window.__t=t;AbortSignal.timeout=ms=>{window.__ms=ms;return t(300)}}")
  p.get_by_label('Position to edit').select_option('other-id');saving();expect(p.locator('#position-feedback')).to_contain_text('not known whether the position was saved');assert p.evaluate('window.__ms')==30000
