@@ -27,7 +27,7 @@ const checklist=reviewChecklist(await read('app/checklist.md'));
 await writeFile('public/checklist.html',checklist);
 const guides='\nconst TOUR='+JSON.stringify(await read('public/tour.html'))+';\nconst CHECKLIST='+JSON.stringify(checklist)+';\n';
 let accountPage = await read('app/account.html');
-for (const [marker, file] of [['/*__MOBILE_INSTALL__*/','mobile-install'],['/*__ACCOUNT_POSITIONS__*/','account-positions'],['/*__ACCOUNT_INVITES__*/','account-invites']]) {
+for (const [marker, file] of [['/*__MOBILE_INSTALL__*/','mobile-install'],['/*__ACCOUNT_POSITIONS__*/','account-positions'],['/*__ACCOUNT_SIGN_IN__*/','account-sign-in'],['/*__ACCOUNT_INVITES__*/','account-invites']]) {
   if (!accountPage.includes(marker)) throw new Error('Account page is missing '+marker);
   const source = (await read('app/'+file+'.js')).replace(/<\/script/gi,'<\\/script');
   accountPage = accountPage.replace(marker, () => source);

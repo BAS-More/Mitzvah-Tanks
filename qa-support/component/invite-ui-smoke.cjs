@@ -1,6 +1,6 @@
 const fs=require('node:fs'), assert=require('node:assert/strict'), {JSDOM}=require('jsdom');
 const dir=(process.env.MT_APP_ROOT || process.cwd()) + '/';
-const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
+const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_SIGN_IN__*/',fs.existsSync(dir+'app/account-sign-in.js')?fs.readFileSync(dir+'app/account-sign-in.js','utf8'):'').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
 const interactive=(w,type,target)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));const pause=()=>new Promise(r=>setTimeout(r,10));
 (async()=>{
 const dom=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'});const w=dom.window;
@@ -20,7 +20,19 @@ await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-whatsapp]'));
 w.confirm=()=>true;await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-revoke]'));assert.equal(records[0].status,'revoked');assert.equal(w.document.querySelectorAll('[data-invite-share]').length,0);assert.equal(w.document.querySelectorAll('[data-invite-copy]').length,1);w.close();
 const t='a'.repeat(43),join=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'});const j=join.window;
 j.accountInviteJoin(null);assert.equal(j.location.hash,'#invite='+t);assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);
-const signin=j.document.querySelector('a[href*="signin-with-chatgpt"]');assert.equal(signin.target,'_top');assert.doesNotMatch(signin.href,new RegExp(t));
+assert.doesNotMatch(j.document.body.textContent,/chatgpt/i);assert.equal(j.document.querySelectorAll('a[href*="signin-with"]').length,0);
+const startForm=j.document.querySelector('#signin-start');assert.ok(startForm,'invite join shows the sign-in form');
+const seen=[];startForm.elements.contact.value='0412 345 678';
+j.fetch=async(path,o)=>{seen.push([path,o&&o.body?JSON.parse(o.body):null]);return Response.json({sent:true},{status:202})};
+await j.accountSignInStart(startForm);assert.deepEqual(seen,[['/api/auth/start',{contact:'0412 345 678',inviteToken:t}]]);assert.ok(seen.every(([p])=>!p.includes(t)),'token is never in a URL');
+assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);assert.equal(j.location.hash,'#invite='+t);
+const codeForm=j.document.querySelector('#signin-verify');assert.ok(codeForm);assert.equal(codeForm.elements.code.getAttribute('autocomplete'),'one-time-code');assert.equal(codeForm.elements.code.getAttribute('inputmode'),'numeric');
+codeForm.elements.code.value='123 456';seen.length=0;j.fetch=async(path,o)=>{seen.push([path,JSON.parse(o.body)]);return Response.json({verified:true})};
+await j.accountSignInVerify(codeForm);assert.deepEqual(seen,[['/api/auth/verify',{code:'123 456'}]]);
+const nameForm=j.document.querySelector('#invite-redeem');assert.ok(nameForm,'a verified invite asks for the display name');assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);
+nameForm.elements.name.value='New Person';seen.length=0;j.fetch=async(path,o)=>{seen.push([path,JSON.parse(o.body)]);return Response.json({account:{status:'active'}})};
+await j.inviteRedeem(nameForm);assert.deepEqual(seen,[['/api/invites/redeem',{token:t,name:'New Person'}]]);
+assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),null,'a finished invitation forgets its token');j.sessionStorage.setItem('mitzvah-pending-member-invite',t);
 j.history.replaceState(null,'','/join');
 j.fetch=async(path,o)=>{assert.equal(path,'/api/invites/preview');assert.equal(JSON.parse(o.body).token,t);return Response.json({invite:{positionName:'Stock lead',name:'Invited Name',email:'other@example.invalid'}})};
 await j.accountInviteJoin({name:'Example',email:'other@example.invalid'});assert.match(j.document.querySelector('main').textContent,/Stock lead/);const f=j.document.querySelector('#invite-redeem');assert.ok(f);assert.equal(f.elements.name.value,'Example');assert.equal(f.querySelector('button[type=submit]').textContent,'Finish setup');

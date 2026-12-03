@@ -19,7 +19,7 @@ function accountInviteForgetAdmin() {
 }
 
 async function accountInviteApi(path = '', options = {}) {
-  const response = await fetch('/api/invites' + path, {
+  const response = await accountSignInFetch('/api/invites' + path, {
     credentials: 'same-origin', cache: 'no-store',
     headers: options.body ? {'Content-Type':'application/json'} : {}, ...options
   });
@@ -265,14 +265,13 @@ async function accountInviteJoin(user) {
     main.innerHTML=h+card('Open your personal setup link','<p>Reopen the original invitation from your Admin in the browser where you signed in. It carries the position they assigned to you.</p><a href="/">Go to workspace</a>');
     return;
   }
-  const signin='<a class="button primary" href="/signin-with-chatgpt?return_to=%2Fjoin" target="_top">Sign in with ChatGPT</a>';
   if (!user) {
-    main.innerHTML=h+card('Set up your position','<p>Your Admin has chosen your position. Sign in with the email address from your invitation.</p>'+
-      '<p><strong>On your phone</strong> Open the original setup link in Safari on iPhone or Chrome on Android before signing in. If the link opened inside a messaging app, use its menu to open it in your browser.</p>'+
-      '<div class="actions">'+signin+'</div>');
+    // The token goes only in the body of the start request; it stays in session storage through sign-in.
+    accountSignInRender({inviteToken:token,onVerified:accountInviteName,introHtml:'<section class="card"><h2>Set up your position</h2><p>Your Admin has chosen your position. Enter the phone number or email from your invitation and we will send a code to it.</p>'+
+      '<p><strong>On your phone</strong> Open the original setup link in Safari on iPhone or Chrome on Android before signing in. If the link opened inside a messaging app, use its menu to open it in your browser.</p></section>'});
     return;
   }
-  const switchAccount='<a href="/signout-with-chatgpt?return_to=%2Fjoin" target="_top">Use a different account</a>';
+  const switchAccount='<button type="button" class="quiet" data-signin-switch>Use a different account</button>';
   main.innerHTML=h+'<p role="status">Opening your assigned position…</p>';
   try {
     const result=await accountInviteApi('/preview',{method:'POST',body:JSON.stringify({token})});
@@ -282,7 +281,7 @@ async function accountInviteJoin(user) {
     const identityName=String(user.name||'').trim();
     const name=identityName && identityName!==user.email && identityName!=='Participant' ? identityName : invite.name || identityName;
     main.innerHTML=h+card('Finish setup','<p>Position <strong>'+e(invite.positionName)+'</strong></p>'+
-      '<p>Signed in as <strong>'+e(user.email)+'</strong>.</p>'+
+      '<p>Signed in as <strong>'+e(user.email||user.name)+'</strong>.</p>'+
       '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name" value="'+e(name.slice(0,100))+'"></label>'+
       '<div class="actions"><button type="submit" class="primary">Finish setup</button>'+switchAccount+'</div></form><p id="invite-status" role="status"></p>');
   } catch(err) {
@@ -294,6 +293,15 @@ async function accountInviteJoin(user) {
     else if (!err.status || err.status>=500) action='<button data-invite-retry>Try again</button>';
     main.innerHTML=h+card('Invitation status','<p id="invite-status" role="status">'+e(message)+'</p><div class="actions">'+action+'</div>');
   }
+}
+
+// The invitation's contact has just been verified by code; no session exists until the name is saved.
+function accountInviteName() {
+  main.className='';
+  main.innerHTML='<div class="lead"><h1>Join Mitzvah Tank Melbourne</h1></div>'+card('Finish setup','<p>Your number or email is confirmed.</p>'+
+    '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name"></label>'+
+    '<div class="actions"><button type="submit" class="primary">Finish setup</button></div></form><p id="invite-status" role="status"></p>');
+  document.querySelector('#invite-redeem [name=name]').focus();
 }
 
 function finishAccountJoin() {

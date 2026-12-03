@@ -43,6 +43,110 @@ with sync_playwright() as pw:
  expect(p.locator('[data-member-id="p2"]')).to_contain_text('Active')
  p.goto(base+'/#settings');p.wait_for_url(base+'/home/admin#settings')
  expect(p.get_by_role('heading',name='Positions',exact=True)).to_be_visible()
+
+ # ---- Sign in by phone or email, the extra check, sign-out and contacts (375 px and desktop) ----
+ shots=os.environ.get('MT_SHOTS')
+ def sign_in_scenario(width,height):
+  tag='w%d'%width
+  st={'session':None,'starts':[],'verifies':[],'checks':[],'checkVerifies':[],'outs':[],'patches':0,'added':[],'checked':False,'whatsapp':True,'urls':[]}
+  admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'','name':'Admin Person','positionId':'admin','positionName':'Admin',
+   'contacts':[{'kind':'phone','value':'61412345678','verified':True},{'kind':'email','value':'admin@example.invalid','verified':True}]}
+  rachel={'id':'p2','status':'active','role':'driver','positionId':'driver','version':1,'email':'r@example.org','name':'Rachel'}
+  cx=b.new_context(service_workers='block',viewport={'width':width,'height':height});pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
+  pg.on('pageerror',lambda err:errs.append(str(err)));pg.on('request',lambda q:st['urls'].append(q.url));pg.clock.install()
+  def handle(r):
+   uri=r.request.url[len(base):];method=r.request.method
+   if fulfill_shared_account_request(r,uri):return
+   if uri=='/api/account/session':
+    r.fulfill(status=200,json={'account':dict(admin)}) if st['session'] else r.fulfill(status=401,json={'error':'unauthenticated'});return
+   if uri=='/api/auth/start':
+    body=r.request.post_data_json;st['starts'].append(body)
+    if '@' not in body['contact'] and not st['whatsapp']:r.fulfill(status=503,json={'error':'whatsapp_unavailable'});return
+    r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/auth/verify':
+    body=r.request.post_data_json;st['verifies'].append(body)
+    if body['code'].replace(' ','')=='123456':st['session']=True;r.fulfill(json={'signedIn':True});return
+    r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri in('/api/auth/sign-out','/api/auth/sign-out-everywhere'):st['outs'].append(uri);st['session']=None;r.fulfill(json={'signedOut':True});return
+   if uri=='/api/auth/check/start':st['checks'].append(r.request.post_data_json);r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/auth/check/verify':
+    body=r.request.post_data_json;st['checkVerifies'].append(body)
+    if body['code'].replace(' ','')=='777777':r.fulfill(json={'checked':True});return
+    if body['code'].replace(' ','')=='654321':st['checked']=True;r.fulfill(json={'checked':True});return
+    r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri=='/api/account/contacts':st['added'].append(r.request.post_data_json);r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/account/positions':
+    r.fulfill(json={'features':[],'positions':[{'id':n,'name':n.title(),'baseRole':n,'builtin':True,'version':1,'tank':'','grants':{}} for n in('admin','organiser','driver','bochur')]});return
+   if uri=='/api/account/members':
+    if method=='GET':r.fulfill(json={'members':[dict(admin),dict(rachel)]});return
+    st['patches']+=1
+    if not st['checked']:r.fulfill(status=403,json={'error':'check_required'});return
+    payload=r.request.post_data_json;rachel.update(status=payload['status'],version=rachel['version']+1);r.fulfill(json={'member':dict(rachel)});return
+   r.fulfill(body=html if uri.startswith('/home/') or uri=='/' else '',content_type='text/html')
+  cx.route(base+'/**',handle)
+  def shot(name):
+   if shots and width==375:pg.screenshot(path=os.path.join(shots,'sign-in-'+name+'.png'))
+  def no_overflow():assert pg.evaluate('document.documentElement.scrollWidth<=window.innerWidth'),tag
+  pg.goto(base+'/');expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible()
+  assert 'chatgpt' not in pg.content().lower(),'no ChatGPT text on the sign-in screen'
+  assert pg.locator('a[href*="signin-with"]').count()==0
+  field=pg.get_by_label('Phone number or email');expect(field).to_be_visible();no_overflow();shot('1-entry')
+  # phone entry
+  field.fill('0412 345 678');pg.get_by_role('button',name='Send code').click()
+  expect(pg.get_by_text('We sent a code if that number or email has access.')).to_be_visible()
+  assert st['starts']==[{'contact':'0412 345 678'}],st['starts']
+  code=pg.get_by_label('6-digit code');assert code.get_attribute('autocomplete')=='one-time-code' and code.get_attribute('inputmode')=='numeric'
+  expect(pg.get_by_text('Resend in 60 s')).to_be_visible();assert pg.get_by_role('button',name='Send code again').is_disabled()
+  pg.clock.run_for(1000);expect(pg.get_by_text('Resend in 59 s')).to_be_visible()
+  pg.clock.run_for(60000);expect(pg.get_by_role('button',name='Send code again')).to_be_enabled()
+  no_overflow();shot('2-code')
+  pg.get_by_role('button',name='Send code again').click();expect(pg.get_by_text('Resend in 60 s')).to_be_visible();assert len(st['starts'])==2
+  # wrong code, then a correct one typed with a space
+  code.fill('000000');pg.get_by_role('button',name='Sign in',exact=True).click()
+  expect(pg.get_by_text('That code is wrong or has expired.')).to_be_visible();assert st['session'] is None
+  code.fill('123 456');pg.get_by_role('button',name='Sign in',exact=True).click()
+  expect(pg.get_by_role('heading',name='Admin home')).to_be_visible()
+  assert st['verifies']==[{'code':'000000'},{'code':'123 456'}],st['verifies']
+  # a code never appears in a URL or in browser storage
+  assert not any(('123456' in u or '123%20456' in u or '000000' in u) for u in st['urls']),st['urls']
+  assert '123' not in pg.evaluate('JSON.stringify([localStorage,sessionStorage])') and '000000' not in pg.evaluate('JSON.stringify([localStorage,sessionStorage])')
+  # My account lists both contacts and offers sign-out everywhere
+  pg.get_by_text('My account').click()
+  box=pg.locator('[data-account-contacts]');expect(box).to_contain_text('+61412345678');expect(box).to_contain_text('admin@example.invalid');expect(box).to_contain_text('Verified')
+  expect(pg.get_by_role('button',name='Sign out everywhere')).to_be_visible();no_overflow();shot('3-my-account')
+  # adding a contact: saved, then confirmed by the code sent to it
+  cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('new@example.invalid');cf.get_by_role('button',name='Save contact').click()
+  expect(pg.get_by_label('6-digit code sent to the new contact')).to_be_visible();assert st['added']==[{'kind':'email','value':'new@example.invalid'}],st['added']
+  pg.get_by_label('6-digit code sent to the new contact').fill('777777');pg.get_by_role('button',name='Verify contact').click();expect(pg.locator('[data-contact-form]')).to_be_visible()
+  assert st['checkVerifies'][-1]=={'code':'777777'}
+  # an action that needs the extra check asks in place, then retries once
+  pg.on('dialog',lambda d:d.accept())
+  row=pg.locator('[data-member-id="p2"]');row.get_by_role('button',name='Revoke access').click()
+  dlg=pg.get_by_role('dialog');expect(dlg).to_contain_text('Confirm it is you');assert st['checks']==[{}],st['checks'];assert st['patches']==1
+  prompt=pg.get_by_label('6-digit code');assert prompt.get_attribute('autocomplete')=='one-time-code' and prompt.get_attribute('inputmode')=='numeric';no_overflow();shot('4-check')
+  prompt.fill('111111');dlg.get_by_role('button',name='Confirm').click();expect(dlg).to_contain_text('wrong or has expired');assert st['patches']==1
+  prompt.fill('654 321');dlg.get_by_role('button',name='Confirm').click()
+  expect(row).to_contain_text('Revoked');assert st['patches']==2 and st['checkVerifies'][-1]=={'code':'654 321'},(st['patches'],st['checkVerifies'])
+  assert not any('654321' in u or '654%20321' in u for u in st['urls'])
+  # sign-out is a POST and returns to the sign-in screen
+  pg.get_by_role('button',name='Sign out',exact=True).click();expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible()
+  assert st['outs']==['/api/auth/sign-out'],st['outs']
+  # email entry
+  pg.get_by_label('Phone number or email').fill('Name@Example.com');pg.get_by_role('button',name='Send code').click()
+  expect(pg.get_by_label('6-digit code')).to_be_visible();assert st['starts'][-1]=={'contact':'Name@Example.com'}
+  pg.get_by_label('6-digit code').fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click();expect(pg.get_by_role('heading',name='Admin home')).to_be_visible()
+  pg.get_by_text('My account').click();pg.get_by_role('button',name='Sign out everywhere').click();expect(pg.get_by_role('heading',name='Sign in to your workspace')).to_be_visible()
+  assert st['outs'][-1]=='/api/auth/sign-out-everywhere'
+  # WhatsApp unavailable: the same message for any number, and no code step
+  st['whatsapp']=False;messages=[]
+  for number in('0412 345 678','0499 888 777'):
+   pg.get_by_label('Phone number or email').fill(number);pg.get_by_role('button',name='Send code').click()
+   note=pg.get_by_text('WhatsApp is unavailable. Use email instead.');expect(note).to_be_visible();messages.append(note.inner_text());assert pg.get_by_label('6-digit code').count()==0
+  assert messages[0]==messages[1];shot('5-whatsapp-unavailable')
+  pg.get_by_label('Phone number or email').fill('name@example.com');pg.get_by_role('button',name='Send code').click();expect(pg.get_by_label('6-digit code')).to_be_visible()
+  assert not errs,errs;cx.close()
+ sign_in_scenario(375,740);sign_in_scenario(1000,800)
+ print('PASS sign in by phone and email, wrong code, 60 s resend, one-time-code field, WhatsApp-unavailable message, extra-check prompt with one retry, sign-out by POST, contacts, no ChatGPT text, no code in URL or storage (375 px and desktop)')
  assert not errors,errors
  print('PASS request/pending, four canonical homes, active Admin-only sample, install controls, approve, revoke and restore, settings redirect')
  b.close()
