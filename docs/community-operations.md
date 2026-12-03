@@ -12,7 +12,7 @@ Use one application release per community with an independent Sites identity sco
 | `FIELD_VISITOR_ORIGIN` | Same origin | Optional approved HTTPS origin for isolated public visitor forms |
 | `DB`, `BUCKET` | Per-community private resources | Membership, field records and originals |
 | `FIELD_INITIAL_ADMIN_EMAIL` | Assigned by operator | Email address of the first administrator. Replaces `FIELD_INITIAL_ADMIN_ID`. NOT YET VERIFIED (Task 4). |
-| `FIELD_AUTH_SECRET` | Secret, assigned by operator | Keys sign-in code hashes and sessions. Sign-in is closed with HTTP 503 when it is missing, shorter than 32 characters, or equal to another secret. |
+| `FIELD_AUTH_SECRET` | Secret, assigned by operator | Keys sign-in code hashes and sessions. Sign-in is closed with HTTP 503 when it is missing, shorter than 32 characters, or reused as another token. |
 | `FIELD_AUTH_RELAY_TOKEN` | Secret, assigned by operator | Bearer token for the relay to claim sign-in codes. Separate from the reminder token. NOT YET VERIFIED (Task 7). |
 | `FIELD_EMAIL_API_KEY` | Secret, assigned by operator | Resend API key for sign-in email. |
 | `FIELD_EMAIL_FROM` | Assigned by operator | Sender address on a Resend domain that Avi controls. |
@@ -36,7 +36,8 @@ Phone and email sign-in is on branch `feat/phone-email-sign-in`. It is not on `m
 
 Enter each value by name in the hosting settings. Never put a value in a chat, a file or Git.
 
-- Every secret has at least 32 characters. No two secrets have the same value. The secrets are `FIELD_AUTH_SECRET`, `FIELD_AUTH_RELAY_TOKEN`, `FIELD_EMAIL_API_KEY`, `FIELD_JOBS_TOKEN` and `FIELD_WA_RELAY_TOKEN`.
+- `FIELD_AUTH_SECRET` and `FIELD_AUTH_RELAY_TOKEN` each have at least 32 characters. They must differ from each other and from every other token.
+- The app refuses to sign anyone in if `FIELD_AUTH_SECRET` is missing, shorter than 32 characters, or reused as another token.
 - Set the other values from the table at the top of this page.
 
 ### Resend domain
