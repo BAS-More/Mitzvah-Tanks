@@ -75,9 +75,9 @@ The app register had 54 numbered items. Twenty-nine already had a working *pract
 
 ## Phone and email sign-in
 
-Sign-in with a six-digit code sent by email or WhatsApp needs no ChatGPT account. Server and screens together are on the local branch `feat/phone-email-sign-in`. It is not pushed, not in main and not deployed. Accessibility fixes, replacing a lost Admin contact and the relay clean-up are not merged.
+Sign-in with a six-digit code sent by email or WhatsApp needs no ChatGPT account. Server and screens together are on the local branch `feat/phone-email-sign-in`. It is not pushed, not in main and not deployed. The accessibility fixes and the relay clean-up are on that branch. Replacing a lost Admin contact is in the server only: no page starts or shows it yet.
 
-- Built in code on the branch: contacts and their rules, codes with limits, cookie sessions, the `/api/auth/*` routes, the extra check on sensitive writes, and the WhatsApp code queue. The server review covered commit d5942d4 and left one test-only issue open, whose fix is not reviewed yet. Identity comes from the session. The `oai-authenticated-*` header is not read.
+- Built in code on the branch: contacts and their rules, codes with limits, cookie sessions, the `/api/auth/*` routes, the extra check on sensitive writes, and the WhatsApp code queue. Identity comes from the session. The `oai-authenticated-*` header is not read.
 - NOT YET VERIFIED: email delivery failures, the site cap of 90 emails a day, the first Admin from `FIELD_INITIAL_ADMIN_EMAIL`, and the cleanup job.
 - NOT YET VERIFIED: invitations by phone or email, the extra check before sensitive changes, and contact replacement.
 - NOT YET VERIFIED: the sign-in and account screens, at phone width.
