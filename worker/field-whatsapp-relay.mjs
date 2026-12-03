@@ -18,11 +18,12 @@ async function fieldWAInbound(env,msg,config) {
   const body=raw.trim().slice(0,1000), now=Math.floor(Date.now()/1000), db=env.DB;
   if(/^VERIFY [a-f0-9]{24}$/i.test(body)) {
     if(!config.enabled||!config.allowed.has(phone))return;
-    await db.prepare(`UPDATE field_wa_subscriptions SET state='active',code_hash=NULL,verify_until=NULL,activated_at=?,version=version+1
+    // activated_at must share created_at's clock (the database), or a first alert can be judged older than consent.
+    await db.prepare(`UPDATE field_wa_subscriptions SET state='active',code_hash=NULL,verify_until=NULL,activated_at=unixepoch(),version=version+1
       WHERE phone=? AND state='pending' AND verify_until>=? AND code_hash=? AND EXISTS(
          SELECT 1 FROM account_members a WHERE a.id=member_id AND a.status='active')
       AND NOT EXISTS(SELECT 1 FROM field_wa_subscriptions q WHERE q.phone=? AND q.state='active' AND q.member_id<>field_wa_subscriptions.member_id)`)
-      .bind(now,phone,now,await fieldWAHash(body.slice(7).toLowerCase()),phone).run();
+      .bind(phone,now,await fieldWAHash(body.slice(7).toLowerCase()),phone).run();
     return;
   }
   const sub=await db.prepare(`SELECT sub.member_id,sub.version,sub.activated_at FROM field_wa_subscriptions sub JOIN account_members m ON m.id=sub.member_id
