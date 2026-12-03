@@ -57,20 +57,32 @@ const fieldOffline = (() => {
   }
   // The vault sits under one slot. Each other verified contact gets an alias slot holding only the
   // primary slot's hash, so either contact finds it and no contact value is stored in the clear.
+  // A slot is a vault ({salt,...}), an alias ({alias}) or empty. An alias must point straight at a vault: a
+  // missing target, a chain or a loop counts as "no saved copy", never followed further.
   async function findVault(ids) {
     for (const id of ids) {
       const record = await read(id);
-      if (record?.alias) { const target = await read(record.alias); if (target) return {id: record.alias, record: target}; }
-      else if (record) return {id, record};
+      if (!record) continue;
+      if (record.alias) {
+        const target = await read(record.alias);
+        if (target && !target.alias && target.salt) return {id: record.alias, record: target};
+      } else if (record.salt) return {id, record};
     }
     return null;
   }
-  async function putAlias(id, primary) {
+  // One readwrite transaction that looks at the slot first. An alias is written only into an empty slot or one that is
+  // already an alias to this same vault, and deleted only if it is an alias to this vault. A vault (or another vault's
+  // alias) is never overwritten or deleted. Resolves true when the slot now is, or no longer is, this vault's alias.
+  async function putAlias(id, primary, remove = false) {
     const db=await database();
     return new Promise((resolve,reject)=>{
-      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults');
-      if(primary)table.put({alias:primary},id);else table.delete(id);
-      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Could not update the device copy.'));
+      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);let done=false;
+      req.onsuccess=()=>{
+        const current=req.result,mine=!!current&&current.alias===primary;
+        if(remove){if(mine){table.delete(id);done=true;}}
+        else if(!current||mine){if(!mine)table.put({alias:primary},id);done=true;}
+      };
+      tx.oncomplete=()=>resolve(done);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Could not update the device copy.'));
     });
   }
   // Compare revisions inside one read/write transaction. Concurrent tabs cannot drop a queued action.
@@ -79,7 +91,7 @@ const fieldOffline = (() => {
     return new Promise((resolve,reject)=>{
       const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);
       req.onsuccess=()=>{
-        if ((req.result?.revision||0)!==previous) {tx.abort();return;}
+        if (req.result?.alias || (req.result?.revision||0)!==previous) {tx.abort();return;}
         if(next)table.put({...next,revision:previous+1},id);else table.delete(id);
       };
       tx.oncomplete=resolve;tx.onabort=()=>reject(Error('The saved cards changed in another tab. Lock and reopen them to load the latest copy.'));tx.onerror=()=>reject(tx.error);
@@ -108,7 +120,7 @@ const fieldOffline = (() => {
     return '<details class="card"><summary>Save a private offline shift card</summary><p>Save the times, locations and your assignment on this device. Unlock with your verified phone number or email and a separate device passphrase. Pending actions require your account to reconnect.</p><form data-offline-save="'+text(shift.id)+'"><label>Device passphrase <input type="password" name="passphrase" autocomplete="off" minlength="12" required></label> <button type="submit">Save on this device</button><p role="status" data-offline-feedback></p></form><a href="/offline-shift">Open offline shift cards</a></details>';
   }
   async function save(form) {
-    const started=epoch;
+    const started=epoch;let feedback='';
     const actor=await validate(account.id);
     if(!actor)throw Error('Sign in to your active field account to save this card.');
     const password=form.elements.passphrase.value;
@@ -120,18 +132,35 @@ const fieldOffline = (() => {
     if(typeof fieldCommunityReady!=='undefined')await fieldCommunityReady;
     const card=shift&&summary(actor,shift,roster.value.tanks,typeof fieldCommunityInfo==='undefined'?defaultCommunity:fieldCommunityInfo);
     if(roster.status!==200||!card)throw Error('This account no longer has that shift.');
-    const ids=[...new Set(await Promise.all((await verifiedContacts()).map(slot)))],found=await findVault(ids);
-    const id=found?.id||ids[0],old=found?.record,salt=old?.salt||b64(crypto.getRandomValues(new Uint8Array(16)));
-    const key=await derive(password,salt),vault=old?await open(key,old):{memberId:actor.id,cards:{},pending:{}};
+    const values=[...new Set(await verifiedContacts())],ids=await Promise.all(values.map(slot));
+    // The copy is ours only if it opens with this passphrase and its sealed member id is this member's; a contact alone proves nothing.
+    let own=null;const empty=[];
+    for(const [n,slotId] of ids.entries()){
+      if(ids.indexOf(slotId)!==n)continue;
+      const record=await read(slotId);
+      if(!record){empty.push(slotId);continue;}
+      const targetId=record.alias||slotId,target=record.alias?await read(record.alias):record;
+      if(!target||target.alias||!target.salt||(own&&own.id===targetId))continue;
+      try{const key=await derive(password,target.salt),vault=await open(key,target);if(vault.memberId===actor.id)own={id:targetId,record:target,key,vault};}catch{}
+      if(own)break;
+    }
+    if(!own&&!empty.length)throw Error('Your contacts are already used by another saved copy on this device, or this passphrase does not open your own copy. Nothing was changed.');
+    const id=own?own.id:empty[0],old=own?.record,salt=old?.salt||b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key=own?own.key:await derive(password,salt),vault=own?own.vault:{memberId:actor.id,cards:{},pending:{}};
     if(vault.memberId!==actor.id)throw Error('This device copy belongs to a different account.');
     if(vault.pending[card.id])throw Error('Resolve the queued action in Offline shift cards before refreshing this card.');
     if(started!==epoch || !await validate(actor.id))throw Error('The active account changed. Reopen this shift to save a card.');
-    const staleAliases=(vault.aliases||[]).filter(x=>!ids.includes(x));
-    vault.requireActive=false;vault.cards[card.id]=card;vault.aliases=ids.filter(x=>x!==id);
+    const staleAliases=(vault.aliases||[]).filter(x=>!ids.includes(x)),kept=[],skipped=[];
+    for(const [n,slotId] of ids.entries()){
+      if(slotId===id||ids.indexOf(slotId)!==n)continue;
+      if(await putAlias(slotId,id))kept.push(values[n]);else skipped.push(values[n]);
+    }
+    vault.requireActive=false;vault.cards[card.id]=card;vault.aliases=ids.filter((x,n)=>kept.includes(values[n])&&x!==id);
     await write(id,old?.revision||0,{salt,...await seal(key,vault)});
-    for(const a of vault.aliases)await putAlias(a,id);
-    for(const a of staleAliases)await putAlias(a,null);
-    form.reset();form.querySelector('[data-offline-feedback]').textContent='Saved on this device. Last synced '+time(card.syncedAt,card.community)+'.';
+    for(const a of staleAliases)await putAlias(a,id,true);
+    const opens=values.filter(v=>!skipped.includes(v)).map(shown).join(' or ');
+    feedback=' '+(skipped.length?'It unlocks with '+opens+' only; '+skipped.map(shown).join(' and ')+' belongs to another saved copy on this device.':'');
+    form.reset();form.querySelector('[data-offline-feedback]').textContent='Saved on this device. Last synced '+time(card.syncedAt,card.community)+'.'+feedback;
   }
   function time(at,community=defaultCommunity) {return new Date(at).toLocaleString(community.locale,{timeZone:community.timeZone,dateStyle:'medium',timeStyle:'short'})+' '+community.name+' time';}
   function lock(message='Device copy locked.') {
@@ -172,7 +201,7 @@ const fieldOffline = (() => {
     const {id,record}=found;
     const key=await derive(form.elements.passphrase.value,record.salt),vault=await open(key,record);
     if(started!==epoch)return;
-    if(erase){if(confirm('Erase all cards and unsent actions for this account on this device?')){await write(id,record.revision,null);for(const a of new Set([...(vault.aliases||[]),typed]))if(a!==id)await putAlias(a,null);lock('Device copy erased.');}return;}
+    if(erase){if(confirm('Erase all cards and unsent actions for this account on this device?')){await write(id,record.revision,null);for(const a of new Set([...(vault.aliases||[]),typed]))if(a!==id)await putAlias(a,id,true);lock('Device copy erased.');}return;}
     let liveActor=null,reachable=navigator.onLine;
     if(reachable){
       try {liveActor=await validate(vault.memberId);}
