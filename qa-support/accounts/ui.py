@@ -50,6 +50,28 @@ with server({'FIELD_INITIAL_ADMIN_ID':'fixture-owner'}) as (origin,req),sync_pla
   st,prof=req(user,'/api/reimbursement-profile?person=d1')
   assert st in (401,403) or (st==200 and prof=={'mode':'practice','profile':None}),(user,st,prof)
  print('PASS anonymous, unassigned and three non-admin roles denied access to practice, tour, offline app and live staff endpoints')
+ # A member list that arrives after an unsaved choice keeps it, unless that account changed on the server.
+ r=row('driver')
+ def late_refresh(choice,change=None):
+  held=[]
+  pattern='**/api/account/members'
+  admin.route(pattern,lambda x:held.append(x) if x.request.method=='GET' else x.fallback())
+  with admin.expect_request(lambda q:q.url.endswith('/api/account/members') and q.method=='GET'):admin.get_by_role('button',name='Refresh members').click()
+  r.locator('select').select_option(choice)
+  r.evaluate("row=>row.dataset.beforeRefresh='1'")
+  if change:change()
+  while not held:admin.wait_for_timeout(20)
+  for route in held:route.continue_()
+  admin.unroute(pattern)
+  expect(admin.locator('[data-before-refresh]')).to_have_count(0)
+ late_refresh('organiser');expect(r.locator('select')).to_have_value('organiser')
+ member,version=r.get_attribute('data-member-id'),int(r.get_attribute('data-version'))
+ def patch(position,at):
+  st,data=req('owner','/api/account/members','PATCH',{'id':member,'version':at,'status':'active','positionId':position});assert st==200,(st,data)
+ late_refresh('bochur',lambda:patch('organiser',version));expect(r.locator('select')).to_have_value('organiser')
+ patch('driver',version+1);row('driver')
+ expect(r).to_have_attribute('data-version',str(version+2));expect(r.locator('select')).to_have_value('driver')
+ print('PASS late member refresh keeps an unsaved position choice and drops it when that account changed')
  person=people['driver'];r=row('driver');r.locator('select').select_option('organiser');r.get_by_role('button',name='Save position').click()
  expect(r.locator('select')).to_have_value('organiser')
  person.evaluate("window.dispatchEvent(new Event('focus'))");checkRole(person,'organiser');r=row('driver');r.get_by_role('button',name='Revoke access').click();expect(r).to_contain_text('Revoked')
