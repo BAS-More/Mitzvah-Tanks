@@ -612,6 +612,20 @@ export async function authWhatsAppAvailable(env, nowMs) {
   return !!fresh;
 }
 
+// "WhatsApp is out", the one rule: the switch is off or its settings are invalid, or there has been no good check-in (paired,
+// reporting codes) for ten minutes. Far longer than the 60 s for sending, so a missed check-in never counts. The SQL form is
+// for use inside a claim.
+const authOutageS = 10 * 60;
+function authWhatsAppOutSql(q, env, nowMs) {
+  if (!authWhatsAppReady(env)) return '1=1';
+  const since = Math.floor(nowMs / 1000) - authOutageS;
+  return "NOT EXISTS (SELECT 1 FROM field_wa_heartbeat WHERE singleton=1 AND (good_at>" + q(since) + " OR (state='paired' AND codes=1 AND seen_at>" + q(since) + ')))';
+}
+// A read that fails is not an outage.
+async function authWhatsAppOut(env, nowMs) {
+  try { return !!(await authSql(env, q => 'SELECT ' + authWhatsAppOutSql(q, env, nowMs) + ' AS gone').first())?.gone; } catch { return false; }
+}
+
 // POST /api/auth/options -> {whatsapp: boolean}. The same test the phone start uses; says nothing about members.
 async function authOptions(request, env) {
   let whatsapp = false;
@@ -717,13 +731,14 @@ async function authCheckGate(request, env) {
   return authRecent(session) ? null : json({error: 'check_required'}, 403);
 }
 
-// Once WhatsApp is on, an Admin without both contacts verified reaches only My account.
+// Once WhatsApp is on, an Admin without both contacts verified reaches only My account. While it is out, one with a verified email is let in.
 async function authAdminNeedsContacts(request, env) {
   if (env?.FIELD_AUTH_ENABLE_WHATSAPP !== 'true') return false;
   const session = await authSession(request, env);
   if (!session) return false;
-  return !!await env.DB.prepare("SELECT 1 AS short FROM account_members m WHERE m.id=? AND m.status='active' AND m.role='admin' AND " +
+  const short = await env.DB.prepare("SELECT EXISTS (SELECT 1 FROM account_contacts e WHERE e.member_id=m.id AND e.kind='email' AND e.verified_at IS NOT NULL) AS email FROM account_members m WHERE m.id=? AND m.status='active' AND m.role='admin' AND " +
     '(SELECT count(*) FROM account_contacts c WHERE c.member_id=m.id AND c.verified_at IS NOT NULL)<2').bind(session.memberId).first();
+  return !!short && !(short.email && await authWhatsAppOut(env, Date.now()));
 }
 
 // The session insert for authVerify. The session takes the challenge's id, so one challenge can
@@ -766,21 +781,31 @@ async function authVerifiedContacts(env, memberId) {
 }
 
 // The contact the check code goes to: the one not signed in with, or the only one. Strict: when that
-// channel is down the check waits, it never falls back to the contact signed in with. The whole choice is here.
+// channel is down the check waits. The one exception is authCheckFallback.
 function authCheckTarget(session, contacts) {
   if (contacts.length < 2) return contacts[0] || null;
   if (!session.signedInKind) return null;
   return contacts.find(c => c.kind !== session.signedInKind) || null;
 }
 
+// While WhatsApp is out, an active Admin's check meant for the phone goes to their own verified email instead; else null.
+// Email being down changes nothing, and other members wait.
+async function authCheckFallback(env, session, target, contacts) {
+  if (target?.kind !== 'phone') return null;
+  const email = contacts.find(c => c.kind === 'email');
+  if (!email || !await authWhatsAppOut(env, Date.now())) return null;
+  return (await authSql(env, q => 'SELECT ' + authAdminSql(q, session.memberId) + ' AS admin').first())?.admin ? email : null;
+}
+
 async function authCheckStart(request, env, ctx) {
   if (!authSecretReady(env) || !env.DB) return json({error: 'sign_in_unavailable'}, 503);
   const session = await authSession(request, env);
   if (!session) return json({error: 'sign_in_required'}, 401);
-  const contact = authCheckTarget(session, await authVerifiedContacts(env, session.memberId));
-  if (!contact) return json({error: 'check_unavailable'}, 409);
+  const contacts = await authVerifiedContacts(env, session.memberId), target = authCheckTarget(session, contacts);
+  if (!target) return json({error: 'check_unavailable'}, 409);
+  const fallback = await authCheckFallback(env, session, target, contacts), contact = fallback || target;
   const reply = await authSendCode(request, env, ctx, {contact, purpose: 'check', memberId: session.memberId, sessionId: session.sessionId});
-  return reply.status === 202 ? authReply({sent: true, kind: contact.kind}, 202, reply.headers.getSetCookie()) : reply;
+  return reply.status === 202 ? authReply({sent: true, kind: contact.kind, ...(fallback ? {fallback: 'whatsapp_unavailable'} : {})}, 202, reply.headers.getSetCookie()) : reply;
 }
 
 async function authCheckVerify(request, env) {
@@ -792,15 +817,24 @@ async function authCheckVerify(request, env) {
   const row = await authOwnChallenge(request, env);
   if (!row || row.purpose !== 'check' || row.session_id !== session.sessionId) return authWrongCode();
   if (!await authCodeMatches(env, row, body.value.code)) return authMiss(env, row.id);
-  const target = authCheckTarget(session, await authVerifiedContacts(env, session.memberId));
-  if (!target || !authEqual(await authMac(env, 'contact', target.kind + ':' + target.value), row.contact_mac)) return authMiss(env, row.id);
+  const sentTo = async c => !!c && authEqual(await authMac(env, 'contact', c.kind + ':' + c.value), row.contact_mac);
+  const contacts = await authVerifiedContacts(env, session.memberId);
+  let target = authCheckTarget(session, contacts), fallback = false;
+  if (!await sentTo(target)) {
+    target = await authCheckFallback(env, session, target, contacts); fallback = true;
+    if (!await sentTo(target)) return authMiss(env, row.id);
+  }
   const now = Date.now();
-  // The last condition: the target is still the only contact that may receive this session's check.
+  // The last condition: the target is still the only contact that may receive this session's check, or, for a code sent to
+  // the email because WhatsApp was out, WhatsApp is still out and the member still an active Admin.
+  const extra = [], q = value => { extra.push(value); return '?'; };
+  const still = fallback ? authWhatsAppOutSql(q, env, now) + ' AND ' + authAdminSql(q, session.memberId)
+    : '(SELECT count(*) FROM account_contacts k JOIN account_sessions s ON s.member_id=k.member_id WHERE s.id=account_challenges.session_id AND k.verified_at IS NOT NULL AND (k.kind=' + q(target.kind) + ' OR s.signed_in_kind IS NOT k.kind))=1';
   const [claim, marked] = await env.DB.batch([
     env.DB.prepare('UPDATE account_challenges SET used_at=?,verified_at=? WHERE ' + authLiveSql + " AND purpose='check' AND session_id=? AND member_id=? " +
       'AND EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=account_challenges.member_id AND k.kind=? AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=account_challenges.created_at) ' +
-      'AND (SELECT count(*) FROM account_contacts k JOIN account_sessions s ON s.member_id=k.member_id WHERE s.id=account_challenges.session_id AND k.verified_at IS NOT NULL AND (k.kind=? OR s.signed_in_kind IS NOT k.kind))=1 RETURNING id')
-      .bind(now, now, row.id, now, session.sessionId, session.memberId, target.kind, target.value, target.kind),
+      'AND ' + still + ' RETURNING id')
+      .bind(now, now, row.id, now, session.sessionId, session.memberId, target.kind, target.value, ...extra),
     env.DB.prepare("UPDATE account_sessions SET checked_at=? WHERE id=? AND EXISTS (SELECT 1 FROM account_challenges WHERE id=? AND purpose='check' AND session_id=account_sessions.id AND used_at=? AND verified_at=?) RETURNING id")
       .bind(now, session.sessionId, row.id, now, now)
   ]);

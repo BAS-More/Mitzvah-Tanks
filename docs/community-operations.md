@@ -16,7 +16,7 @@ Use one application release per community with its own site, D1 database and pri
 | `FIELD_AUTH_RELAY_TOKEN` | Secret, assigned by operator | Token for the relay to claim sign-in codes. At least 32 characters, and different from `FIELD_AUTH_SECRET` and every other token. Otherwise claims are refused and WhatsApp counts as unavailable. |
 | `FIELD_EMAIL_API_KEY` | Secret, assigned by operator | Resend API key for sign-in email. |
 | `FIELD_EMAIL_FROM` | Assigned by operator | Sender address on a Resend domain that Avi controls. |
-| `FIELD_AUTH_ENABLE_WHATSAPP` | Off when unset | Set to exactly `true`. WhatsApp is offered only with this switch, a valid `FIELD_AUTH_RELAY_TOKEN` and a relay check-in that is paired, reports codes enabled and is under 60 seconds old. Once it is on, an Admin with fewer than two verified contacts, the first Admin included, can use only My account. |
+| `FIELD_AUTH_ENABLE_WHATSAPP` | Off when unset | Set to exactly `true`. WhatsApp is offered only with this switch, a valid `FIELD_AUTH_RELAY_TOKEN` and a relay check-in that is paired, reports codes enabled and is under 60 seconds old. Once it is on, an Admin with fewer than two verified contacts, the first Admin included, can use only My account, except an Admin with a verified email while WhatsApp is out (see "When WhatsApp is out" below). |
 
 1. Obtain the community name, timezone, currency, return cutoff, support contact and first administrator email address through the operator. Decide which staff can access private originals and who will operate backups.
 2. Prepare a separate deployment with fresh bindings. The site itself must be public for sign-in by code, while its D1 database and R2 bucket stay private. Then apply this revision's migrations in `drizzle/meta/_journal.json` order. Configure the settings above. For an existing deployment, export and verify a pre-migration recovery point.
@@ -117,7 +117,7 @@ Placeholders below are the only things to replace. Never write a real address or
 
 What the tests showed on copies: upper-case letters in the stored address mean no email is ever sent, because the Worker looks up the lower-case form. A time in the future lets the code go out but it never verifies. Every time in these tables is in epoch milliseconds. After the repair the Admin signed in, listed members, and ran the order in step 6 above.
 
-With `FIELD_AUTH_ENABLE_WHATSAPP` on, an Admin with fewer than two verified contacts, the first Admin included, can reach only My account until a second contact is added. A hand-inserted phone row would satisfy that, but then nobody proved the number, and the extra check sends its code there. Prefer adding the phone from My account once the relay reports codes, as below.
+With `FIELD_AUTH_ENABLE_WHATSAPP` on, an Admin with fewer than two verified contacts, the first Admin included, can reach only My account until a second contact is added. While WhatsApp is out (see "When WhatsApp is out"), an Admin with a verified email is let in. A hand-inserted phone row would satisfy that, but then nobody proved the number, and the extra check sends its code there. Prefer adding the phone from My account once the relay reports codes, as below.
 
 ### Resend domain
 
@@ -131,6 +131,13 @@ With `FIELD_AUTH_ENABLE_WHATSAPP` on, an Admin with fewer than two verified cont
 
 WhatsApp is offered only when all of these hold: `FIELD_AUTH_ENABLE_WHATSAPP` is `true`, `FIELD_AUTH_RELAY_TOKEN` is valid, `FIELD_AUTH_SECRET` is at least 32 characters and not reused as another token, and the relay's latest check-in is paired, reports codes enabled and is under 60 seconds old (`worker/auth.mjs`, `authWhatsAppAvailable`). The relay side is in [the host kit](../ops/waha/README.md#sign-in-codes-through-this-relay). To see whether the relay reports codes, ask the Worker: `curl -s -X POST https://<SITE>/api/auth/options` answers `{"whatsapp":true}` only when every condition above holds. Tested on a copy: `true` with a fresh paired check-in that reports codes, and `false` when the check-in was 90 seconds old, did not report codes, was unpaired, when the switch was off, or the relay token or `FIELD_AUTH_SECRET` was short. The Admin screen **WhatsApp reminders → Delivery setup and queue** shows the check-in but not whether it reports codes. On the relay host `python3 ops/waha/host.py status` prints `Sign-in codes: True` when `enableCodes` is on in `relay.json`. That is the local setting, not what the Worker recorded. Set the switch on only after the relay reports codes: an Admin with fewer than two verified contacts is then limited to My account, and adding a phone needs WhatsApp to work. The switch looks only at the setting, not at the relay, so a relay outage afterwards leaves such an Admin in the same state.
 
+### When WhatsApp is out
+
+- WhatsApp counts as out when `FIELD_AUTH_ENABLE_WHATSAPP` is off, when its settings are invalid, or when there has been no good relay check-in (paired and reporting codes) for at least 10 minutes. No check-in ever recorded counts as out. A failed database read does not. Bad check-ins do not reset the 10 minutes: the time of the last good one is kept in `field_wa_heartbeat.good_at`. This is separate from the 60 second rule for sending codes (`worker/auth.mjs`, `authWhatsAppOutSql`).
+- While it is out, an active Admin's extra check that would go to the phone goes to that Admin's own verified email instead, and the screen says so. A code sent this way is refused if WhatsApp is back, or the person is no longer an active Admin, before it is entered. For every other member with both contacts the check still answers 503 `whatsapp_unavailable` and waits. A check already passed keeps its 15 minutes.
+- While it is out, an Admin with only a verified email is let in. When it is back, that Admin is limited to My account again. An Admin with only a phone, or with no verified contact, is not let in by this rule.
+- Risk, accepted by Avi on 2026-12-04: during an outage, control of an Admin's email is enough to sign in as that Admin and make Admin changes. The same holds all the time while the switch is off. Between 60 seconds and 10 minutes without a check-in, a check meant for the phone answers 503 and waits.
+
 ### Dedicated sender
 
 - Send WhatsApp sign-in codes only from a dedicated linked account. Never use a personal number. Sending codes from a personal number risks a WhatsApp ban. NOT YET VERIFIED. This is operator practice and no code checks it.
@@ -142,7 +149,7 @@ WhatsApp is offered only when all of these hold: `FIELD_AUTH_ENABLE_WHATSAPP` is
 - On a new database the first code sign-in with `FIELD_INITIAL_ADMIN_EMAIL` becomes Admin. It does so only while no Admin has ever existed. Only an email can be the first Admin. NOT YET VERIFIED on a hosted site.
 - Add a second Admin. The spec recommends this.
 - If every Admin loses both contacts, the operator repairs the database by hand, as above. There is no back door.
-- Open product decisions, with no fix promised: a sole Admin who loses the phone can replace it from My account using the code sent to the email, after the 24 hour wait. That was not run end to end. The operator's hand repair also works, and it ends no sessions: delete that member's sessions too. An Admin with only an email, while the relay is down and WhatsApp is on, cannot add a phone and is limited to My account.
+- Open product decisions, with no fix promised: a sole Admin who loses the phone can replace it from My account using the code sent to the email, after the 24 hour wait. That was not run end to end. The operator's hand repair also works, and it ends no sessions: delete that member's sessions too. An Admin with only an email, while the relay is down and WhatsApp is on, cannot add a phone. Once the relay has been down for 10 minutes that Admin is let in (see "When WhatsApp is out"); before that the Admin is limited to My account.
 
 ### Replacing a lost Admin contact
 

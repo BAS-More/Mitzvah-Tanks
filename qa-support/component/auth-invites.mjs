@@ -497,16 +497,110 @@ await t('a phone-only invite: refused while WhatsApp is off or badly set up, war
 });
 await t('a channel that is off refuses check, own-contact and link sends before any write, and tells nothing more', async () => {
   const state = h => JSON.stringify(['account_challenges', 'account_send_counts', 'account_code_jobs', 'account_contacts'].map(x => h.sql.prepare('SELECT * FROM ' + x).all()));
-  for (const [kind, off, error] of [['phone', h => h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=1').run(), 'whatsapp_unavailable'], ['phone', h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = undefined; }, 'whatsapp_unavailable'], ['email', h => { h.env.FIELD_EMAIL_API_KEY = undefined; }, 'email_unavailable']])
+  for (const [kind, off, error] of [['phone', h => h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=?').run(Math.floor(clock / 1000) - 60), 'whatsapp_unavailable'], ['phone', h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = undefined; }, 'whatsapp_unavailable'], ['email', h => { h.env.FIELD_EMAIL_API_KEY = undefined; }, 'email_unavailable']])
     for (const [name, make] of Object.entries(sends)) {
-      sent.length = 0; const h = makeHost(), f = await make(h, kind); off(h); const before = state(h);
+      sent.length = 0; const h = makeHost(), f = await make(h, kind); off(h); if (name === 'check' && h.env.FIELD_AUTH_ENABLE_WHATSAPP !== 'true') continue; const before = state(h);
       const r = expect(await f.start(), 503, error); assert.deepEqual(Object.keys(r.json), ['error']); assert.equal(r.cookies.length, 0); assert.equal(state(h), before, name); assert.equal(sent.length, 0);
       const others = name === 'link' ? [['/api/auth/contact-link/start', {token: 'A'.repeat(43), contact: kind === 'phone' ? '0499 111 222' : 'nobody@example.com'}], ['/api/auth/contact-link/start', {token: f.token, contact: kind === 'phone' ? '0400 000 001' : 'admin@example.com'}]]
         : name === 'contact' ? [['/api/account/contacts', {kind, value: kind === 'phone' ? '0400 000 001' : 'admin@example.com'}]] : [];
       for (const [p, body] of others) { const x = await f.b.call(p, body); assert.deepEqual([x.status, x.text, x.cookies.length], [503, r.text, 0], name); }
     }
-  // the extra check never falls back to the contact signed in with
-  sent.length = 0; const h = makeHost(), f = await sends.check(h, 'phone'); h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=1').run(); expect(await f.start(), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0);
+  // the extra check does not fall back to the contact signed in with for a gap shorter than ten minutes
+  sent.length = 0; const h = makeHost(), f = await sends.check(h, 'phone'); h.sql.prepare('UPDATE field_wa_heartbeat SET seen_at=?').run(Math.floor(clock / 1000) - 599); expect(await f.start(), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0);
+});
+// ---- WhatsApp out: the check goes to the member's own verified email, and an email-only Admin is let in ----
+const beat = (h, age, set = '') => h.sql.prepare("UPDATE field_wa_heartbeat SET seen_at=?,good_at=?" + set).run(Math.floor(clock / 1000) - age, Math.floor(clock / 1000) - age);
+const bad = (h, age, state = 'paired', codes = 0) => h.sql.prepare('UPDATE field_wa_heartbeat SET state=?,codes=?,seen_at=?,good_at=?').run(state, codes, Math.floor(clock / 1000), Math.floor(clock / 1000) - age);
+const outages = {'flag off': h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = undefined; }, 'flag not exactly true': h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = 'TRUE'; }, 'short relay token': h => { h.env.FIELD_AUTH_RELAY_TOKEN = 'x'; },
+  'shared relay token': h => { h.env.FIELD_JOBS_TOKEN = h.env.FIELD_AUTH_RELAY_TOKEN; }, 'no row': h => h.sql.exec('DELETE FROM field_wa_heartbeat'), 'silent 10:00': h => beat(h, 600),
+  'codes false, last good 10:00 ago': h => bad(h, 600), 'unpaired, last good 10:00 ago': h => bad(h, 600, 'unpaired', 1), 'never good': h => h.sql.prepare('UPDATE field_wa_heartbeat SET codes=0,good_at=NULL').run()};
+const short = {'silent 9:59': h => beat(h, 599), 'silent 62 s': h => beat(h, 62), 'codes false, last good 9:59 ago': h => bad(h, 599), 'unpaired, last good 9:59 ago': h => bad(h, 599, 'unpaired', 1)};
+await t('the extra check falls back to the own verified email only while WhatsApp is out', async () => {
+  for (const [label, off] of Object.entries(outages)) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); off(h);
+    assert.deepEqual(expect(await b.call('/api/auth/check/start', {}), 202).json, {sent: true, kind: 'email', fallback: 'whatsapp_unavailable'}, label);
+    assert.deepEqual(sent.map(x => x.to), [['admin@example.com']], label);
+    expect(await b.call('/api/auth/check/verify', {code: mailed('admin@example.com')}), 200);
+    expect(await b.call('/api/account/positions', {name: 'One', baseRole: 'driver'}), 201);
+  }
+  for (const [label, off] of Object.entries(short)) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); off(h);
+    expect(await b.call('/api/auth/check/start', {}), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0, label); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0, label);
+  }
+});
+await t('a failed read of the check-in is not an outage: no email check, and the gate stays shut', async () => {
+  const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); sent.length = 0;
+  h.sql.exec('ALTER TABLE field_wa_heartbeat RENAME TO gone');
+  expect(await b.call('/api/auth/check/start', {}), 503); assert.equal(sent.length, 0);
+  h.sql.prepare("UPDATE account_contacts SET verified_at=NULL WHERE member_id=? AND kind='phone'").run(h.ids.admin);
+  expect(await b.call('/api/account/members'), 403, 'contacts_required');
+});
+await t('an outage email code is refused once WhatsApp is back, also between the read and the claim; a finished check keeps its 15 minutes', async () => {
+  for (const [label, off] of Object.entries(outages)) for (const late of [false, true]) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); const row = {...h.sql.prepare('SELECT * FROM field_wa_heartbeat').get()}; off(h);
+    expect(await b.call('/api/auth/check/start', {}), 202); const code = mailed('admin@example.com');
+    // Settings are fixed for one request, so only the check-in can come back between the read and the claim.
+    const back = () => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = 'true'; h.env.FIELD_AUTH_RELAY_TOKEN = 'relay-'.padEnd(44, 'q'); delete h.env.FIELD_JOBS_TOKEN;
+      h.sql.exec('DELETE FROM field_wa_heartbeat'); h.sql.prepare("INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes,good_at) VALUES(1,'paired','GOWS',?,1,?)").run(Math.floor(clock / 1000), Math.floor(clock / 1000)); };
+    if (late && /flag|token/.test(label)) continue;
+    if (late) h.beforeBatch = back; else back();
+    expect(await b.call('/api/auth/check/verify', {code}), 401, 'wrong_or_expired_code'); assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE checked_at IS NOT NULL'), 0, label); assert.ok(row);
+  }
+  const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); sent.length = 0; outages['no row'](h);
+  await b.call('/api/auth/check/start', {}); expect(await b.call('/api/auth/check/verify', {code: mailed('admin@example.com')}), 200);
+  h.sql.prepare("INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes,good_at) VALUES(1,'paired','GOWS',99999999999,1,99999999999)").run();
+  clock += 15 * MIN - 1; expect(await b.call('/api/account/positions', {name: 'One', baseRole: 'driver'}), 201); clock += 1; expect(await b.call('/api/account/positions', {name: 'Two', baseRole: 'driver'}), 403, 'check_required');
+});
+await t('a member signed in by phone is unaffected by an outage; a phone code already sent still counts', async () => {
+  for (const off of Object.values(outages)) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'phone'}); off(h);
+    assert.deepEqual(expect(await b.call('/api/auth/check/start', {}), 202).json, {sent: true, kind: 'email'}); expect(await b.call('/api/auth/check/verify', {code: mailed('admin@example.com')}), 200);
+    // email down as well as the phone: the reverse is unchanged
+    const g = makeHost(), c = await g.as('admin', {checkedAt: null, signedInKind: 'phone'}); off(g); delete g.env.FIELD_EMAIL_API_KEY; expect(await c.call('/api/auth/check/start', {}), 503, 'email_unavailable');
+    const u = await h.as('admin', {checkedAt: null}); expect(await u.call('/api/auth/check/start', {}), 409, 'check_unavailable');
+    const p = makeHost(), d = await p.as('admin', {checkedAt: null, signedInKind: 'email'}); assert.equal(expect(await d.call('/api/auth/check/start', {}), 202).json.kind, 'phone'); const code = await d.setCode(); off(p); expect(await d.call('/api/auth/check/verify', {code}), 200);
+  }
+});
+await t('an outage never uses an unverified or another person\'s email', async () => {
+  for (const off of Object.values(outages)) {
+    sent.length = 0; const h = makeHost(), b = await h.as('admin', {checkedAt: null, signedInKind: 'email'}); off(h);
+    h.sql.prepare("UPDATE account_contacts SET verified_at=NULL WHERE member_id=? AND kind='email'").run(h.ids.admin);
+    expect(await b.call('/api/auth/check/start', {}), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0);
+    // unverified, or replaced, between the send and the claim
+    for (const change of ["verified_at=NULL", "value='moved@example.com'", 'verified_at=' + (clock + 1)]) {
+      sent.length = 0; const g = makeHost(), c = await g.as('admin', {checkedAt: null, signedInKind: 'email'}); off(g);
+      await c.call('/api/auth/check/start', {}); g.beforeBatch = () => g.sql.prepare("UPDATE account_contacts SET " + change + " WHERE member_id=? AND kind='email'").run(g.ids.admin);
+      expect(await c.call('/api/auth/check/verify', {code: mailed('admin@example.com')}), 401);
+    }
+  }
+});
+await t('the outage email check is for active Admins only, and an Admin demoted before or during the claim is refused', async () => {
+  // The server's own Admin definition: a role of admin with another position is not an Admin.
+  const demote = {'role and position': "role='driver',position_id='driver'", 'position only': "position_id='driver'", 'role only, no position': "role='driver',position_id=NULL", revoked: "status='revoked',role=NULL,position_id=NULL"};
+  for (const [label, off] of Object.entries(outages)) {
+    sent.length = 0; const h = makeHost(); h.person('two', 'driver', {email: 'two@example.com', phone: '61455555555'}); const b = await h.as('two', {checkedAt: null, signedInKind: 'email'}); off(h);
+    expect(await b.call('/api/auth/check/start', {}), 503, 'whatsapp_unavailable'); assert.equal(sent.length, 0, label); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0, label);
+    const p = await h.as('two', {checkedAt: null, signedInKind: 'phone'}); assert.deepEqual(expect(await p.call('/api/auth/check/start', {}), 202).json, {sent: true, kind: 'email'});
+    for (const [how, set] of Object.entries(demote)) for (const late of [false, true]) {
+      sent.length = 0; const g = makeHost(), c = await g.as('admin', {checkedAt: null, signedInKind: 'email'}); off(g);
+      expect(await c.call('/api/auth/check/start', {}), 202); const code = mailed('admin@example.com'), change = () => { g.sql.exec("INSERT OR IGNORE INTO account_positions(id,name,name_key,base_role,builtin) VALUES('driver','Driver','driver','driver',1)"); g.sql.prepare('UPDATE account_members SET ' + set + ' WHERE id=?').run(g.ids.admin); };
+      if (late) g.beforeBatch = change; else change();
+      expect(await c.call('/api/auth/check/verify', {code}), 401); assert.equal(g.n('SELECT count(*) n FROM account_sessions WHERE checked_at IS NOT NULL'), 0, label + how);
+    }
+  }
+});
+await t('an email-only Admin is let in while WhatsApp is out, and shut out again when it is back', async () => {
+  const only = (h, kind) => h.sql.prepare('DELETE FROM account_contacts WHERE member_id=? AND kind<>?').run(h.ids.admin, kind);
+  for (const [label, off] of Object.entries(outages)) {
+    const h = makeHost(), b = await h.as('admin'); only(h, 'email'); expect(await b.call('/api/account/members'), 403, 'contacts_required');
+    off(h); expect(await b.call('/api/account/members'), 200);
+    h.env.FIELD_AUTH_ENABLE_WHATSAPP = 'true'; h.env.FIELD_AUTH_RELAY_TOKEN = 'relay-'.padEnd(44, 'q'); delete h.env.FIELD_JOBS_TOKEN;
+    h.sql.exec('DELETE FROM field_wa_heartbeat'); h.sql.prepare("INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes,good_at) VALUES(1,'paired','GOWS',?,1,?)").run(Math.floor(clock / 1000), Math.floor(clock / 1000));
+    expect(await b.call('/api/account/members'), 403, 'contacts_required');
+    if (/flag/.test(label)) continue; // with the switch off the gate has never applied
+    for (const change of ["kind='phone',value='61400000001'", 'verified_at=NULL']) { const g = makeHost(), c = await g.as('admin'); only(g, 'email'); g.sql.prepare('UPDATE account_contacts SET ' + change + ' WHERE member_id=?').run(g.ids.admin); off(g); expect(await c.call('/api/account/members'), 403, 'contacts_required'); }
+  }
+  for (const off of Object.values(short)) { const h = makeHost(), b = await h.as('admin'); only(h, 'email'); off(h); expect(await b.call('/api/account/members'), 403, 'contacts_required'); }
 });
 await t('known and unknown links and contacts do the same database work and get the same reply', async () => {
   // Database statements AND AES-GCM seals (the stored code job is sealed): a refused start that skipped the seal would show in the timing.

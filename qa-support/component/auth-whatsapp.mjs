@@ -362,6 +362,15 @@ await t('heartbeat accepts optional codes:boolean, stores it, and old heartbeats
   assert.ok(h.sql.prepare("SELECT 1 FROM pragma_table_info('field_wa_heartbeat') WHERE name='codes'").get());
   assert.throws(()=>h.sql.prepare("UPDATE field_wa_heartbeat SET codes=2").run(),/constraint/i);
 });
+await t('the last good check-in is kept through bad ones',async()=>{
+  clock=T0;const h=host(),at=()=>h.n('SELECT good_at n FROM field_wa_heartbeat'),say=(state,codes)=>relay(h,REMINDER_TOKEN,{action:'heartbeat',state,engine:state==='paired'?'GOWS':null,...(codes===undefined?{}:{codes})});
+  const now=()=>Math.floor(clock/1000);
+  await say('unpaired',true);assert.equal(at(),null);
+  clock+=30_000;await say('paired');assert.equal(at(),null,'codes not reported');
+  clock+=30_000;await say('paired',true);const good=now();assert.equal(at(),good);
+  for(const [state,codes] of [['paired',false],['unpaired',true],['unavailable',undefined],['paired',undefined]]){clock+=30_000;await say(state,codes);assert.equal(h.n('SELECT seen_at n FROM field_wa_heartbeat'),now());assert.equal(at(),good,state+codes)}
+  clock+=30_000;await say('paired',true);assert.equal(at(),now());
+});
 await t('a heartbeat through the relay makes phone start available, and 60 s later it is not',async()=>{
   clock=T0;const h=host();
   assert.equal((await start(h,'0412 345 678')).status,503);

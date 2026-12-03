@@ -263,7 +263,7 @@ function accountSignInCheckPrompt() {
       const back = focusKeeper();
       try {
         const reply = await accountSignInCheckRequest('start');
-        dialog.querySelector('#check-intro').textContent = 'This change needs a fresh code.' + (reply.status === 429 ? '' : ' We are sending one to your saved phone or email.');
+        dialog.querySelector('#check-intro').textContent = 'This change needs a fresh code.' + (reply.status === 429 ? '' : reply.body.fallback === 'whatsapp_unavailable' ? ' WhatsApp is unavailable, so we are sending the code to your saved email.' : ' We are sending one to your saved phone or email.');
         status.textContent = reply.ok ? '' : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.', reply.body.retryAt);
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       stop(); stop = accountSignInCountdown(note, resend);
