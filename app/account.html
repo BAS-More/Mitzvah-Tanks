@@ -85,6 +85,11 @@ function memberRows(){
   const query=document.getElementById('member-search').value.trim().toLocaleLowerCase(),filter=document.getElementById('member-filter').value;
   const ordered=members.filter(m=>(!filter||m.status===filter)&&[m.name,m.email].some(value=>String(value||'').toLocaleLowerCase().includes(query)))
     .sort((a,b)=>({pending:0,active:1,revoked:2}[a.status]-{pending:0,active:1,revoked:2}[b.status])||String(a.name||a.email).localeCompare(String(b.name||b.email)));
+  // Redrawing must not discard a position an Admin has chosen but not saved.
+  const unsaved=[...node.querySelectorAll('[data-member-id]')].flatMap(row=>{
+    const select=row.querySelector('select');
+    return select.selectedOptions[0]?.defaultSelected?[]:[{id:row.dataset.memberId,version:row.dataset.version,value:select.value}];
+  });
   node.innerHTML=ordered.length?ordered.map(m=>{
     const label=m.name||m.email||'Member';
     const selected=m.positionId||m.role;
@@ -94,6 +99,10 @@ function memberRows(){
       '<select aria-label="Position for '+e(label)+'"><option value=""'+(!selected?' selected':'')+'>Choose position</option>'+options+'</select><div class="actions">'+
       '<button class="primary" data-save-member>'+e(action)+'</button>'+(m.status==='revoked'?'':'<button class="danger" data-revoke-member>Revoke access</button>')+'</div></div>';
   }).join(''):'<p>No members match this view.</p>';
+  for(const row of node.querySelectorAll('[data-member-id]')){
+    const draft=unsaved.find(x=>x.id===row.dataset.memberId&&x.version===row.dataset.version),select=row.querySelector('select');
+    if(draft&&[...select.options].some(option=>option.value===draft.value))select.value=draft.value;
+  }
 }
 async function loadMembers(){
   const key=++membersRead;
