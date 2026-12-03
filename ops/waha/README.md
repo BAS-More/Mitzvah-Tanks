@@ -74,6 +74,18 @@ Setting `enableSends` back to `false` pauses new local claims while preserving i
 - Use a dedicated WhatsApp account for this pilot. WAHA’s local session store contains linked-device credentials and message history. Protect the named volume, the private config and SQLite directory using the host’s existing access and encrypted-backup controls. Keep the service, container engine and its local host accounts trusted. Back up a consistent stopped instance before replacing the host; resume **one** linked instance. Never use a snapshot to resend an uncertain job.
 - WAHA has no webhook destination here. Media fetching, link previews, QR output, container logs, Swagger and the dashboard are disabled. The Python relay validates certificates and hostnames on the external HTTPS connection and rejects redirects. Keep ports 3815 and 3816 off all public ingress and reverse proxies.
 
+## Sign-in codes through this relay
+
+The sign-in feature adds a second job type for six-digit sign-in codes. The Worker queues each code and the relay claims it. The rules below come from the spec. None of them is built yet.
+
+- The relay claims codes with `FIELD_AUTH_RELAY_TOKEN`. This token is separate from the reminder token, and the two must differ. NOT YET VERIFIED (Task 7).
+- The relay sends only six-digit codes, in fixed text. It never sends other text. NOT YET VERIFIED (Task 7).
+- Code sending is off by default. It needs both `FIELD_AUTH_ENABLE_WHATSAPP` at the Worker and the relay's `enableCodes` switch. NOT YET VERIFIED (Task 7).
+- The relay has its own cap of 30 code messages an hour. NOT YET VERIFIED (Task 7).
+- Use a dedicated sender. Do not use a personal number. NOT YET VERIFIED (Task 7).
+- The relay machine is inside the sign-in trust boundary. Anyone who controls the machine, its token, or the linked WhatsApp account can read live codes. Protect the host as described above. NOT YET VERIFIED (Task 7).
+- If the relay is down, phone sign-in points people to email. Email sign-in still works. NOT YET VERIFIED (Tasks 4 and 7).
+
 ## Pinned images and checks
 
 The selected GOWS images match WAHA tag `2026.11.1`. Their immutable manifest digests were independently recalculated from the bytes returned by Docker Registry. The launcher selects a digest by host architecture.

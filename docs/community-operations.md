@@ -11,13 +11,57 @@ Use one application release per community with an independent Sites identity sco
 | `FIELD_RETURN_CUTOFF` | `16:30` | Default Friday local fleet return target. Confirm the actual date and cutoff with the organiser. |
 | `FIELD_VISITOR_ORIGIN` | Same origin | Optional approved HTTPS origin for isolated public visitor forms |
 | `DB`, `BUCKET` | Per-community private resources | Membership, field records and originals |
-| `FIELD_INITIAL_ADMIN_ID` | Assigned by operator | Site-specific identity for the first administrator |
+| `FIELD_INITIAL_ADMIN_EMAIL` | Assigned by operator | Email address of the first administrator. Replaces `FIELD_INITIAL_ADMIN_ID`. NOT YET VERIFIED (Task 4). |
+| `FIELD_AUTH_SECRET` | Secret, assigned by operator | Keys sign-in code hashes and sessions. Sign-in is closed with HTTP 503 when it is missing, shorter than 32 characters, or equal to another secret. |
+| `FIELD_AUTH_RELAY_TOKEN` | Secret, assigned by operator | Bearer token for the relay to claim sign-in codes. Separate from the reminder token. NOT YET VERIFIED (Task 7). |
+| `FIELD_EMAIL_API_KEY` | Secret, assigned by operator | Resend API key for sign-in email. |
+| `FIELD_EMAIL_FROM` | Assigned by operator | Sender address on a Resend domain that Avi controls. |
+| `FIELD_AUTH_ENABLE_WHATSAPP` | Off when unset | Set to `true` to offer WhatsApp sign-in codes. NOT YET VERIFIED (Task 7). |
 
-1. Obtain the community name, timezone, currency, return cutoff, support contact and first administrator identity through the operator. Decide which staff can access private originals and who will operate backups.
+1. Obtain the community name, timezone, currency, return cutoff, support contact and first administrator email address through the operator. Decide which staff can access private originals and who will operate backups.
 2. Prepare a separate private deployment with fresh bindings, then apply this revision's migrations in `drizzle/meta/_journal.json` order. Configure the settings above. For an existing deployment, export and verify a pre-migration recovery point.
 3. Inspect `GET /api/v1/community`. Probe `GET /api/v1/health` from the deployment’s authorised monitoring environment. HTTP 200 confirms valid settings and an accessible roster schema. HTTP 503 signals a configuration, database or schema fault. Exercise a private synthetic upload and read separately to confirm the bucket binding. Escalate repeated failures to the named community operator, with the timestamp, revision and HTTP status. Exclude account details, bearer URLs and media from alerts.
 4. Use active sample memberships from this deployment for role acceptance. Verify that an unrelated anonymous visitor can use only their invitation. A private outer Sites audience can intercept the visitor request before the Worker runs. When separate visitor access is needed, `node scripts/build-visitor.mjs` creates `dist/visitor/index.mjs`. This Worker exposes only the token-bound visitor form. Assign it the same community DB and settings, with no private bucket, staff identity or admin token. Configure `FIELD_VISITOR_ORIGIN` on the staff deployment to the approved HTTPS visitor origin. The public origin requires separate hosting approval and qualification. Do not change the staff audience to run a test.
 5. The Admin practice workspace retains the fictional Melbourne roster. The proposed React/Next.js, NestJS and PostgreSQL stack is a distinct architecture project. The field API here runs on the existing Worker and D1.
+
+## Publishing phone and email sign-in
+
+Phone and email sign-in is on branch `feat/phone-email-sign-in`. It is not on `main` yet.
+
+- Ship the whole feature together. Never ship part of it.
+- Back up the D1 database before you apply migration `0012_account_auth.sql`. The migration drops and rebuilds `crew_invites`. A run that stops partway can lose pending invitations.
+- Sign-in needs a public site. A private ChatGPT Site asks for ChatGPT sign-in first. The host proof of 3 December 2026 used a public throwaway site. It did not test a private one. [Host proof record](../qa-support/host-proof/README.md)
+
+### Hosted values
+
+Enter each value by name in the hosting settings. Never put a value in a chat, a file or Git.
+
+- Every secret has at least 32 characters. No two secrets have the same value. The secrets are `FIELD_AUTH_SECRET`, `FIELD_AUTH_RELAY_TOKEN`, `FIELD_EMAIL_API_KEY`, `FIELD_JOBS_TOKEN` and `FIELD_WA_RELAY_TOKEN`.
+- Set the other values from the table at the top of this page.
+
+### Resend domain
+
+1. In Resend, verify a domain that Avi controls.
+2. Set `FIELD_EMAIL_FROM` to an address on that domain. Set `FIELD_EMAIL_API_KEY` to a Resend key.
+3. The site sends at most 90 sign-in emails a day. The spec gives Resend's free plan as 100 a day. What happens when Resend fails is NOT YET VERIFIED (Task 4).
+
+### Dedicated sender
+
+- Send WhatsApp sign-in codes only from a dedicated linked account. Never use a personal number. Sending codes from a personal number risks a WhatsApp ban. NOT YET VERIFIED (Task 7).
+- Invite messages ask recipients to save the sender and message it once. NOT YET VERIFIED (Task 5).
+
+### First Admin and recovery
+
+NOT YET VERIFIED (Tasks 4 and 5).
+
+- The first code sign-in with `FIELD_INITIAL_ADMIN_EMAIL` becomes Admin. It does so only while no Admin has ever existed.
+- Add a second Admin. The spec recommends this.
+- If every Admin loses both contacts, the operator repairs the database by hand. There is no back door.
+
+### Usage check in January 2027
+
+- Check ChatGPT Sites hosting usage in the app in January 2027. Charges above the monthly allowance start on 1 February 2027.
+- The host proof estimated about 103 credits a month at one relay claim every 5 seconds, plus storage. The Plus allowance is 125 credits. Pro has more room.
 
 ## Backup and isolated restore
 

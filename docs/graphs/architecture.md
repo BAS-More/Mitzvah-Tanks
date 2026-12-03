@@ -2,7 +2,7 @@
 
 ## Signed-in field architecture
 
-The first implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). This map includes the follow-up merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), as tested at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125).
+The first implementation merged in [PR #1](https://github.com/BAS-More/Mitzvah-Tanks/pull/1) at [main at 923ed1d](https://github.com/BAS-More/Mitzvah-Tanks/commit/923ed1debac84e5aa9da56a00947edbdd5ed165d). This map includes the follow-up merged in [PR #2](https://github.com/BAS-More/Mitzvah-Tanks/pull/2) at [main at 02fd3de](https://github.com/BAS-More/Mitzvah-Tanks/commit/02fd3de17e6be4e282a98698a5e2670c61d68574), as tested at [999475a](https://github.com/BAS-More/Mitzvah-Tanks/commit/999475a554261a181baf0e12d31af7f30c17b125). Later merges: [PR #8](https://github.com/BAS-More/Mitzvah-Tanks/pull/8) lets schedulers edit a shift, and [PR #9](https://github.com/BAS-More/Mitzvah-Tanks/pull/9) lets the relay and minute jobs reach a private ChatGPT Site. Both are on [main at a0bf6eb](https://github.com/BAS-More/Mitzvah-Tanks/commit/a0bf6ebfe8aac48855e0fccc700ff85779c3ce83).
 
 The staff home resolves membership and position grants, then serves relational field records for the tank and shift. `/api/v1/field/` is the versioned surface. `/api/v1/community` exposes public community settings and `/api/v1/health` reports readiness. A community has its own staff identity boundary, D1 database and private object bucket. [Community configuration and recovery](../community-operations.md) · [Implementation and acceptance register](../validation/FIELD-PILOT.md)
 
@@ -42,6 +42,10 @@ flowchart TD
 
 The [local integration](../validation/field-waha-e2e.py) uses both application Workers and the production Python relay. The WAHA device API is synthetic. Production recovery requires a matched D1/R2 snapshot, archived encryption key, linked-session volume and matching private journal. Restore into isolation, verify original bytes and role access, and resume one relay after checking the paired identity. [Data recovery](../community-operations.md) · [Pilot and host inputs](../validation/WHATSAPP-PILOT.md)
 
+### Phone and email sign-in (branch feat/phone-email-sign-in)
+
+Sign-in sets a session cookie (`__Host-mt_session`) after a six-digit code. The code goes by email or WhatsApp. `worker/auth.mjs` holds the contacts, codes, sessions and `/api/auth/*` routes. On each request, `accountIdentity` in `worker/members.mjs` reads the session and checks that the member is still active. Identity no longer comes from a platform header. This is built in code on the branch only. Email delivery, the first Admin, invitations, the extra check, the screens and WhatsApp codes are NOT YET VERIFIED (Tasks 4 to 7). [Auth module](../../worker/auth.mjs) · [Members](../../worker/members.mjs)
+
 ## Historical version-33 runtime
 
 Source checkpoint `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Each solid edge below represents a path in the checked-in source. The table below distinguishes the current implementation from proposed production services. Runtime checks and deployment evidence belong to the handover for the revision being reviewed.
@@ -62,7 +66,7 @@ flowchart TD
 
 - The client is HTML, CSS and JavaScript. The Node build assembles the Worker bundle, portable Fieldbook, a guided tour and a review checklist. The tour runs an isolated practice frame. The service worker shows a reconnect screen on navigation failure. [Build](../../scripts/build.mjs) · [Tour builder](../../scripts/tour/build.mjs) · [Service worker](../../worker/sw.js)
 - D1 holds members, positions, invitations and one versioned sample workspace. A normal sample update uses the expected version. The browser handles conflicting writes and keeps a device copy. This snapshot contains the sample roster, custody, stock, messages and visitor follow-ups. [Schema](../../db/schema.ts) · [Migrations](../../drizzle) · [State and refresh](../../app/core.js) · [Worker API](../../worker/api.mjs)
-- The hosted Worker expects bindings `DB` and `BUCKET`. Membership uses the platform’s trusted identity and an optional `FIELD_INITIAL_ADMIN_ID` bootstrap value. Bank profile access additionally uses an explicit `REIMBURSEMENT_MEMBERS` identity mapping. The shared claim holds a reference or summary and the private profile sits separately in object storage. [Hosting manifest](../../.openai/hosting.json) · [Membership](../../worker/members.mjs) · [Private profiles](../../worker/reimbursement-profile.mjs)
+- The hosted Worker expects bindings `DB` and `BUCKET`. Membership uses the platform’s trusted identity and an optional `FIELD_INITIAL_ADMIN_ID` bootstrap value in version 33. The sign-in branch replaces that value with `FIELD_INITIAL_ADMIN_EMAIL`. NOT YET VERIFIED (Task 4). Bank profile access additionally uses an explicit `REIMBURSEMENT_MEMBERS` identity mapping. The shared claim holds a reference or summary and the private profile sits separately in object storage. [Hosting manifest](../../.openai/hosting.json) · [Membership](../../worker/members.mjs) · [Private profiles](../../worker/reimbursement-profile.mjs)
 
 ## External services and delivery state
 
