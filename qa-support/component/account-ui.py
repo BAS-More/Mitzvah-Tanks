@@ -318,6 +318,7 @@ with sync_playwright() as pw:
    if uri=='/api/auth/verify':
     if r.request.post_data_json['code']=='123456':st['session']=True;r.fulfill(json={'signedIn':True});return
     r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri=='/api/auth/check/start' and st.get('out'):r.fulfill(status=202,json={'sent':True,'kind':'email','fallback':'whatsapp_unavailable'});return
    if uri=='/api/auth/check/start' and st.get('limit'):r.fulfill(status=429,json={'error':'too_many_requests','retryAt':'2026-12-31T22:00:00.000Z'});return
    if uri=='/api/auth/check/start':r.fulfill(status=202,json={'sent':True,'kind':'email'});return
    if uri=='/api/auth/check/verify':
@@ -413,6 +414,8 @@ with sync_playwright() as pw:
   ck('L1 a sent check says so',dlg.get_by_text('We are sending one').count()==1);pg.clock.run_for(61000)
   st['limit']=True;dlg.get_by_role('button',name='Send a new code').click();expect(dlg.get_by_text('No new code was sent: too many codes were asked for. Try again at ')).to_be_visible()
   ck('L1 a refused check gives the time and does not say a code is being sent',dlg.get_by_text('We are sending').count()==0 and 'Melbourne' in dlg.inner_text(),dlg.inner_text());st['limit']=False;pg.clock.run_for(61000)
+  st['out']=True;dlg.get_by_role('button',name='Send a new code').click();expect(dlg.get_by_text('WhatsApp is unavailable, so we are sending the code to your saved email.')).to_be_visible()
+  ck('L3 an outage check says email because WhatsApp is unavailable',dlg.get_by_text('saved phone or email').count()==0,dlg.inner_text());st['out']=False;pg.clock.run_for(61000)
   dlg.get_by_role('button',name='Send a new code').click();expect(dlg.get_by_role('button',name='Send a new code')).to_be_disabled()
   ck('M1 focus stays in the check after Send a new code',focus_is('input[code]')[0],act())
   dlg.get_by_role('button',name='Cancel').click();expect(dlg).to_have_count(0)
