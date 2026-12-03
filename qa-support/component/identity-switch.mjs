@@ -199,10 +199,12 @@ await t('a person without a session gets 401 from invite preview and redeem', as
 // cookie, so every cookie-authenticated write must also refuse a foreign Origin or Sec-Fetch-Site: cross-site.
 // Each row: three cross-origin attempts must give 403 and change nothing (database rows and stored objects),
 // then the same request from the same origin must be accepted, so the origin is what was refused.
+// Every session column but last_used_at: reading a session may refresh that one (at most hourly), but a refused write must leave
+// the extra check (checked_at, checked_fallback) and the way the session signed in (signed_in_kind) exactly as they were.
 const world = () => {
   const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
   const rows = Object.fromEntries(tables.map(n => [n, sqlite.prepare(n === 'account_sessions'
-    ? 'SELECT id,token_hash,member_id,created_at,expires_at FROM account_sessions ORDER BY id' : 'SELECT * FROM "' + n + '"').all()]));
+    ? 'SELECT id,token_hash,member_id,created_at,expires_at,checked_at,checked_fallback,signed_in_kind FROM account_sessions ORDER BY id' : 'SELECT * FROM "' + n + '"').all()]));
   return JSON.stringify({rows, objects: [...objects].map(([k, v]) => [k, v.etag]).sort()});
 };
 const asJson = o => ({headers: {'content-type': 'application/json'}, body: JSON.stringify(o)});

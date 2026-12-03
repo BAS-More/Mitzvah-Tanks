@@ -145,6 +145,57 @@ await t('redeem: one use, concurrent, 10 minutes, revoked, expired, contact take
     h.beforeBatch = () => change(h); expect(await redeem(b, a.token), status, error); assert.equal(h.n("SELECT count(*) n FROM account_members WHERE email='n@example.com'"), 0);
   }
 });
+// The proof is recorded only while the invitation is still open, so a recipient who types a delivered code after the invitation
+// ended is refused there, not sent on to a redemption that cannot succeed. The reply is the one any wrong code gets.
+await t('an invite code entered after the invitation ended is refused, with nothing recorded; a race with the end is refused too', async () => {
+  const proof = h => JSON.stringify(h.sql.prepare('SELECT used_at,verified_at,attempts FROM account_challenges').all());
+  const begin = async () => {
+    clock = T0; const h = makeHost(), a = await invite(h, {email: 'n@example.com'}), b = new Browser(h);
+    expect(await b.call('/api/auth/start', {contact: 'n@example.com', inviteToken: a.token}), 202);
+    return {h, a, b, code: mailed('n@example.com')};
+  };
+  const set = (h, id, sql, ...v) => h.sql.prepare('UPDATE crew_invites SET ' + sql + ' WHERE id=?').run(...v, id);
+  // expires between the code being sent and being entered, inside the code's own ten minutes
+  let {h, a, b, code} = await begin();
+  set(h, a.invite.id, 'expires_at=?', new Date(T0 + 2 * MIN).toISOString()); clock = T0 + 3 * MIN;
+  expect(await b.call('/api/auth/verify', {code}), 401, 'wrong_or_expired_code');
+  assert.equal(h.sql.prepare('SELECT verified_at FROM account_challenges').get().verified_at, null, 'no proof recorded');
+  expect(await redeem(b, a.token), 401, 'unauthenticated');
+  // control: the same timing, the invitation still open
+  ({h, a, b, code} = await begin()); set(h, a.invite.id, 'expires_at=?', new Date(T0 + 4 * MIN).toISOString()); clock = T0 + 3 * MIN;
+  assert.deepEqual(expect(await b.call('/api/auth/verify', {code}), 200).json, {verified: true});
+  // revoked or marked expired before it is entered
+  for (const status of ['revoked', 'expired']) {
+    ({h, a, b, code} = await begin()); set(h, a.invite.id, 'status=?', status);
+    expect(await b.call('/api/auth/verify', {code}), 401, 'wrong_or_expired_code'); assert.equal(h.sql.prepare('SELECT verified_at FROM account_challenges').get().verified_at, null, status);
+  }
+  // ends after the read and before the write
+  for (const [name, change] of [['expires', (h, a) => set(h, a.invite.id, 'expires_at=?', '2000-01-01T00:00:00.000Z')], ['revoked', (h, a) => set(h, a.invite.id, "status='revoked'")]]) {
+    ({h, a, b, code} = await begin()); h.yield = true; h.beforeBatch = () => change(h, a);
+    const before = proof(h); expect(await b.call('/api/auth/verify', {code}), 401, 'wrong_or_expired_code');
+    assert.equal(h.sql.prepare('SELECT verified_at FROM account_challenges').get().verified_at, null, name);
+    assert.equal(JSON.parse(proof(h))[0].attempts, JSON.parse(before)[0].attempts + 1, name + ': counted as a wrong code, like any other');
+  }
+  // the refusal is the same for an invite that never existed (nothing about the invitation shows)
+  const ghost = new Browser(makeHost()); expect(await ghost.call('/api/auth/start', {contact: 'ghost@example.com', inviteToken: 'G'.repeat(43)}), 202);
+  const shape = r => JSON.stringify([r.status, r.json, r.cookies.length]);
+  ({h, a, b, code} = await begin()); set(h, a.invite.id, 'status=?', 'revoked');
+  assert.equal(shape(await b.call('/api/auth/verify', {code})), shape(await ghost.call('/api/auth/verify', {code: '000000'})));
+});
+// The redeem write refuses an invitation that ended after the request began; the diagnosis that follows must read the clock again.
+await t('redeem: an invitation that ends after the request began is answered invite_expired, not invalid_position', async () => {
+  clock = T0; const h = makeHost(), a = await invite(h, {email: 'n@example.com'}), b = await proved(h, a.token, 'n@example.com');
+  h.sql.prepare('UPDATE crew_invites SET expires_at=?').run(new Date(T0 + 2 * MIN).toISOString()); clock = T0 + MIN;
+  // the clock passes the end of the invitation after the first checks, before the write samples the time
+  const prepare = h.DB.prepare; let moved = false;
+  h.DB.prepare = q => { const s = prepare(q); if (!moved && q.includes('FROM account_members') && q.includes('LIMIT 1')) { moved = true; s.bind = (...v) => { const x = prepare(q).bind(...v), run = x.first; x.first = async () => { const r = await run(); clock = T0 + 3 * MIN; return r; }; return x; }; } return s; };
+  expect(await redeem(b, a.token), 410, 'invite_expired');
+  assert.ok(moved); assert.equal(h.n("SELECT count(*) n FROM account_members WHERE email='n@example.com'"), 0);
+  // an unexpired invitation whose position went away keeps the position error
+  clock = T0; const g = makeHost(), c = await invite(g, {email: 'n@example.com'}), d = await proved(g, c.token, 'n@example.com');
+  g.sql.exec('PRAGMA foreign_keys=OFF'); g.sql.prepare("UPDATE account_positions SET base_role='driver' WHERE id='driver'").run(); g.sql.prepare("UPDATE crew_invites SET position_id='gone'").run();
+  expect(await redeem(d, c.token), 409, 'invalid_position');
+});
 await t('an Admin invite needs both contacts; contact rules on create', async () => {
   const h = makeHost(), admin = await h.as('admin'), make = body => admin.call('/api/invites', body);
   expect(await make({role: 'admin', email: 'a@example.com'}), 400, 'both_contacts_required');
@@ -454,22 +505,24 @@ await t('a queued phone code is refused, and erased, after sign-out, replacement
 });
 await t('check, own-contact and link sends move every counter and stop at every cap; the link keeps the same reply, a signed-in send answers 429 with the time', async () => {
   const ip = {'cf-connecting-ip': '203.0.113.9'}, HOUR = 36e5;
+  // A fixed start, 12:30 UTC: the requests (a few minutes apart) and the counts they fill stay in one hour and one day, whenever the suite runs.
+  const MID = Math.floor(T0 / DAY) * DAY + 12.5 * HOUR;
   for (const [name, make] of Object.entries(sends)) for (const kind of ['email', 'phone']) {
     const label = name + ' ' + kind;
-    const fresh = async () => { clock = T0; sent.length = 0; const h = makeHost(), f = await make(h, kind);
+    const fresh = async () => { clock = MID; sent.length = 0; const h = makeHost(), f = await make(h, kind);
       f.scope = 'contact:' + await W.authMac(h.env, 'contact', kind + ':' + f.value); f.addr = 'addr:' + await W.authMac(h.env, 'address', '4:203.0.113.9');
-      f.counts = () => Object.fromEntries(h.sql.prepare('SELECT scope,window,count FROM account_send_counts').all().map(r => [(r.scope === f.scope ? 'contact' : r.scope === f.addr ? 'addr' : r.scope) + ' ' + r.window, r.count]));
+      f.counts = () => Object.fromEntries(h.sql.prepare('SELECT scope,window,count FROM account_send_counts').all().map(r => [(r.scope === f.scope ? 'contact' : r.scope === f.addr ? 'addr' : r.scope.startsWith('member:') ? 'member' : r.scope) + ' ' + r.window, r.count]));
       f.fill = (scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?)').run(scope, window, bucket, n, clock, bucket + 2 * w); };
       f.out = () => kind === 'email' ? sent.length : jobRows(h).length; f.h = h; return f; };
     // Signed in (check, own contact): refused with the time. The link is anonymous: the same reply as ever.
     const capped = (r, at) => { if (name === 'link') { expect(r, 202); assert.equal(r.text, ok.text, label); return; } expect(r, 429, 'too_many_requests'); assert.deepEqual(r.json, {error: 'too_many_requests', retryAt: new Date(at).toISOString()}, label); assert.equal(r.cookies.length, 0, label); };
     const end = window => { const w = window === 'hour' ? HOUR : DAY; return Math.floor(clock / w) * w + w; };
     let f = await fresh(); const ok = expect(await f.start(ip), 202); assert.equal(f.out(), 1, label);
-    const want = {'contact hour': 1, 'contact day': 1, 'addr hour': 1, 'site:all hour': 1, 'site:all day': 1, ...(kind === 'email' ? {'site:email day': 1} : {})};
+    const want = {'contact hour': 1, 'contact day': 1, 'addr hour': 1, 'site:all hour': 1, 'site:all day': 1, ...(kind === 'email' ? {'site:email day': 1} : {}), ...(name === 'contact' ? {'member hour': 1, 'member day': 1} : {})};
     assert.deepEqual(f.counts(), want, label);
-    const first = f.b.challenge; capped(await f.start(ip), T0 + 60_000); assert.equal(f.out(), 1, label + ' 60 s'); assert.deepEqual(f.counts(), want, label + ' 60 s'); assert.equal(f.b.challenge, first, 'the live challenge is kept');
+    const first = f.b.challenge; capped(await f.start(ip), MID + 60_000); assert.equal(f.out(), 1, label + ' 60 s'); assert.deepEqual(f.counts(), want, label + ' 60 s'); assert.equal(f.b.challenge, first, 'the live challenge is kept');
     clock += 60_000; expect(await f.start(ip), 202); clock += 60_000; expect(await f.start(ip), 202); assert.equal(f.out(), 3, label);
-    clock += 60_000; capped(await f.start(ip), T0 + 10 * MIN); assert.equal(f.out(), 3, label + ' three live'); assert.equal(f.counts()['contact day'], 3, label);
+    clock += 60_000; capped(await f.start(ip), MID + 10 * MIN); assert.equal(f.out(), 3, label + ' three live'); assert.equal(f.counts()['contact day'], 3, label);
     // per-contact and address caps: no challenge, no counter, no code
     for (const [which, window, cap] of [['scope', 'hour', 5], ['scope', 'day', 10], ['addr', 'hour', 30]]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
       f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = await f.start(ip);
@@ -486,16 +539,17 @@ await t('check, own-contact and link sends move every counter and stop at every 
   }
 });
 await t('a refused own-contact send says the same for a value someone else holds as for a free one, whatever its holder does', async () => {
-  const HOUR = 36e5, fill = (h, scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET count=excluded.count').run(scope, window, bucket, n, clock, bucket + 2 * w); };
+  // A fixed start, 12:30 UTC, so the minutes these scripts run for never cross an hour or a day bucket (rollover has its own test).
+  const HOUR = 36e5, MID = Math.floor(T0 / DAY) * DAY + 12.5 * HOUR, fill = (h, scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET count=excluded.count').run(scope, window, bucket, n, clock, bucket + 2 * w); };
   const run = async (value, script) => {
-    clock = T0; sent.length = 0; const h = makeHost(), b = await h.as('dana'); h.person('holder', 'driver', {email: 'held@example.com'}); const out = [];
+    clock = MID; sent.length = 0; const h = makeHost(), b = await h.as('dana'); h.person('holder', 'driver', {email: 'held@example.com'}); const out = [];
     const ask = async (wait = 0) => { clock += wait; const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text, r.cookies.length]); };
     await script({h, ask, value}); return JSON.stringify(out);
   };
   const same = async (label, script, statuses) => { const held = await run('held@example.com', script), free = await run('free@example.com', script); assert.equal(held, free, label); assert.deepEqual(JSON.parse(held).map(x => x[0]), statuses, label + held); };
   await same('60 s', async ({ask}) => { await ask(); await ask(); await ask(30_000); await ask(30_000); }, [202, 429, 429, 202]);
   await same('three live', async ({ask}) => { for (let i = 0; i < 5; i++) await ask(i && 61_000); }, [202, 202, 202, 429, 429]);
-  await same('five an hour', async ({h, ask}) => { for (let i = 0; i < 6; i++) { await ask(i && 61_000); h.sql.exec('UPDATE account_challenges SET used_at=1'); } }, Math.floor(T0 / HOUR) === Math.floor((T0 + 305_000) / HOUR) ? [202, 202, 202, 202, 202, 429] : [202, 202, 202, 202, 202, 202]);
+  await same('five an hour', async ({h, ask}) => { for (let i = 0; i < 6; i++) { await ask(i && 61_000); h.sql.exec('UPDATE account_challenges SET used_at=1'); } }, [202, 202, 202, 202, 202, 429]);
   for (const [scope, window, n] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ['site:email', 'day', 90]]) await same(scope + window, async ({h, ask}) => { fill(h, scope, window, n); await ask(); await ask(61_000); }, [429, 429]);
   // The holder signs in with it: a free value, which nobody can sign in with, has no such history. The answers must still agree.
   const active = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); await ask(); };
@@ -504,6 +558,34 @@ await t('a refused own-contact send says the same for a value someone else holds
   await same('the holder used the day up', busy, [202]);
   const full = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); fill(h, 'site:all', 'day', 300); await ask(); };
   await same('the holder is active and the site is full', full, [429]);
+});
+// A full bucket belongs to its own day: the next day's bucket is empty, so the same send is accepted.
+await t('a full daily site bucket gives way to the next day: refused in the bucket it filled, accepted in the new one', async () => {
+  const MID = Math.floor(T0 / DAY) * DAY + 12.5 * 36e5; clock = MID; sent.length = 0;
+  const h = makeHost(), b = await h.as('dana'), ask = () => { h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); return b.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}); };
+  const bucket = Math.floor(clock / DAY) * DAY; h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES('site:email','day',?,90,?,?)").run(bucket, clock, bucket + 2 * DAY);
+  expect(await ask(), 429, 'too_many_requests'); assert.equal(sent.length, 0);
+  clock = bucket + DAY + MIN; expect(await ask(), 202); assert.equal(sent.length, 1, 'the new day sends');
+});
+// The member's own count must outlive the challenge rows: housekeeping deletes a challenge ten minutes after it expired, but the
+// hour and the day it was counted in go on. Only this member's own requests are counted, so it is kept per member and contact.
+await t('a signed-in member who spaced own-contact requests past the code lifetime is still refused, with the time, at the hour and day caps', async () => {
+  const HOUR = 36e5;
+  for (const [window, size, cap, spacing] of [['hour', HOUR, 5, 11 * MIN], ['day', DAY, 10, 16 * MIN]]) {
+    for (const holder of [false, true]) {
+      const start = Math.floor(T0 / size) * size + MIN; clock = start; sent.length = 0;
+      const h = makeHost(), b = await h.as('dana'); if (holder) h.person('holder', 'driver', {email: 'free@example.com'});
+      const ask = () => { h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); return b.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}); }; // the extra check stays fresh
+      for (let i = 0; i < cap; i++) { if (i) clock += spacing; expect(await ask(), 202); }
+      clock += spacing; await W.authCleanup(h.env); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0, 'every challenge was cleaned up');
+      const r = expect(await ask(), 429, 'too_many_requests'); assert.deepEqual(r.json, {error: 'too_many_requests', retryAt: new Date(start - MIN + size).toISOString()}, window + (holder ? ' held' : ' free'));
+      assert.equal(sent.length, holder ? 0 : cap, 'nothing more was sent (a held value is never mailed)'); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 0);
+    }
+  }
+  // another member's requests for the same value never count against this one
+  clock = Math.floor(T0 / HOUR) * HOUR + MIN; sent.length = 0; const h = makeHost(), b = await h.as('dana'), other = await h.as('admin');
+  for (let i = 0; i < 5; i++) { clock += 11 * MIN; if (clock >= Math.floor(T0 / HOUR) * HOUR + HOUR) break; h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); expect(await other.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}), 202); }
+  await W.authCleanup(h.env); h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); expect(await b.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}), 202);
 });
 await t('anonymous starts keep one identical reply at every cap', async () => {
   const h = makeHost(), texts = [];

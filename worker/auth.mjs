@@ -336,6 +336,8 @@ function authStartStatements(env, d) {
       .bind(scope, window, bucket, d.now, bucket + lifetime + authHourMs, d.id);
   statements.push(bump('contact:' + d.contactMac, 'hour', d.hourBucket, authHourMs, false), bump('contact:' + d.contactMac, 'day', d.dayBucket, authDayMs, false));
   if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
+  // This member's own requests for this contact, counted whatever the contact is, so the retry time outlives the challenge rows.
+  if (d.memberMac) statements.push(bump('member:' + d.memberMac, 'hour', d.hourBucket, authHourMs, false), bump('member:' + d.memberMac, 'day', d.dayBucket, authDayMs, false));
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
   if (d.job) statements.push(authJobStatement(env, d.job, d.id));
@@ -345,7 +347,8 @@ function authStartStatements(env, d) {
 // When a signed-in person's send is refused: the time to try again (ms), or null when no limit refuses it. It is read in the
 // same batch, just before authStartStatements, from the same limits. An own verified contact (check, recovery) is judged by
 // its own counts. A new contact value may be another person's, so its per-contact limits are judged only by codes this member
-// asked for: what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address
+// asked for, counted per member and contact for the whole hour and day (the challenge rows are cleaned up long before):
+// what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address
 // and site limits do not depend on the contact. A send refused only by other people's use keeps the plain reply.
 function authLimitStatement(env, d) {
   const params = [];
@@ -354,9 +357,7 @@ function authLimitStatement(env, d) {
     'CASE WHEN COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0)>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END';
   const mine = d.purpose === 'contact' || d.purpose === 'recovery_new';
   const rows = () => ' FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + (mine ? ' AND session_id IN (SELECT id FROM account_sessions WHERE member_id=' + q(d.memberId) + ')' : '');
-  const used = (window, bucket, max, until) => mine
-    ? 'CASE WHEN (SELECT count(*)' + rows() + ' AND created_at>=' + q(bucket) + ')>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END'
-    : full('contact:' + d.contactMac, window, bucket, max, until);
+  const used = (window, bucket, max, until) => full((mine ? 'member:' + d.memberMac : 'contact:' + d.contactMac), window, bucket, max, until);
   const hourEnd = d.hourBucket + authHourMs, dayEnd = d.dayBucket + authDayMs;
   // A send stopped by a site limit still starts the 60 seconds.
   const site = end => Math.max(end, d.now + authResendMs);
@@ -405,6 +406,7 @@ async function authSendCode(request, env, ctx, d) {
     browserMac: await authMac(env, 'browser', secret),
     codeMac: await authMac(env, 'code', id + ':' + code),
     addressMac: address ? await authMac(env, 'address', address) : null,
+    memberMac: d.sessionId && (d.purpose === 'contact' || d.purpose === 'recovery_new') ? await authMac(env, 'member', d.memberId + ':' + contact.kind + ':' + contact.value) : null,
     hourBucket: Math.floor(now / authHourMs) * authHourMs,
     dayBucket: Math.floor(now / authDayMs) * authDayMs,
     job: await authJobDraft(env, contact, id, code)
@@ -465,8 +467,10 @@ async function authVerify(request, env) {
     const token = authRandomToken();
     const [made, claim] = await env.DB.batch([authClaimSession(env, id, contactValue, await authSha256Hex(token), now), env.DB.prepare('UPDATE account_challenges SET used_at=CASE WHEN purpose=\'invite\' THEN NULL ELSE ? END,verified_at=? WHERE ' + live +
       " AND purpose IN ('signin','invite') AND (member_id IS NOT NULL OR invite_id IS NOT NULL)" +
+      // An invite proof is recorded only while its invitation is still pending and unexpired, so it is refused here, not at redemption.
+      " AND (invite_id IS NULL OR EXISTS (SELECT 1 FROM crew_invites i WHERE i.id=account_challenges.invite_id AND i.status='pending' AND i.expires_at>?))" +
       ' AND (member_id IS NULL OR EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=account_challenges.member_id AND k.kind=account_challenges.contact_kind AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=account_challenges.created_at)) RETURNING purpose,member_id')
-      .bind(now, now, id, now, contactValue)]);
+      .bind(now, now, id, now, new Date(now).toISOString(), contactValue)]);
     const claimed = claim.results?.[0];
     if (claimed) {
       if (claimed.purpose === 'invite') return authReply({verified: true}, 200);
@@ -581,9 +585,12 @@ async function authSignOutEverywhere(request, env) {
 const authHeartbeatFreshS = 60;
 const authClaimTries = 10;
 
+const authRelayTokenShape = /^[^\s]{32,512}$/;
 export function authRelayReady(env) {
   const token = env?.FIELD_AUTH_RELAY_TOKEN;
-  if (typeof token !== 'string' || token.length < authSecretMin || !authSecretReady(env)) return false;
+  // The same shape authRelayAuthorized accepts from the relay (32 to 512 characters, no whitespace), so a token
+  // that makes WhatsApp available is always one the relay can present.
+  if (typeof token !== 'string' || !authRelayTokenShape.test(token) || !authSecretReady(env)) return false;
   for (const name of Object.keys(env)) {
     if (name !== 'FIELD_AUTH_RELAY_TOKEN' && authOtherSecretName.test(name) && env[name] === token) return false;
   }
@@ -592,7 +599,7 @@ export function authRelayReady(env) {
 
 // Constant time: both sides are hashed to equal length before the byte-wise comparison.
 export async function authRelayAuthorized(request, env) {
-  const provided = (request.headers.get('Authorization') || '').match(/^Bearer ([^\s]{32,512})$/);
+  const bearer = /^Bearer (.*)$/.exec(request.headers.get('Authorization') || ''), provided = bearer && authRelayTokenShape.test(bearer[1]) ? bearer : null;
   if (!provided || !authRelayReady(env)) return false;
   const [left, right] = await Promise.all([authSha256Hex(env.FIELD_AUTH_RELAY_TOKEN), authSha256Hex(provided[1])]);
   return authEqual(left, right);
@@ -660,7 +667,7 @@ const authJobErase = "UPDATE account_code_jobs SET status='expired',sealed_phone
 // Sign-in and check: the phone is still a verified contact of the member, not re-verified since the
 // challenge (the same binding as verify). Check and own contact: the session that asked is still live, so
 // signing out stops delivery; the same for both codes of a contact replacement. Own contact: nobody else holds the phone. Contact link: the unverified
-// contact with a live link, not replaced since the challenge. Invite challenges have no member.
+// contact with a live link, not replaced since the challenge. Invite challenges have no member; their invitation must still be pending and unexpired.
 function authClaimRules(q, phone, now) {
   const own = () => "EXISTS (SELECT 1 FROM account_contacts k WHERE k.member_id=c.member_id AND k.kind='phone' AND k.value=" + q(phone);
   const verified = () => own() + ' AND k.verified_at IS NOT NULL AND k.verified_at<=c.created_at)';
@@ -668,7 +675,9 @@ function authClaimRules(q, phone, now) {
   const free = () => "NOT EXISTS (SELECT 1 FROM account_contacts k WHERE k.kind='phone' AND k.value=" + q(phone) + ' AND k.member_id<>c.member_id)';
   const link = () => own() + ' AND k.verified_at IS NULL AND k.created_at<=c.created_at AND k.link_hash IS NOT NULL AND k.link_expires_at>' + q(now) + ')';
   const active = "EXISTS (SELECT 1 FROM account_members m WHERE m.id=c.member_id AND m.status='active')";
-  return "((c.purpose='invite' AND c.member_id IS NULL) OR (" + active + ' AND (' + [
+  // An invite challenge: the invitation it was made for is still pending and unexpired (checked now, as at verify and redeem).
+  const invite = "(c.purpose='invite' AND c.member_id IS NULL AND EXISTS (SELECT 1 FROM crew_invites i WHERE i.id=c.invite_id AND i.status='pending' AND i.expires_at>" + q(new Date(now).toISOString()) + '))';
+  return '(' + invite + ' OR (' + active + ' AND (' + [
     "(c.purpose='signin' AND " + verified() + ')',
     "(c.purpose='check' AND " + verified() + ' AND ' + session() + ')',
     "(c.purpose='contact' AND c.session_id IS NOT NULL AND " + session() + ' AND ' + free() + ')',

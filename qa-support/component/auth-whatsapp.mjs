@@ -79,6 +79,8 @@ await t('phone start is unavailable (same reply, nothing written) unless flag, t
     ['stale 1 h',{},h=>h.heartbeat('paired',1,Math.floor(clock/1000)-3600)],
     ['relay token missing',{FIELD_AUTH_RELAY_TOKEN:undefined},h=>h.heartbeat()],
     ['relay token short',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(31)},h=>h.heartbeat()],
+    ['relay token longer than the relay can send (513)',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(513)},h=>h.heartbeat()],
+    ['relay token with a space',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(20)+' '+'s'.repeat(20)},h=>h.heartbeat()],
     ['relay token equals auth secret',{FIELD_AUTH_RELAY_TOKEN:SECRET},h=>h.heartbeat()],
     ['relay token equals reminder token',{FIELD_AUTH_RELAY_TOKEN:REMINDER_TOKEN},h=>h.heartbeat()],
     ['relay token equals another token',{FIELD_AUTH_RELAY_TOKEN:CODE_TOKEN,FIELD_JOBS_TOKEN:CODE_TOKEN},h=>h.heartbeat()],
@@ -93,6 +95,13 @@ await t('phone start is unavailable (same reply, nothing written) unless flag, t
     assert.equal(known.setCookies.length,0,name);
   }
   assert.equal(fetchCalls,0);
+});
+await t('the token that makes WhatsApp available is exactly one the relay can present: 32 to 512 characters, no whitespace',async()=>{
+  for(const length of [32,512]){
+    clock=T0;const token='s'.repeat(length),h=host({FIELD_AUTH_RELAY_TOKEN:token});h.heartbeat();
+    assert.equal((await start(h,'0412 345 678')).status,202,String(length));
+    assert.ok((await claim(h,token)).json.job,'claimable with a '+length+' character token');
+  }
 });
 await t('phone start is available with the flag, valid tokens and a paired codes:true heartbeat under 60 s old',async()=>{
   clock=T0;const h=host();h.heartbeat('paired',1,Math.floor(clock/1000)-59);
@@ -183,7 +192,9 @@ await t('claim returns {id,phone,code} once, erases the sealed values, and the c
   assert.equal(r.json.job.id,before.id);assert.equal(r.json.job.phone,'61412345678');assert.match(r.json.job.code,/^[0-9]{6}$/);
   const after=jobs(h)[0];
   assert.equal(after.status,'claimed');assert.equal(after.sealed_phone,null);assert.equal(after.sealed_code,null);assert.equal(after.claimed_at,clock);
-  assert.ok(!JSON.stringify(h.sql.prepare('SELECT * FROM account_code_jobs').all()).includes(r.json.job.code));
+  // The payload fields themselves, not the whole serialised row: the retained claim time can contain the six digits by chance.
+  const stored=h.sql.prepare('SELECT * FROM account_code_jobs').get();for(const col of ['sealed_phone','sealed_code'])assert.equal(stored[col],null,col+' erased');
+  assert.ok(!stored.status.includes(r.json.job.code)&&!(stored.sealed_phone??'').includes(r.json.job.code)&&!(stored.sealed_code??'').includes(r.json.job.code));
   assert.deepEqual((await claim(h)).json,{job:null},'second claim finds nothing');
   const v=await post(h,'verify',{code:r.json.job.code},cookie);assert.equal(v.status,200);assert.deepEqual(v.json,{signedIn:true});
 });
@@ -242,6 +253,35 @@ await t('an invite challenge (no member) is returned',async()=>{
   await startOk(h,'0466 666 666',{inviteToken:token});
   assert.equal(h.n('SELECT count(*) n FROM account_code_jobs'),1);
   const r=await claim(h);assert.equal(r.json.job.phone,'61466666666');
+});
+// The invitation, not only the challenge, must still be open when the relay claims: a code for an invitation nobody can accept is never sent.
+await t('an invite challenge is not returned once its invitation expired, was revoked or was used, even while the challenge is live; a race at the claim is refused too',async()=>{
+  const token='t'.repeat(43),hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  const make=async()=>{
+    clock=T0;const h=host();h.heartbeat();
+    h.sql.prepare("INSERT INTO crew_invites(id,token_hash,phone,name,role,position_id,status,created_by,created_at,expires_at) VALUES('i1',?,?,'', 'driver','driver','pending','admin',?,?)").run(hash,'61466666666',new Date(T0).toISOString(),new Date(T0+5*MIN).toISOString());
+    await startOk(h,'0466 666 666',{inviteToken:token});assert.equal(h.n('SELECT count(*) n FROM account_code_jobs'),1);
+    return h;
+  };
+  const cases=[
+    ['expired by the clock',h=>{clock=T0+5*MIN}],
+    ['marked expired',h=>h.sql.prepare("UPDATE crew_invites SET status='expired'").run()],
+    ['revoked',h=>h.sql.prepare("UPDATE crew_invites SET status='revoked'").run()],
+    ['accepted',h=>h.sql.prepare("UPDATE crew_invites SET status='accepted'").run()],
+    ['deleted',h=>{h.sql.exec('PRAGMA foreign_keys=OFF');h.sql.prepare("DELETE FROM crew_invites").run()}]
+  ];
+  for(const [name,change] of cases){
+    const h=await make();change(h);assert.ok(clock<T0+10*MIN,'the challenge itself is still live');
+    assert.deepEqual((await claim(h)).json,{job:null},name);
+    const j=jobs(h)[0];assert.equal(j.status,'expired',name);assert.equal(j.sealed_phone,null,name);assert.equal(j.sealed_code,null,name);
+  }
+  // control: one millisecond before the invitation ends it is still returned
+  let h=await make();clock=T0+5*MIN-1;assert.ok((await claim(h)).json.job,'open invitation');
+  // the invitation closes between the read and the write
+  for(const [name,change] of [['expired','2000-01-01T00:00:00.000Z'],['revoked',null]]){
+    h=await make();h.beforeClaim=()=>name==='revoked'?h.sql.prepare("UPDATE crew_invites SET status='revoked'").run():h.sql.prepare('UPDATE crew_invites SET expires_at=?').run(change);
+    assert.deepEqual((await claim(h)).json,{job:null},name);assert.equal(jobs(h)[0].sealed_code,null,name);
+  }
 });
 await t('a sealed value moved to another job, or tampered with, is never returned',async()=>{
   clock=T0;const h=host();h.heartbeat();await startOk(h,'0412 345 678');clock+=2*MIN;h.heartbeat();await startOk(h,'0422 222 222');
