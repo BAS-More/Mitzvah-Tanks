@@ -116,3 +116,5 @@ CREATE UNIQUE INDEX `crew_invites_token_idx` ON `crew_invites` (`token_hash`);
 CREATE UNIQUE INDEX `crew_invites_pending_idx` ON `crew_invites` (`email`) WHERE status='pending' AND email IS NOT NULL;
 --> statement-breakpoint
 CREATE UNIQUE INDEX `crew_invites_pending_phone_idx` ON `crew_invites` (`phone`) WHERE status='pending' AND phone IS NOT NULL;
+--> statement-breakpoint
+ALTER TABLE `field_wa_heartbeat` ADD COLUMN `codes` integer NOT NULL DEFAULT 0 CONSTRAINT `field_wa_heartbeat_codes` CHECK (codes IN (0,1));

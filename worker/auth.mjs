@@ -252,7 +252,7 @@ async function authBody(request) {
 
 export async function authRequest(request, env, ctx) {
   const path = new URL(request.url).pathname.replace(/\/$/, '');
-  const handlers = {'start': authStart, 'verify': authVerify, 'sign-out': authSignOut, 'sign-out-everywhere': authSignOutEverywhere};
+  const handlers = {'start': authStart, 'verify': authVerify, 'sign-out': authSignOut, 'sign-out-everywhere': authSignOutEverywhere, 'options': authOptions};
   const action = path.slice('/api/auth/'.length);
   if (!path.startsWith('/api/auth/') || !Object.hasOwn(handlers, action)) return json({error: 'not_found'}, 404);
   if (request.method !== 'POST') return json({error: 'method_not_allowed'}, 405, {Allow: 'POST'});
@@ -298,6 +298,7 @@ function authStartStatements(env, d) {
   if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
+  if (d.job) statements.push(authJobStatement(env, d.job, d.id));
   return statements;
 }
 
@@ -311,6 +312,7 @@ async function authStart(request, env, ctx) {
   if (!contact) return json({error: 'invalid_contact'}, 400);
   // Settings, not the contact, decide this answer, so it tells nothing about membership.
   if (contact.kind === 'email' && !authEmailReady(env)) return json({error: 'email_unavailable'}, 503);
+  if (contact.kind === 'phone' && !await authWhatsAppAvailable(env, Date.now())) return json({error: 'whatsapp_unavailable'}, 503);
   const now = Date.now();
   const id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
   const invited = typeof inviteToken === 'string';
@@ -323,7 +325,8 @@ async function authStart(request, env, ctx) {
     codeMac: await authMac(env, 'code', id + ':' + code),
     addressMac: address ? await authMac(env, 'address', address) : null,
     hourBucket: Math.floor(now / authHourMs) * authHourMs,
-    dayBucket: Math.floor(now / authDayMs) * authDayMs
+    dayBucket: Math.floor(now / authDayMs) * authDayMs,
+    job: await authJobDraft(env, contact, id, code)
   });
   const saved = (await env.DB.batch(statements))[0].results?.[0];
   // Refused by a limit: the same reply. A browser with no challenge cookie gets a decoy of the
@@ -430,4 +433,98 @@ async function authSignOutEverywhere(request, env) {
   if (!session) return json({error: 'sign_in_required'}, 401);
   await env.DB.prepare('DELETE FROM account_sessions WHERE member_id=?').bind(session.memberId).run();
   return authReply({signedOut: true}, 200, [authClearSession()]);
+}
+
+// ---- WhatsApp sign-in codes (queue for the relay) ------------------------------------
+// FIELD_AUTH_ENABLE_WHATSAPP must be exactly 'true'. FIELD_AUTH_RELAY_TOKEN (claim-code only) must be
+// 32+ characters and differ from FIELD_AUTH_SECRET and every other token, secret or key the Worker
+// holds, or claim-code refuses and WhatsApp counts as unavailable.
+const authHeartbeatFreshS = 60;
+const authClaimTries = 10;
+
+export function authRelayReady(env) {
+  const token = env?.FIELD_AUTH_RELAY_TOKEN;
+  if (typeof token !== 'string' || token.length < authSecretMin || !authSecretReady(env)) return false;
+  for (const name of Object.keys(env)) {
+    if (name !== 'FIELD_AUTH_RELAY_TOKEN' && authOtherSecretName.test(name) && env[name] === token) return false;
+  }
+  return true;
+}
+
+// Constant time: both sides are hashed to equal length before the byte-wise comparison.
+export async function authRelayAuthorized(request, env) {
+  const provided = (request.headers.get('Authorization') || '').match(/^Bearer ([^\s]{32,512})$/);
+  if (!provided || !authRelayReady(env)) return false;
+  const [left, right] = await Promise.all([authSha256Hex(env.FIELD_AUTH_RELAY_TOKEN), authSha256Hex(provided[1])]);
+  return authEqual(left, right);
+}
+
+// True only with the switch on, a usable code token, and a paired heartbeat that reports codes:true
+// and is under 60 s old. Reads no member data.
+export async function authWhatsAppAvailable(env, nowMs) {
+  if (env?.FIELD_AUTH_ENABLE_WHATSAPP !== 'true' || !authRelayReady(env) || !env.DB) return false;
+  const fresh = await env.DB.prepare("SELECT 1 AS ok FROM field_wa_heartbeat WHERE singleton=1 AND state='paired' AND codes=1 AND seen_at>?")
+    .bind(Math.floor(nowMs / 1000) - authHeartbeatFreshS).first();
+  return !!fresh;
+}
+
+// POST /api/auth/options -> {whatsapp: boolean}. The same test the phone start uses; says nothing about members.
+async function authOptions(request, env) {
+  let whatsapp = false;
+  try { whatsapp = await authWhatsAppAvailable(env, Date.now()); } catch { whatsapp = false; }
+  return json({whatsapp}, 200);
+}
+
+// The phone and the code are sealed together with the job id, so a sealed value moved to another
+// job fails to open as that job's. Done for every phone start, known or not, so the work is the same.
+export async function authJobDraft(env, contact, challengeId, code) {
+  if (contact?.kind !== 'phone') return null;
+  const id = crypto.randomUUID();
+  return {id, sealedPhone: await authSeal(env, id + ':' + contact.value), sealedCode: await authSeal(env, id + ':' + code)};
+}
+
+// Queued only if the challenge was marked deliver=1 (a known contact under the site caps); in the same
+// batch as the counters, so counters and job stand or fall together.
+export function authJobStatement(env, job, challengeId) {
+  return env.DB.prepare("INSERT INTO account_code_jobs(id,challenge_id,sealed_phone,sealed_code,status,created_at,expires_at) SELECT ?,id,?,?,'queued',created_at,expires_at FROM account_challenges WHERE id=? AND deliver=1")
+    .bind(job.id, job.sealedPhone, job.sealedCode, challengeId);
+}
+
+async function authJobOpen(env, sealed, jobId) {
+  const plain = await authOpen(env, sealed);
+  if (!plain.startsWith(jobId + ':')) throw new Error('auth_open_failed');
+  return plain.slice(jobId.length + 1);
+}
+
+const authJobErase = "UPDATE account_code_jobs SET status='expired',sealed_phone=NULL,sealed_code=NULL WHERE status='queued' AND ";
+
+// Hands the relay the oldest deliverable code, at most once. The single conditional UPDATE both
+// claims and erases the sealed values; it succeeds only for an unexpired job whose challenge is
+// unused, unverified and under five attempts, and whose phone is still a verified contact of the
+// member (not re-verified since the challenge: the same binding as verify). Invite challenges
+// have no member. Anything that fails is erased, so a relay outage never delivers a stale code.
+export async function authClaimCode(env, nowMs) {
+  if (env?.FIELD_AUTH_ENABLE_WHATSAPP !== 'true' || !authRelayReady(env) || !env.DB) return null;
+  await env.DB.prepare(authJobErase + '(expires_at<=? OR EXISTS (SELECT 1 FROM account_challenges c WHERE c.id=account_code_jobs.challenge_id AND (c.used_at IS NOT NULL OR c.verified_at IS NOT NULL OR c.attempts>=5 OR c.expires_at<=?)))')
+    .bind(nowMs, nowMs).run();
+  for (let i = 0; i < authClaimTries; i++) {
+    const row = await env.DB.prepare("SELECT j.id,j.sealed_phone,j.sealed_code,c.contact_mac FROM account_code_jobs j JOIN account_challenges c ON c.id=j.challenge_id WHERE j.status='queued' ORDER BY j.created_at,j.id LIMIT 1").first();
+    if (!row) return null;
+    let phone = null, code = null;
+    try {
+      phone = await authJobOpen(env, row.sealed_phone, row.id);
+      code = await authJobOpen(env, row.sealed_code, row.id);
+      if (!/^[0-9]{6}$/.test(code) || !authEqual(await authMac(env, 'contact', 'phone:' + phone), row.contact_mac)) phone = code = null;
+    } catch {
+      phone = code = null;
+    }
+    const claimed = phone === null ? null : (await env.DB.prepare("UPDATE account_code_jobs SET status='claimed',sealed_phone=NULL,sealed_code=NULL,claimed_at=? WHERE id=? AND status='queued' AND expires_at>? AND EXISTS (" +
+      'SELECT 1 FROM account_challenges c WHERE c.id=account_code_jobs.challenge_id AND c.used_at IS NULL AND c.verified_at IS NULL AND c.attempts<5 AND c.expires_at>? AND (c.member_id IS NULL OR EXISTS (' +
+      "SELECT 1 FROM account_contacts k WHERE k.member_id=c.member_id AND k.kind='phone' AND k.value=? AND k.verified_at IS NOT NULL AND k.verified_at<=c.created_at))) RETURNING id")
+      .bind(nowMs, row.id, nowMs, nowMs, phone).all()).results?.[0];
+    if (claimed) return {id: row.id, phone, code};
+    // Lost the race (already claimed, so this erase touches nothing) or not deliverable: never offer it again.
+    await env.DB.prepare(authJobErase + 'id=?').bind(row.id).run();
+  }
+  return null;
 }
