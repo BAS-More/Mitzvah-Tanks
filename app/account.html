@@ -31,6 +31,11 @@ let account=null,members=[],sessionRead=0,membersRead=0;
 const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function field(label,html){return '<label>'+e(label)+html+'</label>'}
 // After the page body is replaced: name the page in the title and move focus to its heading, so a keyboard or screen reader user starts at the top.
+// Call before waiting on a request. Afterwards, focus moves only if the person is still where they were (or focus was lost), never from a control they went on to use.
+function focusKeeper(){
+  const here=document.activeElement;
+  return target=>{const now=document.activeElement;if(!now||now===document.body||now===here||!now.isConnected||now.disabled)target?.focus()};
+}
 function pageShown(title,focus=true){
   document.title=title+' · Mitzvah Tank Melbourne';
   const heading=main.querySelector('h1');
@@ -114,11 +119,9 @@ async function loadMembers(){
   }
 }
 // After a row action the clicked button is disabled or rebuilt; put focus back on this person's button unless the person already moved on.
-function memberFocus(id,attribute){
-  const now=document.activeElement;
-  if(now&&now!==document.body&&now.isConnected&&!now.disabled)return;
+function memberFocus(id,attribute,back){
   const row=[...document.querySelectorAll('[data-member-id]')].find(r=>r.dataset.memberId===id);
-  (row?.querySelector('['+attribute+']')||row?.querySelector('[data-save-member]'))?.focus();
+  back(row?.querySelector('['+attribute+']')||row?.querySelector('[data-save-member]'));
 }
 async function updateMember(button,revoke){
   const row=button.closest('[data-member-id]'),select=row.querySelector('select');
@@ -128,6 +131,7 @@ async function updateMember(button,revoke){
   if(revoke&&!window.confirm('Revoke workspace access for '+(m.name||m.email)+'?'))return;
   const payload={id:m.id,version:Number(row.dataset.version),status:revoke?'revoked':'active'};
   if(!revoke)payload.positionId=select.value;
+  const back=focusKeeper();
   for(const control of row.querySelectorAll('button,select'))control.disabled=true;
   try{
     await api('members',{method:'PATCH',body:JSON.stringify(payload)});
@@ -138,7 +142,7 @@ async function updateMember(button,revoke){
     if(err.status===401||err.status===403){await loadSession();return}
     const notices={stale_version:'Another Admin changed this account. The current details have been reloaded.',last_admin:'Keep at least one active Admin. Assign another Admin before changing this account.'};
     await loadMembers();notice(notices[err.message]||'Access could not be updated. Check the current details and try again.');
-  }finally{for(const control of row.querySelectorAll('button,select'))control.disabled=false;memberFocus(m.id,revoke?'data-revoke-member':'data-save-member')}
+  }finally{for(const control of row.querySelectorAll('button,select'))control.disabled=false;memberFocus(m.id,revoke?'data-revoke-member':'data-save-member',back)}
 }
 function renderHome(){
   const r=account.role;

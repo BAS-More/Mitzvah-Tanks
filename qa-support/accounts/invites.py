@@ -69,7 +69,7 @@ with server({},members=[member('driver','driver'),member('other','driver')],real
   if dropped[0]:route.continue_()
   else:dropped[0]=1;route.abort()
  ip.route('**/api/invites/preview',drop_once);ip.goto(origin+'/join#invite='+token)
- expect(ip.locator('#invite-status')).to_contain_text('could not be completed');ip.get_by_role('button',name='Try again').click()
+ expect(ip.locator('#invite-notice')).to_contain_text('could not be completed');ip.get_by_role('button',name='Try again').click()
  expect(ip.locator('h1')).to_have_text('Driver home')
  # The accepted link is spent for everyone else: another browser signs in with the invited address and gets no code.
  other,op=plain();op.goto(link);before=mail_count(origin,'bochur@example.invalid');ask(op,'bochur@example.invalid')

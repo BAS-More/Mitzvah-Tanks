@@ -308,6 +308,8 @@ with sync_playwright() as pw:
    uri=r.request.url[len(base):];method=r.request.method
    if fulfill_shared_account_request(r,uri):return
    if uri=='/api/account/session':
+    st['sessionN']=st.get('sessionN',0)+1
+    if st.get('sessionFail') and st['sessionN']>=2:r.fulfill(status=st['sessionFail'],json={'error':'unavailable'});return  # the page's own read works; the second one, made after the invitation was refused, does not
     r.fulfill(json={'account':dict(admin)}) if st['session'] else r.fulfill(status=401,json={'error':'unauthenticated'});return
    if uri=='/api/auth/options':r.fulfill(json={'whatsapp':True});return
    if uri=='/api/auth/start':
@@ -336,6 +338,12 @@ with sync_playwright() as pw:
     if method=='GET':r.fulfill(json={'members':[dict(admin),dict(rachel),dict(sam)]});return
     if not st['checked']:r.fulfill(status=403,json={'error':'check_required'});return
     payload=r.request.post_data_json;target=rachel if payload['id']=='p2' else sam;target.update(status=payload['status'],version=target['version']+1);r.fulfill(json={'member':dict(target)});return
+   if uri=='/api/invites/preview':
+    mode=st.get('preview','unauth')
+    if mode=='unauth':r.fulfill(status=401,json={'error':'unauthenticated'});return
+    if mode=='expired':r.fulfill(status=410,json={'error':'invite_expired'});return
+    r.fulfill(json={'invite':{'positionName':'Driver','name':'Dana'}});return
+   if uri=='/api/invites/redeem':r.fulfill(status=401,json={'error':'unauthenticated'});return
    if uri=='/api/invites' and method=='GET':r.fulfill(json={'invites':list(st['invites'])});return
    if uri=='/api/invites':
     body=r.request.post_data_json;st['created']+=1
@@ -439,7 +447,7 @@ with sync_playwright() as pw:
   ck('H1 a second arrow key still changes the position',pg.locator('#position-picker').input_value()=='driver',pg.locator('#position-picker').input_value())
   pg.get_by_role('button',name='Create position').click();pg.get_by_label('Position name',exact=True).fill('Stock Coordinator')
   pg.get_by_role('button',name='Save position',exact=True).click();expect(pg.get_by_text('Position saved.')).to_be_visible()
-  ck('M1 focus lands on the saved message after saving a position',focus_is('p#position-feedback')[0],act())
+  ck('M1 focus goes back to Save position after saving, with the message announced by its live region',focus_is('button Save position')[0] and pg.locator('#position-feedback').get_attribute('tabindex') is None and pg.locator('#position-feedback').get_attribute('role')=='status',(act(),pg.locator('#position-feedback').get_attribute('tabindex')))
   # -- invitations
   pg.evaluate("location.hash='#invite-people'");expect(pg.get_by_role('heading',name='Invite people')).to_be_visible()
   ck('M4 invite heading takes focus',focus_is('h1')[0] and pg.locator('#invite-create').count()==1,act());ck('M4 invite page title','Invite people' in pg.title(),pg.title())
@@ -450,7 +458,7 @@ with sync_playwright() as pw:
   pg.locator('[data-remove-invite-row]').first.click()
   r1=pg.locator('[data-invite-row]').first;r1.get_by_label('Phone').fill('0412 345 678');r1.get_by_label('Name (optional)').fill('Phone Person');r1.get_by_label('Position').select_option('driver')
   pg.get_by_role('button',name='Create invitation links').click();expect(pg.locator('[data-invite-id]')).to_have_count(1)
-  ck('M1 focus lands on the invite status after creating links',focus_is('p#invite-status')[0],act())
+  ck('M1 focus goes back to Create invitation links, and the status is a live region that is not focused',focus_is('button Create invitation links')[0] and pg.locator('#invite-status').get_attribute('tabindex') is None and pg.locator('#invite-status').get_attribute('role')=='status',(act(),pg.locator('#invite-status').get_attribute('tabindex')))
   r1=pg.locator('[data-invite-row]').first;r1.get_by_label('Email').fill('only@example.invalid');r1.get_by_label('Name (optional)').fill('Email Person');r1.get_by_label('Position').select_option('driver')
   pg.get_by_role('button',name='Create invitation links').click();expect(pg.locator('[data-invite-id]')).to_have_count(2);shot('4-invites')
   ck('M8 invitation buttons name the person',pg.get_by_role('button',name='Revoke invitation for Phone Person').count()==1 and pg.get_by_role('button',name='Copy link for Phone Person').count()==1 and pg.get_by_role('button',name='WhatsApp draft for Phone Person').count()==1,[x.get_attribute('aria-label') for x in pg.locator('[data-invite-id]').first.get_by_role('button').all()])
@@ -459,13 +467,38 @@ with sync_playwright() as pw:
   pg.locator('[data-invite-id="i1"] [data-invite-whatsapp]').click();phone_text=pg.evaluate("decodeURIComponent(window.__wa)")
   pg.locator('[data-invite-id="i2"] [data-invite-whatsapp]').click();email_text=pg.evaluate("decodeURIComponent(window.__wa)")
   ck('item 2 phone invite asks to save the sender and message it once','save that number' in phone_text and 'send it a message once' in phone_text,phone_text)
+  ck('Minor 1 the phone invite does not promise WhatsApp delivery',('arrives on WhatsApp' not in phone_text) and 'If your code arrives by WhatsApp' in phone_text,phone_text)
   ck('item 2 email-only invite does not',('save that number' not in email_text) and 'save the sender' not in email_text,email_text)
   pg.locator('[data-invite-id="i1"] [data-invite-revoke]').click();expect(pg.locator('[data-invite-id="i1"]')).to_contain_text('Revoked')
-  ck('M1 focus lands on the invite status after revoke',focus_is('p#invite-status')[0],act())
-  # -- live regions are never inserted with their text already in them
-  pg.evaluate("accountSignInRender({message:'Your session ended. Sign in again.'})");expect(pg.get_by_text('Your session ended. Sign in again.')).to_be_visible()
+  ck('M1 focus goes to Refresh after revoke (the row is gone), the status is announced by its live region',focus_is('button Refresh')[0] and pg.locator('#invite-status').text_content()=='Invitation revoked.',(act(),pg.locator('#invite-status').text_content()))
+  # -- a message known when the sign-in screen is drawn is plain text that takes focus: not an alert, not a live region holding text
+  pg.evaluate("window.__live=[];accountSignInRender({message:'Your session ended. Sign in again.'})");expect(pg.get_by_text('Your session ended. Sign in again.')).to_be_visible()
+  ck('Important 3 sign-in message is plain text with focus on it',focus_is('p#signin-notice')[0] and pg.locator('#signin-notice').get_attribute('role') is None,act())
+  ck('Important 3 sign-in message is not also an alert or a live region',pg.locator('#signin-body [role=alert]').count()==0 and pg.locator('#signin-status').text_content()=='' and pg.locator('#signin-status').get_attribute('role')=='status')
+  ck('Important 3 the contact field is described by the message',pg.locator('#signin-start [name=contact]').get_attribute('aria-describedby')=='signin-notice')
   early=[x for x in pg.evaluate('window.__live') if not x.endswith('…')]  # loading placeholders are not outcomes
-  ck('M5 outcome regions are not inserted with their text already in them',early==[],early)
+  ck('M5 sign-in outcome regions are not inserted with their text already in them',early==[],early)
+  # -- the join pages: signed in on a link that needs its own code, an expired link, a session check that fails, the name step with a problem, a redeem that is refused
+  tok='t'*43
+  def join(mode):
+   st['sessionN']=0;st['preview']=mode;st['joins']=st.get('joins',0)+1;pg.goto(base+'/join?visit=%d#invite='%st['joins']+tok);pg.wait_for_timeout(300)
+  join('unauth');expect(pg.locator('#invite-notice')).to_contain_text('needs its own code')
+  ck('Important 1 the signed-in card is plain text with focus on it',focus_is('p#invite-notice')[0] and pg.locator('#invite-status').count()==0 and 'Join' in pg.title(),(act(),pg.title()));shot('5-join-own-code')
+  ck('Important 1 it names the signed-in person and offers another account','Admin Person' in pg.locator('#invite-notice').inner_text() and pg.locator('[data-signin-switch]').count()==1)
+  early=[x for x in pg.evaluate('window.__live') if not x.endswith('…')];ck('M5 the signed-in card holds no live region with text',early==[],early)
+  join('expired');expect(pg.locator('#invite-notice')).to_contain_text('expired')
+  ck('Important 1 the error card is plain text with focus on it',focus_is('p#invite-notice')[0] and pg.locator('#invite-status').count()==0,act())
+  early=[x for x in pg.evaluate('window.__live') if not x.endswith('…')];ck('M5 the error card holds no live region with text',early==[],early)
+  st['sessionFail']=503;join('unauth');expect(pg.locator('#invite-notice')).to_contain_text('could not check your sign-in')
+  ck('Important 2 a failed session check is not reported as an ended session','sign-in ended' not in pg.locator('main').inner_text() and pg.locator('[data-invite-retry]').count()==1 and pg.locator('#signin-start').count()==0)
+  st['sessionFail']=None
+  join('ok');expect(pg.get_by_role('button',name='Finish setup')).to_be_visible()
+  pg.get_by_role('button',name='Finish setup').click();expect(pg.locator('#invite-status')).to_contain_text('could not be finished with the account you are signed in to')
+  ck('Important 2 a refused redeem for a signed-in account does not say the sign-in ended','sign-in ended' not in pg.locator('main').inner_text() and pg.get_by_role('button',name='Finish setup').is_enabled())
+  early=[x for x in pg.evaluate('window.__live') if not x.endswith('…')];ck('M5 Finish setup holds no live region with text at draw time',early==[],early)
+  pg.evaluate("window.__live=[]");st['preview']='expired';pg.evaluate("accountInviteName()");expect(pg.locator('#invite-notice')).to_contain_text('expired')
+  ck('Important 1 the name step with a problem: text is plain, the name field keeps focus and is described by it',focus_is('input[name]')[0] and pg.locator('#invite-redeem [name=name]').get_attribute('aria-describedby')=='invite-notice' and pg.locator('#invite-status').text_content()=='',act())
+  early=[x for x in pg.evaluate('window.__live') if not x.endswith('…')];ck('M5 the name step holds no live region with text at draw time',early==[],early)
   ck('no script errors',not errs,errs)
   cx.close()
   return fails

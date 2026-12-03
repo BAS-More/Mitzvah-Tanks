@@ -71,7 +71,7 @@ async function showAccountPositions(){
   if(!currentAdmin())return;
   main.innerHTML=adminSectionNav()+'<div class="lead"><div><h1>Settings</h1><p>'+e(account.name||account.email)+'</p></div><span class="role">Admin</span></div>'+
     card('Positions','<p>Create a named position or adjust an existing one. Assign a saved position in <a href="/home/admin#members">Members</a>.</p>'+
-      '<div id="positions-content"><p>Loading positions…</p></div><p class="message" role="status" id="position-feedback" tabindex="-1"></p>','feature');
+      '<div id="positions-content"><p>Loading positions…</p></div><p class="message" role="status" id="position-feedback"></p>','feature');
   pageShown('Settings');
   try{if(await readAccountPositions())paintPositionSettings()}catch(err){
     if(err.status===401||err.status===403){loadSession();return}
@@ -94,7 +94,7 @@ async function saveAccountPosition(form){
   if(creating)payload.baseRole=fields.baseRole.value;
   else payload.version=original.version;
   // The message line is not part of the form, so it survives the repaint and its text change is announced.
-  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback');
+  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper();
   feedback.textContent='';save.disabled=true;
   try{
     const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload)});
@@ -103,13 +103,13 @@ async function saveAccountPosition(form){
     // Use the acknowledged record immediately, even if a later refresh is unavailable.
     accountPositions=accountPositions.filter(p=>p.id!==result.position.id).concat(result.position);
     paintPositionSettings();
-    feedback.textContent='Position saved.';feedback.focus();
+    feedback.textContent='Position saved.';back(document.querySelector('#position-form [type="submit"]'));
   }catch(err){
     if(!form.isConnected)return;
     if(err.message==='check_required'){feedback.textContent='The extra check was not completed. Nothing changed. Your edits are still here.';return}
     if(err.status===401||err.status===403){loadSession();return}
     if(err.message==='stale_version'){
-      try{if(await readAccountPositions()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';feedback.focus()}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}
+      try{if(await readAccountPositions()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{feedback.textContent='This position has changed. Reopen Settings before saving again.'}
     }else{
       const messages={reserved_position_name:'That name is reserved for a default position.',duplicate_position_name:'A position with that name already exists. Choose another name.',invalid_tank:'Use a tank ID made up of letters, numbers, hyphens or underscores.'};
       feedback.textContent=messages[err.message]||'The position could not be saved. Check its name and permissions, then try again.';
@@ -117,7 +117,7 @@ async function saveAccountPosition(form){
   }finally{
     save.disabled=false;
     // Disabling the focused Save button dropped focus; the repaint path above already moved it to the message.
-    if(save.isConnected&&(!document.activeElement||document.activeElement===document.body))save.focus();
+    if(save.isConnected)back(save);
   }
 }
 main.addEventListener('click',event=>{

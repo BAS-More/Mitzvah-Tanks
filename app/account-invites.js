@@ -59,11 +59,23 @@ function accountInviteError(err) {
   return messages[err.message] || 'The request could not be completed. Check your connection and try again.';
 }
 
-function inviteStatus(text, focus = false) {
+// #invite-status is a live region that is on the page before it is written to; it is announced, never focused.
+function inviteStatus(text) {
   const el = document.getElementById('invite-status');
-  if (!el) return;
-  el.textContent = text;
-  if (focus) el.focus(); // the button that was pressed is gone or disabled; the outcome is the next thing to read
+  if (el) el.textContent = text;
+}
+
+// A message that is already known when a join page is drawn is plain text that takes focus (a live region that arrives holding text is not reliably announced).
+function inviteJoinNotice(lead, title, html, actions) {
+  main.innerHTML=lead+card(title,'<p id="invite-notice" tabindex="-1">'+html+'</p><div class="actions">'+actions+'</div>');
+  pageShown('Join Mitzvah Tank Melbourne',false);
+  document.getElementById('invite-notice').focus({preventScroll:true});
+}
+
+// Whether the person is still signed in. Only a 401 or a reply with no account means the session ended; a network failure or a server error says nothing.
+async function accountInviteSessionState() {
+  try { const result=await api('session'); return result.account?{state:'in',account:result.account}:{state:'ended'}; }
+  catch(err) { return {state:err.status===401?'ended':'unknown'}; }
 }
 
 function isInviteAdminPage() {
@@ -143,7 +155,7 @@ function inviteRenderAdminPage() {
     '<section class="card"><h2>New invitations</h2><p>Each person receives their own link for the phone number or email and the position you choose.</p>'+
     '<form id="invite-create"><div id="invite-recipients"></div><div class="actions">'+
     '<button type="button" data-add-invite-row>Add recipient</button><button type="submit" class="primary">Create invitation links</button></div></form></section>'+
-    '<p id="invite-status" role="status" aria-live="polite" tabindex="-1"></p>'+
+    '<p id="invite-status" role="status" aria-live="polite"></p>'+
     '<section class="card"><div class="row"><h2>Invitation history</h2><button type="button" data-reload-invites>Refresh</button></div>'+
     '<div id="invite-history"></div></section>';
   inviteRenderRows();
@@ -181,6 +193,7 @@ function inviteUpdateRow(fieldEl) {
 
 async function inviteCreateLinks(form) {
   if (inviteBusy || !isInviteAdminPage() || !form.reportValidity()) return;
+  const back=focusKeeper();
   const seen=new Set();
   for (const r of inviteRows) {
     r.email=r.email.trim().toLowerCase();r.phone=r.phone.trim();r.name=r.name.trim();r.error='';
@@ -227,7 +240,8 @@ async function inviteCreateLinks(form) {
       if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
       inviteRenderRows(); inviteRenderHistory();
       for (const el of form.elements) el.disabled=false;
-      inviteStatus(created ? created+' invitation '+(created===1?'link is':'links are')+' ready below. Share each link with the matching person before leaving this tab.' : 'Review the recipients below.', true);
+      inviteStatus(created ? created+' invitation '+(created===1?'link is':'links are')+' ready below. Share each link with the matching person before leaving this tab.' : 'Review the recipients below.');
+      back(form.querySelector('[type="submit"]'));
     }
   }
 }
@@ -239,20 +253,22 @@ async function inviteHistoryAction(button) {
   if (!item || item.status!=='pending') return;
   if (button.hasAttribute('data-invite-revoke')) {
     if (!window.confirm('Revoke the invitation for '+(inviteContacts(item)||'this person')+'?')) return;
+    const back=focusKeeper();
     button.disabled=true;
     try {
       await accountInviteApi('/'+encodeURIComponent(item.id)+'/revoke',{method:'POST',body:'{}'});
       accountInviteUrls.delete(item.id);
       await accountInviteAdmin(true);
-      inviteStatus('Invitation revoked.', true);
-    } catch(err) {inviteStatus(accountInviteError(err));button.disabled=false;button.focus();}
+      inviteStatus('Invitation revoked.');
+      back(document.querySelector('[data-reload-invites]'));
+    } catch(err) {inviteStatus(accountInviteError(err));button.disabled=false;back(button);}
     return;
   }
   const url=accountInviteUrls.get(item.id);
   if (!url) return;
   const positionName=invitePositionOptions.find(p=>p.id===item.positionId)?.name || 'crew member';
   const message='Join Mitzvah Tank Melbourne as '+positionName+'. Open your personal setup link in Safari on iPhone or Chrome on Android, then sign in with '+inviteContacts(item,' or ')+' and tap Finish setup.'+
-    (item.phone?' '+(item.email?'If you sign in with your phone, your':'Your')+' code arrives on WhatsApp from one Mitzvah Tank number. When the first code arrives, save that number and send it a message once, for example "Hi".':'');
+    (item.phone?' If your code arrives by WhatsApp, it comes from one Mitzvah Tank number; when the first code arrives, save that number and send it a message once, for example "Hi".':'');
   if (button.hasAttribute('data-invite-share')) {
     try { await navigator.share({title:'Mitzvah Tank invitation',text:message,url}); }
     catch(err) { if(err.name!=='AbortError')inviteStatus('Sharing is unavailable. Use Copy link instead.'); }
@@ -328,21 +344,19 @@ async function accountInviteJoin(user, message = '') {
     if (revision!==joinRendering) return;
     if (err.status===401) {
       // The server answers 401 both for an ended session and for an invitation that needs its own code. Ask which.
-      let still=null;
-      try { still=(await api('session')).account||null; } catch {}
+      const session=await accountInviteSessionState();
       if (revision!==joinRendering) return;
-      if (!still) {accountInviteJoin(null,'Your sign-in ended before the position could be shown. Sign in again with the code we send.');return;}
-      const who=String(still.name||still.email||'').trim();
-      main.innerHTML=h+card('This invitation needs its own code','<p id="invite-status" role="status">You are signed in'+(who?' as <strong>'+e(who)+'</strong>':'')+'. This invitation is for another person, or needs its own code. Use a different account to sign in with the phone number or email it was sent to; the invitation stays in this tab.</p><div class="actions">'+switchAccount+'</div>');
-      pageShown('Join Mitzvah Tank Melbourne');
+      if (session.state==='ended') {accountInviteJoin(null,'Your sign-in ended before the position could be shown. Sign in again with the code we send.');return;}
+      if (session.state==='unknown') {inviteJoinNotice(h,'Invitation status','We could not check your sign-in just now. Check your connection and try again.','<button data-invite-retry>Try again</button>');return;}
+      const who=String(session.account.name||session.account.email||'').trim();
+      inviteJoinNotice(h,'This invitation needs its own code','You are signed in'+(who?' as <strong>'+e(who)+'</strong>':'')+'. This invitation is for another person, or needs its own code. Use a different account to sign in with the phone number or email it was sent to; the invitation stays in this tab.',switchAccount);
       return;
     }
     const message=err.message==='already_active'?'Your account already has an active position. Open your workspace or contact the Admin to change it.':accountInviteError(err);
     let action=switchAccount;
     if (err.message==='already_active'||err.message==='invite_used') action='<a class="button primary" href="/">Go to workspace</a>';
     else if (!err.status || err.status>=500) action='<button data-invite-retry>Try again</button>';
-    main.innerHTML=h+card('Invitation status','<p id="invite-status" role="status">'+e(message)+'</p><div class="actions">'+action+'</div>');
-    pageShown('Join Mitzvah Tank Melbourne');
+    inviteJoinNotice(h,'Invitation status',e(message),action);
   }
 }
 
@@ -361,9 +375,10 @@ async function accountInviteName() {
   const switchAccount='<button type="button" class="quiet" data-signin-switch>Use a different account</button>';
   main.innerHTML='<div class="lead"><h1>Join Mitzvah Tank Melbourne</h1></div>'+card('Finish setup','<p>Your number or email is confirmed.</p>'+
     (invite?'<p>Position <strong>'+e(invite.positionName)+'</strong></p>':'')+
-    '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name" value="'+e(String(invite?.name||'').slice(0,100))+'"></label>'+
+    (problem?'<p id="invite-notice"></p>':'')+
+    '<form id="invite-redeem"><label style="display:grid;max-width:30rem;gap:.4rem">Your display name<input name="name" required maxlength="100" autocomplete="name"'+(problem?' aria-describedby="invite-notice"':'')+' value="'+e(String(invite?.name||'').slice(0,100))+'"></label>'+
     '<div class="actions"><button type="submit" class="primary">Finish setup</button>'+switchAccount+'</div></form><p id="invite-status" role="status"></p>');
-  if (problem) inviteStatus(problem);
+  if (problem) document.getElementById('invite-notice').textContent=problem; // plain text read with the name field, not a live region
   pageShown('Join Mitzvah Tank Melbourne', false);
   document.querySelector('#invite-redeem [name=name]').focus();
 }
@@ -383,13 +398,20 @@ async function inviteRedeem(form) {
   const name=form.elements.name.value.trim();
   if (!name) {form.elements.name.focus();inviteStatus('Enter your display name.');return;}
   button.disabled=true;
+  const back=focusKeeper();
   try {
     await accountInviteApi('/redeem',{method:'POST',body:JSON.stringify({token,name})});
     finishAccountJoin();
   } catch(err) {
-    if (err.status===401) {accountInviteJoin(null,'Your sign-in ended before setup was finished. Sign in again to finish.');return;}
-    inviteStatus(accountInviteError(err));
+    if (err.status===401) {
+      // The server answers 401 for an ended session and for a signed-in account the invitation is not for. Ask which.
+      const session=await accountInviteSessionState();
+      if (!form.isConnected) return;
+      if (session.state==='ended') {accountInviteJoin(null,'Your sign-in ended before setup was finished. Sign in again to finish.');return;}
+      inviteStatus(session.state==='in'?'This invitation could not be finished with the account you are signed in to. Use a different account to sign in with the phone number or email it was sent to.':'We could not finish setup just now. Check your connection and try again.');
+    } else inviteStatus(accountInviteError(err));
     button.disabled=false;
+    back(button);
   }
 }
 

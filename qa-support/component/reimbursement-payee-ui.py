@@ -17,7 +17,7 @@ base = 'http://127.0.0.1:16497'
 page_html = ('<dialog id="dlg"><h2 tabindex="-1"></h2><p class="dialogStatus" hidden></p><div class="modalBody"></div></dialog><div id="toast"></div><script>'
   + grab('e') + grab('dialog') + grab('toast') + grab('closeDialog')
   + 'let personId="viewer";const opMethodName=m=>m;\n' + script + '</script>')
-state = {'profile': 0, 'starts': 0, 'verifies': [], 'urls': [], 'checked': False, 'startFail': [], 'held': []}
+state = {'profile': 0, 'starts': 0, 'verifies': [], 'urls': [], 'checked': False, 'startFail': [], 'held': [], 'startHeld': []}
 def serve(route):
     req = route.request
     path = req.url.removeprefix(base)
@@ -25,6 +25,7 @@ def serve(route):
     if path == '/':return route.fulfill(content_type='text/html', body=page_html)
     if path == '/api/auth/check/start':
         state['starts'] += 1
+        if state.get('holdStart'):return state['startHeld'].append(route)  # answered later, by the test
         if state['startFail']:code, err = state['startFail'].pop(0);return route.fulfill(status=code, json={'error': err})
         return route.fulfill(status=202, json={'sent': True})
     if path == '/api/auth/check/verify':
@@ -68,8 +69,7 @@ with sync_playwright() as pw:
     texts = {'sign_in_required': (401, 'Your session ended. Sign in again.'),
              'check_unavailable': (409, 'We could not choose a saved contact to send the code to. Sign out, sign in again and retry.'),
              'email_unavailable': (503, 'Email codes are unavailable right now. Try again later or use your phone.'),
-             'whatsapp_unavailable': (503, 'WhatsApp is unavailable. Use email instead.'),
-             'contacts_required': (403, 'Your account needs both a verified phone and a verified email. Open your workspace to add the missing one.')}
+             'whatsapp_unavailable': (503, 'WhatsApp is unavailable. Use email instead.')}
     for name, (code, text) in texts.items():
         state.update(profile=0, starts=0, checked=False, startFail=[(code, name)])
         pg.evaluate('void rbOpenPaymentDetails(' + claim + ')');expect(dlg).to_contain_text('Confirm it is you')
@@ -77,6 +77,25 @@ with sync_playwright() as pw:
         assert dlg.get_by_role('button', name='Confirm').is_disabled(), name + ': no code was sent, so there is nothing to confirm'
         dlg.get_by_role('button', name='Cancel').click();expect(pg.locator('#toast')).to_contain_text('extra check was not completed')
         assert state['profile'] == 1, name
+    # 4b. a name the table does not hold (including names every object has) gets the plain message, never a function or a prototype
+    for name in ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'contacts_required']:
+        state.update(profile=0, starts=0, checked=False, startFail=[(409, name)])
+        pg.evaluate('void rbOpenPaymentDetails(' + claim + ')');expect(dlg).to_contain_text('Confirm it is you')
+        expect(dlg.locator('[data-rb-check-status]')).to_have_text('Could not send a code. Cancel and try again in a minute.')
+        dlg.get_by_role('button', name='Cancel').click();expect(pg.locator('#toast')).to_contain_text('extra check was not completed')
+    # 4c. the start fails while a code is being checked: when the check answers (wrong code) Confirm stays off, because no code was sent
+    state.update(profile=0, starts=0, checked=False, startFail=[], held=[], startHeld=[], holdStart=True)
+    pg.evaluate('void rbOpenPaymentDetails(' + claim + ')');expect(dlg).to_contain_text('Confirm it is you')
+    dlg.get_by_label('6-digit code').fill('999999');dlg.get_by_role('button', name='Confirm').click()
+    for _ in range(40):
+        if state['held'] and state['startHeld']:break
+        pg.wait_for_timeout(50)
+    assert state['held'] and state['startHeld'], 'both requests are waiting'
+    state['startHeld'][0].fulfill(status=503, json={'error': 'whatsapp_unavailable'});expect(dlg.locator('[data-rb-check-status]')).to_have_text('WhatsApp is unavailable. Use email instead.')
+    state['held'][0].fulfill(status=401, json={'error': 'wrong_or_expired_code'});pg.wait_for_timeout(300)
+    assert dlg.get_by_role('button', name='Confirm').is_disabled(), 'Confirm stays off after a failed start, even when a check answers later'
+    state.update(holdStart=False, held=[], startHeld=[])
+    dlg.get_by_role('button', name='Cancel').click()
     # 5. a wrong code puts focus back in the field; a code that cannot be checked says why
     state.update(profile=0, starts=0, checked=False, startFail=[])
     pg.evaluate('void rbOpenPaymentDetails(' + claim + ')');expect(dlg).to_contain_text('Confirm it is you')

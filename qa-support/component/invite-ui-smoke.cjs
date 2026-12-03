@@ -1,8 +1,20 @@
 const fs=require('node:fs'), assert=require('node:assert/strict'), {JSDOM}=require('jsdom');
 const dir=(process.env.MT_APP_ROOT || process.cwd()) + '/';
 const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_SIGN_IN__*/',fs.existsSync(dir+'app/account-sign-in.js')?fs.readFileSync(dir+'app/account-sign-in.js','utf8'):'').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
-// A window closed while a page request is still in flight rejects later with a missing document. Let pending work settle, then close.
-const shut=async w=>{await new Promise(r=>setTimeout(r,30));w.close()};
+// A window closed while a page request is still in flight rejects later with a missing document. Close it only once the page has stopped
+// changing (several event-loop turns with no DOM change); if it never settles, that is a failure, not a reason to close anyway.
+const shut=async(w,quiet=6,limit=3000)=>{
+  let still=0;const watch=new w.MutationObserver(()=>{still=0});
+  watch.observe(w.document,{subtree:true,childList:true,characterData:true,attributes:true});
+  const began=Date.now();
+  while(still<quiet){
+    if(Date.now()-began>limit){watch.disconnect();throw new Error('the page did not settle before it was closed')}
+    await new Promise(r=>setTimeout(r,0));still++;
+  }
+  watch.disconnect();w.close();
+};
+// A failing run must end now: jsdom timers can keep the process alive after an assertion fails.
+setTimeout(()=>{console.error('invite-ui-smoke: timed out');process.exit(1)},120000).unref();
 const interactive=(w,type,target)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));const pause=()=>new Promise(r=>setTimeout(r,10));
 (async()=>{
 const dom=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'});const w=dom.window;
@@ -40,8 +52,8 @@ j.fetch=async(path,o)=>{assert.equal(path,'/api/invites/preview');assert.equal(J
 await j.accountInviteJoin({name:'Example',email:'other@example.invalid'});assert.match(j.document.querySelector('main').textContent,/Stock lead/);const f=j.document.querySelector('#invite-redeem');assert.ok(f);assert.equal(f.elements.name.value,'Example');assert.equal(f.querySelector('button[type=submit]').textContent,'Finish setup');
 let send;j.fetch=async(path,o)=>{send=JSON.parse(o.body);return Response.json({error:'wrong_account'},{status:403})};await j.inviteRedeem(f);assert.deepEqual(send,{token:t,name:'Example'});assert.match(j.document.querySelector('#invite-status').textContent,/different account/);
 assert.equal(j.document.querySelectorAll('select').length,0);
-await j.accountInviteJoin({name:'Wrong',email:'wrong@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem'),null);assert.match(j.document.querySelector('#invite-status').textContent,/different account/);
-j.fetch=async()=>Response.json({error:'invite_expired'},{status:410});await j.accountInviteJoin({name:'Any',email:'other@example.invalid'});assert.match(j.document.querySelector('#invite-status').textContent,/expired/);
+await j.accountInviteJoin({name:'Wrong',email:'wrong@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem'),null);assert.match(j.document.querySelector('#invite-notice').textContent,/different account/);assert.equal(j.document.querySelector('#invite-status'),null,'a message known at draw time is plain text, not a live region');assert.equal(j.document.activeElement,j.document.querySelector('#invite-notice'),'focus lands on the message');
+j.fetch=async()=>Response.json({error:'invite_expired'},{status:410});await j.accountInviteJoin({name:'Any',email:'other@example.invalid'});assert.match(j.document.querySelector('#invite-notice').textContent,/expired/);
 j.fetch=async()=>Response.json({invite:{positionName:'Driver',name:'Fictional Recipient',email:'other@example.invalid'}});
 await j.accountInviteJoin({name:'other@example.invalid',email:'other@example.invalid'});assert.equal(j.document.querySelector('#invite-redeem').elements.name.value,'Fictional Recipient');
 // Item 12: after the code, a new invitee sees the position and name from the preview; a redeem 401 explains itself.
@@ -52,7 +64,7 @@ await j.accountInviteJoin({name:'other@example.invalid',email:'other@example.inv
  assert.ok(seenK.includes('/api/invites/preview'),'preview is read after the code');
  assert.match(k.document.querySelector('main').textContent,/Stock lead/);const nf=k.document.querySelector('#invite-redeem');assert.equal(nf.elements.name.value,'Invited Name');assert.ok(nf.querySelector('[data-signin-switch]'),'a way to use a different account is on this form');
  k.fetch=async()=>Response.json({error:'unauthenticated'},{status:401});await k.inviteRedeem(nf);await pause();
- assert.ok(k.document.querySelector('#signin-start'),'sign-in is shown again');assert.match(k.document.querySelector('#signin-status').textContent,/sign-in ended/i);await shut(k);}
+ assert.ok(k.document.querySelector('#signin-start'),'sign-in is shown again');assert.match(k.document.querySelector('#signin-notice').textContent,/sign-in ended/i);assert.equal(k.document.querySelector('#signin-status').textContent,'','the live region starts empty');assert.equal(k.document.activeElement,k.document.querySelector('#signin-notice'),'focus lands on the message');assert.equal(k.document.querySelector('[role=alert]'),null,'not an alert as well');await shut(k);}
 // Item 3: an explicit #invite beats a contact link left in this tab; ordinary sign-in forgets it; the link page has a way out.
 const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
 {const seed=u=>new JSDOM(html,{url:u,runScripts:'dangerously',beforeParse(win){win.sessionStorage.setItem(linkKey,linkTok)}}).window;
@@ -86,6 +98,38 @@ const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
  assert.ok(a.document.querySelector('[data-signin-switch]'),'a way to use a different account');assert.equal(a.document.querySelector('#signin-start'),null,'still signed in: no sign-in form');
  assert.equal(a.sessionStorage.getItem('mitzvah-pending-member-invite'),t,'the invitation stays in this tab');assert.doesNotMatch(text,/known|unknown|not found/i);await shut(a);
  const z=mk();z.fetch=fetcher(false);await z.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();
- assert.ok(z.document.querySelector('#signin-start'),'a session that really ended gets the sign-in screen');assert.match(z.document.querySelector('#signin-status').textContent,/sign-in ended/i);await shut(z);}
+ assert.ok(z.document.querySelector('#signin-start'),'a session that really ended gets the sign-in screen');assert.match(z.document.querySelector('#signin-notice').textContent,/sign-in ended/i);await shut(z);}
+
+// Important 2: only a 401 or an answer with no account means the session ended; a network failure or a server error says nothing about it.
+{const mk=()=>new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
+ const session=answer=>async path=>path==='/api/invites/preview'?Response.json({error:'unauthenticated'},{status:401}):answer();
+ for(const [name,answer] of [['network failure',()=>{throw new TypeError('offline')}],['server error',()=>Response.json({error:'unavailable'},{status:503})]]){
+  const a=mk();a.fetch=session(answer);await a.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();
+  const text=a.document.querySelector('main').textContent;assert.doesNotMatch(text,/sign-in ended/i,name+': the session was not shown to be over');
+  assert.match(text,/could not check your sign-in/i,name);assert.ok(a.document.querySelector('[data-invite-retry]'),name+': a way to try again');assert.equal(a.document.querySelector('#signin-start'),null,name);
+  assert.equal(a.document.querySelector('[role=status]:not(:empty)'),null,name+': no live region holds text at draw time');await shut(a);}
+ // the redeem 401 follows the same rule
+ const redeemWith=async(sessionAnswer)=>{const r=mk();r.fetch=async path=>path==='/api/invites/preview'?Response.json({invite:{positionName:'Driver',name:'Dana'}}):path==='/api/invites/redeem'?Response.json({error:'unauthenticated'},{status:401}):sessionAnswer();
+  await r.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();const f=r.document.querySelector('#invite-redeem');assert.ok(f);await r.inviteRedeem(f);await pause();return r};
+ {const r=await redeemWith(()=>Response.json({account:{id:'m',status:'active',role:'driver',name:'Dana'}}));const text=r.document.querySelector('main').textContent;
+  assert.doesNotMatch(text,/sign-in ended/i,'signed in on the wrong account is not an ended session');assert.match(r.document.querySelector('#invite-status').textContent,/could not be finished with the account you are signed in to/);
+  assert.ok(r.document.querySelector('#invite-redeem'),'the form stays');assert.equal(r.document.querySelector('#invite-redeem button[type=submit]').disabled,false);await shut(r);}
+ {const r=await redeemWith(()=>{throw new TypeError('offline')});assert.doesNotMatch(r.document.querySelector('main').textContent,/sign-in ended/i);assert.match(r.document.querySelector('#invite-status').textContent,/Check your connection/);await shut(r);}
+ {const r=await redeemWith(()=>Response.json({error:'unauthenticated'},{status:401}));assert.match(r.document.querySelector('#signin-notice').textContent,/sign-in ended before setup was finished/i);await shut(r);}
+}
+// Important 1 (join): the name step with a problem and the error card hold their text as plain text.
+{const m=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
+ m.fetch=async path=>path==='/api/invites/preview'?Response.json({error:'invite_expired'},{status:410}):Response.json({});
+ await m.accountInviteName();await pause();const d=m.document;
+ assert.equal(d.querySelector('#invite-status').textContent,'','the live region starts empty');assert.match(d.querySelector('#invite-notice').textContent,/expired/);
+ assert.equal(d.querySelector('#invite-redeem [name=name]').getAttribute('aria-describedby'),'invite-notice','the name field is described by the message');
+ assert.equal(d.activeElement,d.querySelector('#invite-redeem [name=name]'),'focus stays on the name field');await shut(m);}
+// Minor 1: the text for a phone invitee does not promise WhatsApp unconditionally.
+{const note=message=>/code arrives on WhatsApp/.test(message);
+ const w2=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;let shared;
+ w2.fetch=async(path)=>path==='/api/account/positions'?Response.json({positions:options}):path==='/api/invites'?Response.json({invites:[{id:'i1',status:'pending',phone:'61412345678',positionId:'driver',expiresAt:'2026-12-31T22:00:00.000Z'}]}):Response.json({});
+ w2.navigator.share=async d=>{shared=d};w2.eval("account={id:'a',role:'admin',status:'active',positionId:'admin'};accountInviteUrls.set('i1','https://example.test/join#invite="+t+"')");await w2.accountInviteAdmin();
+ await w2.inviteHistoryAction(w2.document.querySelector('[data-invite-share]'));
+ assert.ok(shared,'shared');assert.ok(!note(shared.text),'no unconditional promise of WhatsApp');assert.match(shared.text,/If your code arrives by WhatsApp/);assert.match(shared.text,/save that number/);assert.match(shared.text,/send it a message once/);await shut(w2);}
 await shut(j);console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
-})().catch(e=>{console.error(e);process.exitCode=1});
+})().catch(e=>{console.error(e);process.exit(1)});

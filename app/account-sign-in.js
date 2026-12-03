@@ -115,8 +115,8 @@ function accountSignInRender(options = {}) {
   main.className = '';
   main.innerHTML = '<div class="lead"><h1>Sign in to your workspace</h1></div>' + (options.introHtml || '') +
     '<section class="card signin"><h2>Sign in to Mitzvah Tank Melbourne</h2><div id="signin-body"></div></section>';
-  accountSignInEntry(options.message || '');
-  pageShown('Sign in');
+  accountSignInEntry(options.message || '', true);
+  pageShown('Sign in', !options.message);
 }
 
 async function accountSignInOptions() {
@@ -124,13 +124,20 @@ async function accountSignInOptions() {
   catch { return true; }
 }
 
-function accountSignInEntry(message = '') {
+// A message that is already known when the form is drawn is plain text, never a live region (a live region that arrives holding text is not reliably announced).
+// With focusNotice the person lands on that text; otherwise it describes the contact field they are about to use. #signin-status stays empty and live for what happens next.
+function accountSignInEntry(message = '', focusNotice = false) {
   accountSignInStopTimer();
   document.getElementById('signin-body').innerHTML =
-    '<form id="signin-start"><label>Phone number or email<input name="contact" required maxlength="300" autocomplete="username" autocapitalize="none" spellcheck="false"></label>' +
+    (message ? '<p class="message" id="signin-notice" tabindex="-1"></p>' : '') +
+    '<form id="signin-start"><label>Phone number or email<input name="contact" required maxlength="300" autocomplete="username" autocapitalize="none" spellcheck="false"' + (message ? ' aria-describedby="signin-notice"' : '') + '></label>' +
     '<small>Australian mobiles start with 04. Other countries start with +.</small>' +
-    '<div class="actions"><button class="primary" type="submit">Send code</button></div><p class="message" id="signin-status" role="' + (message ? 'alert' : 'status') + '"></p></form>';
-  accountSignInSay(message);
+    '<div class="actions"><button class="primary" type="submit">Send code</button></div><p class="message" id="signin-status" role="status"></p></form>';
+  if (message) {
+    const notice = document.getElementById('signin-notice');
+    notice.textContent = message;
+    if (focusNotice) notice.focus({preventScroll: true});
+  }
   if (!message) accountSignInOptions().then(available => {
     const status = document.getElementById('signin-status');
     if (!available && status && !status.textContent && document.getElementById('signin-start')) status.textContent = accountSignInWhatsAppText;
@@ -171,8 +178,9 @@ async function accountSignInStart(form) {
   const button = form.querySelector('button');
   if (!contact || button.disabled) return;
   button.disabled = true;
+  const back = focusKeeper();
   const problem = await accountSignInRequestCode(contact);
-  if (problem) { accountSignInSay(problem); button.disabled = false; form.elements.contact.focus(); return; }
+  if (problem) { accountSignInSay(problem); button.disabled = false; back(form.elements.contact); return; }
   accountSignInContact = contact;
   accountSignInCodeStep();
 }
@@ -180,13 +188,14 @@ async function accountSignInStart(form) {
 async function accountSignInResend(button) {
   if (button.disabled) return;
   button.disabled = true;
+  const back = focusKeeper();
   const problem = await accountSignInRequestCode(accountSignInContact);
   const field = document.querySelector('#signin-verify [name=code]');
-  if (problem) { accountSignInSay(problem); button.disabled = false; field?.focus(); return; }
+  if (problem) { accountSignInSay(problem); button.disabled = false; back(field); return; }
   accountSignInStopTimer();
   accountSignInStopTimer = accountSignInCountdown(document.getElementById('signin-resend-note'), button);
   accountSignInSay('We sent a new code if that number or email has access.');
-  field?.focus(); // the button just went quiet for a minute; the next thing to do is type the code
+  back(field); // the button just went quiet for a minute; the next thing to do is type the code
 }
 
 async function accountSignInVerify(form) {
@@ -194,6 +203,7 @@ async function accountSignInVerify(form) {
   const code = field.value.trim();
   if (!code || button.disabled) return;
   button.disabled = true;
+  const back = focusKeeper();
   let reply;
   try { reply = await accountSignInPost(accountSignInLink ? 'contact-link/redeem' : 'verify', accountSignInLink ? {token: accountSignInLink, code} : {code}); }
   catch { accountSignInSay('Could not reach the workspace. Check your connection and try again.'); button.disabled = false; return; }
@@ -207,7 +217,7 @@ async function accountSignInVerify(form) {
   if (reply.ok && reply.body.verified && accountSignInVerified) { accountSignInStopTimer(); accountSignInVerified(); return; }
   accountSignInSay(accountSignInProblem(reply.status, reply.body.error, 'Sign-in is unavailable. Try again later.'));
   button.disabled = false;
-  field.focus();
+  back(field);
 }
 
 // ---- sign out ----
@@ -241,12 +251,13 @@ function accountSignInCheckPrompt() {
     let confirmed = false, stop = () => {};
     const send = async () => {
       resend.disabled = true;
+      const back = focusKeeper();
       try {
         const reply = await accountSignInCheckRequest('start');
         status.textContent = reply.ok ? '' : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.');
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       stop(); stop = accountSignInCountdown(note, resend);
-      if (dialog.isConnected) form.elements.code.focus();
+      if (dialog.isConnected) back(form.elements.code);
     };
     dialog.addEventListener('close', () => { stop(); dialog.remove(); accountSignInCheckOpen = null; resolve(confirmed); });
     dialog.addEventListener('click', event => { if (event.target.closest('[data-check-cancel]')) dialog.close(); });
@@ -256,6 +267,7 @@ function accountSignInCheckPrompt() {
       const field = form.elements.code, button = form.querySelector('button[type=submit]');
       if (button.disabled) return;
       button.disabled = true;
+      const back = focusKeeper();
       try {
         const reply = await accountSignInCheckRequest('verify', field.value.trim());
         field.value = '';
@@ -263,7 +275,7 @@ function accountSignInCheckPrompt() {
         status.textContent = accountSignInProblem(reply.status, reply.body.error, 'Could not confirm the code. Try again later.');
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       button.disabled = false;
-      field.focus();
+      back(field);
     });
     dialog.showModal();
     form.elements.code.focus();
@@ -275,12 +287,13 @@ function accountSignInCheckPrompt() {
 // ---- My account: contacts ----
 let accountSignInKnown = [];
 async function accountSignInFillContacts(focusForm = false) {
+  const back = focusKeeper();
   const box = document.querySelector('[data-account-contacts]');
   if (!box || !account) return;
   let contacts;
   try { contacts = await accountSignInReadContacts(); }
   catch {
-    if (box.isConnected) { box.replaceChildren(accountSignInEl('p', 'Your contacts could not be loaded. Reload to try again.', {class: 'message', role: 'status'})); }
+    if (box.isConnected) { box.replaceChildren(); accountSignInContactsSay('Your contacts could not be loaded. Reload to try again.'); }
     return;
   }
   if (!box.isConnected) return;
@@ -298,7 +311,7 @@ async function accountSignInFillContacts(focusForm = false) {
   const out = accountSignInEl('div', '', {class: 'actions'});
   out.append(accountSignInEl('button', 'Sign out everywhere', {type: 'button', 'data-sign-out-everywhere': ''}));
   box.append(list, form, out);
-  if (focusForm) form.elements.kind.focus();
+  if (focusForm) back(form.elements.kind);
 }
 // Outcomes go in a line that is not rebuilt with the list, so a change of its text is announced.
 function accountSignInContactsSay(text) { const node = document.querySelector('[data-contacts-status]'); if (node) node.textContent = text; }
@@ -325,9 +338,10 @@ async function accountSignInAddContact(form) {
   button.disabled = true;
   const replacing = accountSignInKnown.some(c => c.kind === kind);
   accountSignInContactsSay('');
+  const back = focusKeeper();
   const problem = await accountSignInContactAsk(kind, value);
   if (problem === null) return;
-  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; form.elements.value.focus(); return; }
+  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; back(form.elements.value); return; }
   form.innerHTML = '<p>' + (replacing ? 'Replacing your ' + kind + ' signs you out everywhere once it is confirmed. ' : '') + 'We sent a code if that value can be added.</p>' +
     '<label>6-digit code sent to the new contact<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
     '<div class="actions"><button type="submit">Verify contact</button><button type="button" data-contact-cancel>Cancel</button></div><p class="message" role="status" data-contact-status></p>' +
@@ -337,20 +351,21 @@ async function accountSignInAddContact(form) {
   form.dataset.kind = kind; form.dataset.value = value; form.dataset.replacing = replacing ? '1' : '';
   accountSignInContactStop();
   accountSignInContactStop = accountSignInCountdown(form.querySelector('[data-contact-note]'), form.querySelector('[data-contact-resend]'));
-  form.elements.code.focus();
+  back(form.elements.code);
 }
 
 async function accountSignInContactResend(button) {
   const form = button.closest('form');
   if (button.disabled || !form) return;
   button.disabled = true;
+  const back = focusKeeper();
   const problem = await accountSignInContactAsk(form.dataset.kind, form.dataset.value);
   if (problem === null) return;
-  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; form.elements.code.focus(); return; }
+  if (problem) { accountSignInContactSay(form, problem); button.disabled = false; back(form.elements.code); return; }
   accountSignInContactStop();
   accountSignInContactStop = accountSignInCountdown(form.querySelector('[data-contact-note]'), button);
   accountSignInContactSay(form, 'We sent a new code if that value can be added.');
-  form.elements.code.focus();
+  back(form.elements.code);
 }
 
 function accountSignInContactCancel() { accountSignInContactStop(); accountSignInFillContacts(true); }
@@ -360,6 +375,7 @@ async function accountSignInVerifyContact(form) {
   const code = field.value.trim();
   if (!code || button.disabled) return;
   button.disabled = true;
+  const back = focusKeeper();
   try {
     const reply = await accountSignInContactConfirm(form.dataset.kind, form.dataset.value, code);
     field.value = '';
@@ -390,7 +406,7 @@ async function accountSignInVerifyContact(form) {
     accountSignInContactSay(form, accountSignInProblem(reply.status, result.error, 'The contact could not be confirmed. Try again later.'));
   } catch { accountSignInContactSay(form, 'Could not reach the workspace. Check your connection and try again.'); }
   button.disabled = false;
-  field.focus();
+  back(field);
 }
 
 // ---- missing contact (Admin, WhatsApp on) ----
@@ -452,11 +468,12 @@ function accountSignInReplaceDialog(memberId, name) {
     const button = form.querySelector('button[type=submit]'), value = form.elements.value.value.trim();
     if (!value || button.disabled) return;
     button.disabled = true;
+    const back = focusKeeper();
     let response, result = {};
     try {
       response = await accountSignInFetch('/api/account/members/' + encodeURIComponent(memberId) + '/contact', {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: form.elements.kind.value, value})});
       try { result = await response.json(); } catch {}
-    } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; button.disabled = false; button.focus(); return; }
+    } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; button.disabled = false; back(button); return; }
     if (response.status === 201 && typeof result.token === 'string') {
       accountSignInShowLink(dialog, name, result.token);
       if (typeof loadMembers === 'function') loadMembers(); // the list shows the new contact state
@@ -468,7 +485,7 @@ function accountSignInReplaceDialog(memberId, name) {
       member_not_active: 'Only active members can have a contact replaced.', not_found: 'That member could not be found. Refresh the member list.'};
     status.textContent = messages[result.error] || accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The link could not be created. Check the number or email and try again.');
     button.disabled = false;
-    button.focus();
+    back(button);
   });
   dialog.showModal();
   form.elements.value.focus();
