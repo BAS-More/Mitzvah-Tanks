@@ -1,4 +1,5 @@
 // Invites, contacts and the extra check, through the built Worker (run `npm run build` first).
+import {openChallenge} from '../challenge-cookie.mjs';
 import {readFileSync as read, readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash, randomUUID} from 'node:crypto';
@@ -66,7 +67,7 @@ class Browser {
     let json = null; try { json = JSON.parse(text); } catch {}
     return {status: res.status, json, text, cookies, error: json?.error};
   }
-  get challenge() { return this.jar.get('__Host-mt_challenge')?.split('.')[0]; }
+  get challenge() { return openChallenge(this.jar.get('__Host-mt_challenge'), this.h.env.FIELD_AUTH_SECRET).split('.')[0] || undefined; }
   // For a code nobody reads here (a queued phone code, or one never sent): give the stored challenge a known code instead.
   async setCode(code = '135790') { this.h.sql.prepare('UPDATE account_challenges SET code_mac=? WHERE id=?').run(await W.authMac(this.h.env, 'code', this.challenge + ':' + code), this.challenge); return code; }
 }
@@ -503,7 +504,7 @@ await t('a queued phone code is refused, and erased, after sign-out, replacement
     clock = T0; const h = makeHost(), f = await sends.check(h, 'phone'); await f.start(); h.sql.prepare('UPDATE account_challenges SET ' + set).run(); assert.equal(await relayClaim(h), null, set);
   }
 });
-await t('check, own-contact and link sends move every counter and stop at every cap; the link keeps the same reply, a signed-in send answers 429 with the time', async () => {
+await t('check, own-contact and link sends move every counter and stop at every cap; the link keeps the same reply, a signed-in send answers 429 only for its own limits', async () => {
   const ip = {'cf-connecting-ip': '203.0.113.9'}, HOUR = 36e5;
   // A fixed start, 12:30 UTC: the requests (a few minutes apart) and the counts they fill stay in one hour and one day, whenever the suite runs.
   const MID = Math.floor(T0 / DAY) * DAY + 12.5 * HOUR;
@@ -527,16 +528,16 @@ await t('check, own-contact and link sends move every counter and stop at every 
     for (const [which, window, cap] of [['scope', 'hour', 5], ['scope', 'day', 10], ['addr', 'hour', 30]]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
       f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = await f.start(ip);
       // A new contact's own counts may be another person's doing: only this member's own codes can be told (tested below).
-      if (!through && !(name === 'contact' && which === 'scope')) capped(r, end(window)); else { expect(r, 202); assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); }
+      if (!through && which === 'scope' && name !== 'contact') capped(r, end(window)); else { expect(r, 202); assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); }
       assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); if (through && name === 'contact') assert.deepEqual(Object.keys(f.counts()).filter(k => k.startsWith('member ')).sort(), ['member day', 'member hour', 'member minute'], label + ' ' + which + ': the request that fills a limit is recorded as the member own'); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) {
         // The shared counters do not move. A signed-in own-contact request is still recorded as the member's own (their answers depend on their own requests alone).
         const shared = c => Object.fromEntries(Object.entries(c).filter(([k]) => !k.startsWith('member ')));
-        assert.deepEqual(shared(f.counts()), shared(before), label); assert.equal(Object.keys(f.counts()).some(k => k.startsWith('member ')), name === 'contact' && which !== 'addr', label + ': a send the address limit refused does not use up the member own allowance');
+        assert.deepEqual(shared(f.counts()), shared(before), label); assert.equal(Object.keys(f.counts()).some(k => k.startsWith('member ')), name === 'contact', label + ': a send the address limit stopped counts as the member own, so the limit never shows');
       }
     }
     // site caps: the challenge and its per-contact counters exist, but nothing is delivered or counted site-wide
     for (const [scope, window, cap] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ...(kind === 'email' ? [['site:email', 'day', 90]] : [])]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
-      f = await fresh(); f.fill(scope, window, n); const r = await f.start(ip); if (through) { expect(r, 202); assert.equal(r.text, ok.text, label); } else capped(r, Math.max(end(window), clock + 60_000));
+      f = await fresh(); f.fill(scope, window, n); const r = expect(await f.start(ip), 202); assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length, label); // a full site is never told
       assert.equal(f.out(), through, label + ' ' + scope + ' ' + window + ' ' + n); assert.equal(f.counts()[scope + ' ' + window], cap - 1 + (n === cap ? 1 : through)); assert.equal(f.counts()['contact hour'], 1, label);
       assert.equal(Object.keys(f.counts()).filter(k => k.startsWith('site')).length, through ? (kind === 'email' ? 3 : 2) : 1, label);
     }
@@ -555,21 +556,21 @@ await t('a refused own-contact send says the same for a value someone else holds
   await same('three live', async ({ask}) => { for (let i = 0; i < 5; i++) await ask(i && 61_000); }, [202, 202, 202, 429, 429]);
   await same('five an hour', async ({h, ask}) => { for (let i = 0; i < 6; i++) { await ask(i && 210_000); // 3.5 minutes apart: never three inside one code lifetime
      h.sql.exec('UPDATE account_challenges SET used_at=1'); } }, [202, 202, 202, 202, 202, 429]);
-  for (const [scope, window, n] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ['site:email', 'day', 90]]) await same(scope + window, async ({h, ask}) => { fill(h, scope, window, n); await ask(); await ask(61_000); }, [429, 429]);
+  for (const [scope, window, n] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ['site:email', 'day', 90]]) await same(scope + window, async ({h, ask}) => { fill(h, scope, window, n); await ask(); await ask(61_000); }, [202, 202]);
   // The holder signs in with it: a free value, which nobody can sign in with, has no such history. The answers must still agree.
   const active = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); await ask(); };
   await same('the holder just asked for a code', active, [202]);
   const busy = async ({h, value, ask}) => { if (value === 'held@example.com') fill(h, 'contact:' + await W.authMac(h.env, 'contact', 'email:' + value), 'day', 10); await ask(); };
   await same('the holder used the day up', busy, [202]);
   const full = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); fill(h, 'site:all', 'day', 300); await ask(); };
-  await same('the holder is active and the site is full', full, [429]);
+  await same('the holder is active and the site is full', full, [202]);
 });
 // A full bucket belongs to its own day: the next day's bucket is empty, so the same send is accepted.
-await t('a full daily site bucket gives way to the next day: refused in the bucket it filled, accepted in the new one', async () => {
+await t('a full daily site bucket gives way to the next day: nothing sent in the bucket it filled, sent in the new one', async () => {
   const MID = Math.floor(T0 / DAY) * DAY + 12.5 * 36e5; clock = MID; sent.length = 0;
   const h = makeHost(), b = await h.as('dana'), ask = () => { h.sql.exec('UPDATE account_sessions SET checked_at=' + clock); return b.call('/api/account/contacts', {kind: 'email', value: 'free@example.com'}); };
   const bucket = Math.floor(clock / DAY) * DAY; h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES('site:email','day',?,90,?,?)").run(bucket, clock, bucket + 2 * DAY);
-  expect(await ask(), 429, 'too_many_requests'); assert.equal(sent.length, 0);
+  expect(await ask(), 202); assert.equal(sent.length, 0);
   clock = bucket + DAY + MIN; expect(await ask(), 202); assert.equal(sent.length, 1, 'the new day sends');
 });
 // The member's own count must outlive the challenge rows: housekeeping deletes a challenge ten minutes after it expired, but the
@@ -748,7 +749,7 @@ await t('a contact change started under a normal check cannot be finished under 
     if (late) h.beforeBatch = () => h.sql.prepare('UPDATE account_sessions SET checked_fallback=1').run();
     else { outages['no row'](h); clock += 2 * MIN; await fellBack(h, b); b.jar.set('__Host-mt_challenge', kept); }
     expect(await b.call('/api/account/contacts/verify', {kind: 'email', value, code}), 403, 'normal_check_required'); assert.equal(own(), before);
-    assert.equal(h.sql.prepare('SELECT used_at u FROM account_challenges WHERE id=?').get(kept.split('.')[0]).u, null);
+    assert.equal(h.sql.prepare('SELECT used_at u FROM account_challenges WHERE id=?').get(openChallenge(kept, h.env.FIELD_AUTH_SECRET).split('.')[0]).u, null);
   }
 });
 await t('an email-only Admin still adds a first phone, in and out of an outage; that session is never marked', async () => {

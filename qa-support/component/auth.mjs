@@ -1,3 +1,4 @@
+import {openChallenge} from '../challenge-cookie.mjs';
 import {readFileSync as read,readdirSync} from 'node:fs';
 import vm from 'node:vm';
 import {DatabaseSync} from 'node:sqlite';
@@ -242,8 +243,9 @@ const tokenOf=setCookie=>/^__Host-mt_session=([A-Za-z0-9_-]{43});/.exec(setCooki
 async function t(name,fn){try{await fn();checks++}catch(e){e.message='['+name+'] '+e.message;throw e}}
 const signIn=async(h,contactText='alice@example.com')=>{const b=new WBrowser(h);await b.start(contactText);const code=codeOf(sent.at(-1));const v=await b.verify(code);assert.equal(v.status,200);return{b,code,v}};
 const SESSION_RE=/^__Host-mt_session=[A-Za-z0-9_-]{43}; Max-Age=7776000; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
-const CHALLENGE_RE=/^__Host-mt_challenge=[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}; Max-Age=600; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
-const realCookie=(h,r)=>{const m=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(r.setCookies[0]||'');return m?h.n('SELECT count(*) n FROM account_challenges WHERE id=?',m[1]):0};
+const CHALLENGE_RE=/^__Host-mt_challenge=v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{128}; Max-Age=600; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
+const challengeId=(h,text)=>openChallenge(/__Host-mt_challenge=([^;]*)/.exec(text)?.[1],h.env.FIELD_AUTH_SECRET).split('.')[0];
+const realCookie=(h,r)=>{const id=challengeId(h,r.setCookies[0]||'');return id?h.n('SELECT count(*) n FROM account_challenges WHERE id=?',id):0};
 const sessionRequest=jar=>new Request('https://x.test/',{headers:{Cookie:cookieString(jar)}});
 
 await t('correct code signs in; cookies are Secure/HttpOnly/Lax; the email goes through Resend',async()=>{
@@ -297,7 +299,7 @@ await t('a code from another browser or contact is refused, and a forged cookie 
   clock=T0;sent.length=0;const h=wHost(),a=new WBrowser(h),b=new WBrowser(h);
   await a.start('alice@example.com');const codeA=codeOf(sent.at(-1));await b.start('bob@example.com');const codeB=codeOf(sent.at(-1));
   assert.equal((await b.verify(codeA)).status,401);assert.equal((await new WBrowser(h).verify(codeA)).status,401); // another challenge's code; no cookie at all
-  const idA=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(a.jar))[1];
+  const idA=challengeId(h,cookieString(a.jar));
   const forged=new WBrowser(h);forged.jar.set('__Host-mt_challenge',idA+'.'+'A'.repeat(43));
   for(let i=0;i<8;i++)assert.equal((await forged.verify(wrongOf(codeA))).status,401);
   assert.equal(h.n('SELECT attempts n FROM account_challenges WHERE id=?',idA),0);
@@ -328,7 +330,7 @@ await t('known and unknown contacts get equal status, body, header names, cookie
   assert.equal(shape(await k.verify('000000')),shape(await u.verify('000000')));
   // even a correct guess at an unknown contact's code signs nobody in
   const g=new WBrowser(h);await g.start('ghost2@example.com');
-  const id=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(g.jar))[1];
+  const id=challengeId(h,cookieString(g.jar));
   h.sql.prepare('UPDATE account_challenges SET code_mac=? WHERE id=?').run(await W.authMac(h.env,'code',id+':123456'),id);
   const gv=await g.verify('123456');assert.equal(gv.status,401);assert.deepEqual(gv.json,{error:'wrong_or_expired_code'});assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
   assert.deepEqual({...h.sql.prepare('SELECT used_at,verified_at,attempts FROM account_challenges WHERE id=?').get(id)},{used_at:null,verified_at:null,attempts:1},'an unknown challenge is never claimed');
@@ -339,7 +341,7 @@ await t('second send inside 60 s (rolling) delivers nothing: 59.999 s blocked, 6
     await k.start('alice@example.com');await u.start('nobody@example.com');
     clock+=dt;const k2=await k.start('alice@example.com'),u2=await u.start('nobody@example.com');
     assert.equal(sent.length,delivered?2:1,String(dt));assert.equal(k2.status,202);assert.deepEqual(k2.json,{sent:true});
-    assert.equal(shape(k2),shape(u2));assert.equal(k2.setCookies.length,delivered?1:0);
+    assert.equal(shape(k2),shape(u2));assert.equal(k2.setCookies.length,1);
   }
   // rolling: 0:59.5 then 1:00.4 is 0.9 s apart, so it is blocked although a fixed minute bucket would have rolled over
   clock=T0+59_500;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');clock=T0+60_400;await b.start('alice@example.com');assert.equal(sent.length,1);
@@ -523,7 +525,7 @@ await t('email delivery has a 10 s timeout and a failure never changes or leaks 
 });
 await t('no code, session value, challenge secret or provider key is stored or logged in plain text',async()=>{
   clock=T0;sent.length=0;seen.length=0;const h=wHost(),b=new WBrowser(h);
-  const s=await b.start('alice@example.com');const secret=/\.([A-Za-z0-9_-]{43});/.exec(s.setCookies[0])[1];const code=codeOf(sent.at(-1));
+  const s=await b.start('alice@example.com');const secret=openChallenge(/=([^;]*)/.exec(s.setCookies[0])[1],h.env.FIELD_AUTH_SECRET).split('.')[1];assert.match(secret,/^[A-Za-z0-9_-]{43}$/);const code=codeOf(sent.at(-1));
   const v=await b.verify(code);assert.equal(v.status,200);const session=tokenOf(v.setCookies.find(c=>SESSION_RE.test(c)));
   const dump=['account_members','account_contacts','account_challenges','account_send_counts','account_sessions','account_code_jobs','crew_invites'].map(tb=>JSON.stringify(h.sql.prepare('SELECT * FROM '+tb).all())).join('\n');
   assert.ok(!new RegExp('(?<![0-9])'+code+'(?![0-9])').test(dump),'code stored');
@@ -562,12 +564,13 @@ await t('delivery begins only after the reply is ready',async()=>{
     assert.deepEqual(order,['reply','fetch']);
   }finally{globalThis.fetch=fakeResend}
 });
-await t('a refused start gets a decoy challenge cookie only when the browser has none',async()=>{
+await t('a refused start looks like an accepted one, and keeps the code only for the same contact',async()=>{
   clock=T0;sent.length=0;const h=wHost();
   for(const contact of ['alice@example.com','nobody@example.com']){
     const first=new WBrowser(h);await first.start(contact);
     const live=cookieString(first.jar);
-    const again=await first.start(contact);assert.equal(again.status,202);assert.equal(again.setCookies.length,0);assert.equal(cookieString(first.jar),live,'a live challenge cookie is never overwritten');
+    const again=await first.start(contact);assert.equal(again.status,202);assert.equal(again.setCookies.length,1);assert.match(again.setCookies[0],CHALLENGE_RE);assert.notEqual(cookieString(first.jar),live,'sealed afresh');assert.equal(challengeId(h,cookieString(first.jar)),challengeId(h,live),'the live challenge is kept');
+    const known=new WBrowser(h);await known.start('dan@example.com');const other=await known.start(contact);assert.equal(shape(other),shape(again),'a browser holding another contact code gets the same reply');assert.equal(realCookie(h,other),0,'and loses that code, as it would if the send were accepted');
     const fresh=new WBrowser(h),refused=await fresh.start(contact);
     assert.equal(refused.status,202);assert.deepEqual(refused.json,{sent:true});assert.equal(refused.setCookies.length,1);assert.match(refused.setCookies[0],CHALLENGE_RE);
     assert.equal(realCookie(h,refused),0,'the decoy is not a stored challenge');
@@ -731,7 +734,7 @@ await t('first Admin works while ordinary members already exist, and still needs
   // every other address, known or not, stays what it was
   const a=await signIn(h,'alice@example.com');assert.equal(admins(h),0);assert.equal(h.n("SELECT count(*) n FROM account_members WHERE owner_bootstrap=1"),0);
   const stranger=new WBrowser(h);await stranger.start('stranger@example.com');
-  const id=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(stranger.jar))[1];
+  const id=challengeId(h,cookieString(stranger.jar));
   // even with delivery forced on and a code that matches, a challenge for another address makes nobody Admin
   h.sql.prepare("UPDATE account_challenges SET deliver=1,code_mac=? WHERE id=?").run(await W.authMac(h.env,'code',id+':123456'),id);
   assert.equal((await stranger.verify('123456')).status,401);assert.equal(admins(h),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);

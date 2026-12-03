@@ -1,4 +1,5 @@
 // Replacing a lost Admin contact, through the built Worker (run `npm run build` first).
+import {openChallenge} from '../challenge-cookie.mjs';
 import {readFileSync as read, readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
@@ -91,7 +92,7 @@ class Browser {
     let json = null; try { json = JSON.parse(text); } catch {}
     return {status: res.status, json, text, cookies, error: json?.error};
   }
-  get challenge() { return this.jar.get('__Host-mt_challenge')?.split('.')[0]; }
+  get challenge() { return openChallenge(this.jar.get('__Host-mt_challenge'), this.h.env.FIELD_AUTH_SECRET).split('.')[0] || undefined; }
   async setCode(code = '135790') { this.h.sql.prepare('UPDATE account_challenges SET code_mac=? WHERE id=?').run(await W.authMac(this.h.env, 'code', this.challenge + ':' + code), this.challenge); return code; }
   twin() { const x = new Browser(this.h); x.jar = new Map(this.jar); x.sessionId = this.sessionId; return x; }
 }
@@ -933,7 +934,7 @@ await t('both code sends use the existing limits: 60 seconds, five an hour, thre
   for (let i = 0; i < 8; i++) { clock += 211_000; await c.call(R + '/new-code', {}); // 3.5 minutes apart: a member's own requests count for the whole ten minutes, used or not
     g.sql.exec("UPDATE account_challenges SET used_at=1 WHERE purpose='recovery_new'"); } assert.equal(m(), 5, 'five an hour on the new contact');
   clock = T0; mail = []; const k = makeHost(), d = await k.as('ava'); k.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES('site:all','hour',?,60,1,?)").run(Math.floor(T0 / HOUR) * HOUR, END);
-  assert.equal(expect(await d.call(R + '/code', {kind: 'phone'}), 429, 'too_many_requests').json.retryAt, new Date(T0 + HOUR).toISOString()); assert.equal(mail.length, 0, 'site cap');
+  expect(await d.call(R + '/code', {kind: 'phone'}), 202); assert.equal(mail.length, 0, 'site cap: nothing sent, nothing told');
   // The new contact held by someone else by now, or its holder asking for codes: the same answers as a free one.
   const seen = []; for (const held of [false, true]) { clock = T0; const x = makeHost(), y = await opened(x); clock = DUE; await proof(y); if (held) { x.person('late', 'driver', {phone: stored.phone}); await new Browser(x).call('/api/auth/start', {contact: NEW.phone}); }
     const r = await y.call(R + '/new-code', {}); seen.push(r.status + r.text); }

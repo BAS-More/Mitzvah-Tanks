@@ -174,6 +174,19 @@ function authCookie(name, value, maxAge) {
   return name + '=' + value + '; Max-Age=' + maxAge + authCookieFlags;
 }
 
+// The challenge cookie holds "id.secret", sealed with a fresh random IV each time.
+async function authChallengeSet(env, id, secret) {
+  return authCookie(authChallengeCookie, await authSeal(env, id + '.' + secret), authCodeMs / 1000);
+}
+
+// [id, secret] from this browser's challenge cookie, or null. A plain "id.secret" (a cookie from before sealing) still opens.
+async function authChallengeParts(request, env) {
+  let value = authCookieValue(request, authChallengeCookie) || '';
+  if (value.startsWith('v1.')) value = await authOpen(env, value).catch(() => '');
+  const match = authChallengePattern.exec(value);
+  return match ? [match[1], match[2]] : null;
+}
+
 function authReply(body, status, cookies = []) {
   const response = json(body, status);
   for (const cookie of cookies) response.headers.append('Set-Cookie', cookie);
@@ -312,9 +325,7 @@ function authOwnOk(q, d) {
   const scope = 'member:' + d.memberMac;
   const since = ms => "(SELECT COALESCE(SUM(count),0) FROM account_send_counts WHERE scope=" + q(scope) + " AND window='minute' AND bucket>" + q(d.now - ms) + ')';
   const total = (window, bucket) => '(SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0))';
-  // The address limit does not depend on the contact, but a request it refuses is not one of the member's own: it is not recorded.
-  const address = () => d.addressMac ? ' AND (SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q('addr:' + d.addressMac) + " AND window='hour' AND bucket=" + q(d.hourBucket) + '),0))<' + q(authAddressHourMax) : '';
-  return since(authResendMs) + '=0 AND ' + since(authCodeMs) + '<' + q(authLiveMax) + ' AND ' + total('hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + total('day', d.dayBucket) + '<' + q(authDayMax) + address();
+  return since(authResendMs) + '=0 AND ' + since(authCodeMs) + '<' + q(authLiveMax) + ' AND ' + total('hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + total('day', d.dayBucket) + '<' + q(authDayMax);
 }
 
 // One batch (one transaction) holds every limit check and write, so concurrent requests
@@ -323,7 +334,7 @@ function authOwnOk(q, d) {
 // and the site counters only if a delivery was reserved (a known contact, under the site caps).
 // Known and unknown contacts run the same statements, differing only in bound values.
 // A signed-in member's own-contact request is the exception to "only if inserted": it is recorded under the member's own
-// 'member:' scope whenever their own limits and the address limit pass, even if the shared limits then make no challenge.
+// 'member:' scope whenever their own limits pass, even if the shared limits then make no challenge.
 function authStartStatements(env, d) {
   const params = [];
   const q = value => { params.push(value); return '?'; };
@@ -362,7 +373,6 @@ function authStartStatements(env, d) {
       .bind(own, window, bucket, d.now, bucket + lifetime + authHourMs);
     statements.push(marked('hour', d.hourBucket, authHourMs), marked('day', d.dayBucket, authDayMs));
   }
-  // After the member's own rows: their check of the address limit must see the count the challenge insert saw.
   if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
@@ -374,8 +384,9 @@ function authStartStatements(env, d) {
 // same batch, just before authStartStatements, from the same limits. An own verified contact (check, recovery) is judged by
 // its own counts. A new contact value may be another person's, so its per-contact limits are judged only by codes this member
 // asked for, counted per member and contact for the whole hour and day (the challenge rows are cleaned up long before):
-// what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address
-// and site limits do not depend on the contact. A send refused only by other people's use keeps the plain reply.
+// what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address and site
+// limits are never told: those counters move only for a send that was really made, so a member watching one fill up could tell
+// whether a contact belongs to someone, or was asked for lately. A send stopped only by them keeps the plain reply.
 function authLimitStatement(env, d) {
   const params = [];
   const q = value => { params.push(value); return '?'; };
@@ -386,18 +397,13 @@ function authLimitStatement(env, d) {
   const own = () => ' FROM account_send_counts WHERE scope=' + q('member:' + d.memberMac) + " AND window='minute'";
   const used = (window, bucket, max, until) => full((mine ? 'member:' + d.memberMac : 'contact:' + d.contactMac), window, bucket, max, until);
   const hourEnd = d.hourBucket + authHourMs, dayEnd = d.dayBucket + authDayMs;
-  // A send stopped by a site limit still starts the 60 seconds.
-  const site = end => Math.max(end, d.now + authResendMs);
   const times = [
     mine ? 'COALESCE((SELECT max(bucket)+' + q(authResendMs) + own() + ' AND bucket>' + q(d.now - authResendMs) + '),0)'
       : 'COALESCE((SELECT max(created_at)+' + q(authResendMs) + rows() + ' AND created_at>' + q(d.now - authResendMs) + '),0)',
     mine ? 'COALESCE((SELECT bucket+' + q(authCodeMs) + own() + ' AND bucket>' + q(d.now - authCodeMs) + ' ORDER BY bucket DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)'
       : 'COALESCE((SELECT expires_at' + rows() + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)',
-    used('hour', d.hourBucket, authHourMax, hourEnd), used('day', d.dayBucket, authDayMax, dayEnd),
-    full('site:all', 'hour', d.hourBucket, authSiteHourMax, site(hourEnd)), full('site:all', 'day', d.dayBucket, authSiteDayMax, site(dayEnd))
+    used('hour', d.hourBucket, authHourMax, hourEnd), used('day', d.dayBucket, authDayMax, dayEnd)
   ];
-  if (d.contact.kind === 'email') times.push(full('site:email', 'day', d.dayBucket, authSiteEmailDayMax, site(dayEnd)));
-  if (d.addressMac) times.push(full('addr:' + d.addressMac, 'hour', d.hourBucket, authAddressHourMax, hourEnd));
   const sql = 'SELECT max(' + times.join(',') + ') AS retry_at';
   return env.DB.prepare(sql).bind(...params);
 }
@@ -441,26 +447,26 @@ async function authSendCode(request, env, ctx, d) {
     job: await authJobDraft(env, contact, id, code)
   };
   const signedIn = d.sessionId ? [authLimitStatement(env, send)] : [];
+  // Read on every send, refused or not, so the two do the same work.
+  const parts = await authChallengeParts(request, env), held = await authOwnChallenge(request, env);
   const results = await env.DB.batch([...signedIn, ...authStartStatements(env, send)]);
   // Signed in: a refusal is said, with the time, and any challenge this browser holds is kept.
   const retryAt = signedIn.length ? results[0].results?.[0]?.retry_at : 0;
   if (retryAt) return authReply({error: 'too_many_requests', retryAt: new Date(retryAt).toISOString()}, 429);
   const saved = results[signedIn.length].results?.[0];
-  // Refused by a limit: the same reply. A browser with no challenge cookie gets a decoy of the
-  // same shape (it never matches a stored challenge); one that has a cookie keeps its live one.
+  // Refused by a limit: the same reply, and always a cookie. A browser that already holds a challenge for this contact keeps it, so
+  // a double click does not lose the code on its way; otherwise it gets a decoy that matches no stored challenge, just as an
+  // accepted send would replace what it held. The cookie is sealed afresh every time, so the three cannot be told apart.
   if (!saved) {
-    // Anonymous: a browser that already holds a challenge keeps it (a double click must not replace a live one), so a refused send
-    // shows as "no Set-Cookie" there: a known signal that someone asked for this contact recently. A signed-in own-contact request
-    // (memberMac) always gets the decoy, so its reply looks exactly like an accepted one.
-    const decoy = authCookieValue(request, authChallengeCookie) && !send.memberMac ? [] : [authCookie(authChallengeCookie, crypto.randomUUID() + '.' + authRandomToken(), authCodeMs / 1000)];
-    return authReply({sent: true}, 202, decoy);
+    const keep = held && held.contact_mac === send.contactMac;
+    return authReply({sent: true}, 202, [await authChallengeSet(env, ...(keep ? parts : [crypto.randomUUID(), authRandomToken()]))]);
   }
   if (saved.deliver === 1) {
     // After the reply: a macrotask, so the reply is built and returned before any outbound work starts.
     if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(new Promise(resolve => setTimeout(resolve, 0)).then(() => authDeliver(env, contact, code, id)));
     else await authDeliver(env, contact, code, id);
   }
-  return authReply({sent: true}, 202, [authCookie(authChallengeCookie, id + '.' + secret, authCodeMs / 1000)]);
+  return authReply({sent: true}, 202, [await authChallengeSet(env, id, secret)]);
 }
 
 async function authVerify(request, env) {
@@ -468,9 +474,9 @@ async function authVerify(request, env) {
   const parsed = await authBody(request);
   if (!parsed.value || typeof parsed.value.code !== 'string' || parsed.value.code.length > 64) return json({error: 'invalid_request'}, parsed.status || 400);
   const wrong = () => json({error: 'wrong_or_expired_code'}, 401);
-  const match = authChallengePattern.exec(authCookieValue(request, authChallengeCookie) || '');
-  if (!match) return wrong();
-  const [, id, secret] = match;
+  const parts = await authChallengeParts(request, env);
+  if (!parts) return wrong();
+  const [id, secret] = parts;
   const code = parsed.value.code.replace(/\s+/g, '');
   const now = Date.now();
   const [browserMac, codeMac, row] = await Promise.all([
@@ -795,10 +801,10 @@ function authClaimSession(env, challengeId, contactValue, tokenHash, now) {
 
 // The challenge this browser's cookie opens, or null. Without the cookie's secret nothing is touched.
 async function authOwnChallenge(request, env) {
-  const match = authChallengePattern.exec(authCookieValue(request, authChallengeCookie) || '');
-  if (!match) return null;
-  const browserMac = await authMac(env, 'browser', match[2]);
-  const row = await env.DB.prepare('SELECT id,purpose,contact_kind,contact_mac,member_id,invite_id,session_id,browser_mac,code_mac,expires_at,used_at,verified_at FROM account_challenges WHERE id=?').bind(match[1]).first();
+  const parts = await authChallengeParts(request, env);
+  if (!parts) return null;
+  const browserMac = await authMac(env, 'browser', parts[1]);
+  const row = await env.DB.prepare('SELECT id,purpose,contact_kind,contact_mac,member_id,invite_id,session_id,browser_mac,code_mac,expires_at,used_at,verified_at FROM account_challenges WHERE id=?').bind(parts[0]).first();
   return row && authEqual(row.browser_mac, browserMac) ? row : null;
 }
 

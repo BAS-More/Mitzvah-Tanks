@@ -203,7 +203,7 @@ function accountSignInEntry(message = '', focusNotice = false) {
 function accountSignInCodeStep() {
   const phone = !accountSignInContact.includes('@') && !accountSignInLink; // a contact link may be for either kind
   document.getElementById('signin-body').innerHTML =
-    '<form id="signin-verify"><p>We sent a code if that number or email has access.</p>' +
+    '<form id="signin-verify"><p>We sent a code if that number or email has access. No code after a few minutes? Wait, then send again.</p>' +
     '<label>6-digit code<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
     '<div class="actions"><button class="primary" type="submit">Sign in</button></div><p class="message" id="signin-status" role="status"></p></form>' +
     '<p class="signin-more"><span id="signin-resend-note"></span> <button type="button" class="quiet" data-signin-resend>Send code again</button> ' +
@@ -314,7 +314,7 @@ function accountSignInCheckPrompt() {
       const back = focusKeeper();
       try {
         const reply = await accountSignInCheckRequest('start');
-        dialog.querySelector('#check-intro').textContent = 'This change needs a fresh code.' + (reply.status === 429 ? '' : reply.body.fallback === 'whatsapp_unavailable' ? ' WhatsApp is unavailable, so we are sending the code to your saved email.' : ' We are sending one to your saved phone or email.');
+        dialog.querySelector('#check-intro').textContent = 'This change needs a fresh code.' + (reply.status === 429 ? '' : reply.body.fallback === 'whatsapp_unavailable' ? ' WhatsApp is unavailable, so we are sending the code to your saved email.' : ' We are sending one to your saved phone or email.') + (reply.ok ? ' No code after a few minutes? Wait, then send again.' : '');
         status.textContent = reply.ok ? '' : accountSignInUnknown(reply.status, reply.body.error) ? accountSignInUnclear('a code was sent') : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.', reply.body.retryAt);
       } catch (err) { status.textContent = accountSignInLost(err, 'a code was sent'); }
       stop(); stop = accountSignInCountdown(note, resend);
@@ -429,7 +429,7 @@ async function accountSignInAddContact(form) {
   const problem = await accountSignInContactAsk(kind, value);
   if (problem === null || !form.isConnected) return;
   if (problem) { accountSignInContactSay(form, problem); button.disabled = false; back(form.elements.value); return; }
-  form.innerHTML = '<p>' + (replacing ? 'Replacing your ' + kind + ' signs you out everywhere once it is confirmed. ' : '') + 'We sent a code if that value can be added.</p>' +
+  form.innerHTML = '<p>' + (replacing ? 'Replacing your ' + kind + ' signs you out everywhere once it is confirmed. ' : '') + 'We sent a code if that value can be added. No code after a few minutes? Wait, then send again.</p>' +
     '<label>6-digit code sent to the new contact<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
     '<div class="actions"><button type="submit">Verify contact</button><button type="button" data-contact-cancel>Cancel</button></div><p class="message" role="status" data-contact-status></p>' +
     '<p><span data-contact-note></span> <button type="button" class="quiet" data-contact-resend>Send code again</button></p>';
