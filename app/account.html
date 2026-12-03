@@ -29,7 +29,7 @@ dialog{border:1px solid var(--line);border-radius:12px;padding:1.25rem;width:min
 const roles={admin:'Admin',organiser:'Organiser',driver:'Driver',bochur:'Bochur'};
 const main=document.getElementById('main');
 let account=null,members=[],sessionRead=0,membersRead=0,sessionReading=0;
-let unreadAccount=null; // who was signed in when the session could last be read, while it cannot be read
+let lastAccount=null,sessionUnread=false; // who the last readable session was for; true while someone was signed in but the session cannot be read
 const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function field(label,html){return '<label>'+e(label)+html+'</label>'}
 // After the page body is replaced: name the page in the title and move focus to its heading, so a keyboard or screen reader user starts at the top.
@@ -169,6 +169,12 @@ function renderHome(){
   loadFieldHome();
   if(r==='admin'){loadMembers();if(location.hash==='#members')document.getElementById('members-heading')?.scrollIntoView()}
 }
+// Every way a session ends comes here. lastAccount stays: whoever signs in next is compared with it.
+function accountSessionOver(){
+  if(typeof fieldOfflineLock==='function')fieldOfflineLock();
+  sessionRead++;sessionUnread=false;account=null;members=[];membersRead++;
+  forgetAccountPositions();accountInviteForgetAdmin();accountRecoveryForget();
+}
 async function loadSession(onlyChanges=false){
   const key=++sessionRead;
   sessionReading++;
@@ -176,10 +182,9 @@ async function loadSession(onlyChanges=false){
     const writes=accountRecoveryWrites;
     const result=await api('session',{limit:accountSignInTimeoutMs});if(key!==sessionRead)return;
     if(!result.account)throw new Error('unreadable'); // nobody signed in is a 401
-    const previous=account,before=previous||unreadAccount;
-    unreadAccount=null;
-    account=result.account;accountSignInOver=false;accountSignInDropDialogs(account.id);
-    const changed=previous&&(previous.subject!==account?.subject||(previous.role==='admin'&&(account?.role!=='admin'||account.status!=='active')));
+    const previous=account,before=previous||lastAccount;
+    account=lastAccount=result.account;sessionUnread=false;accountSignInOver=false;accountSignInDropDialogs(account.id);
+    const changed=before&&(before.subject!==account.subject||(before.role==='admin'&&(account.role!=='admin'||account.status!=='active')));
     if(changed)accountRecoveryForget(); // before the new person's own request is taken in
     if(changed||writes===accountRecoveryWrites)accountRecoverySeen(account.role==='admin'?(result.recovery||null):null); // not what was read before a request changed it
     if(before&&(before.id!==account.id||account.status!=='active'||before.role!==account.role))fieldOfflineLock();
@@ -190,10 +195,13 @@ async function loadSession(onlyChanges=false){
     if(account?.status==='active'&&Object.hasOwn(roles,account.role))renderHome();else renderAccess();
   }catch(err){
     if(key!==sessionRead)return;
-    if(err.status===401||err.status===403){fieldOfflineLock();unreadAccount=null}else unreadAccount=account||unreadAccount; // a read that failed says nothing about who is signed in
-    members=[];membersRead++;account=null;forgetAccountPositions();accountInviteForgetAdmin();accountRecoveryForget();
+    const shown=!account&&!!main.querySelector('[data-refresh]'); // this failure is on screen already
+    if(err.status===401||err.status===403)accountSessionOver();
+    else{ // says nothing about who is signed in: links, drafts and answers on their way stay for the same person
+      sessionUnread=sessionUnread||!!account;members=[];membersRead++;account=null;forgetAccountPositions();
+    }
     if(err.status===401&&location.pathname.replace(/\/$/,'')==='/join'){signout(false);accountInviteJoin(null)}
-    else if(err.status===401)renderAccess();else renderFailure();
+    else if(err.status===401)renderAccess();else if(!(onlyChanges&&shown))renderFailure();
   }finally{sessionReading--}
 }
 main.addEventListener('click',async event=>{
@@ -207,7 +215,7 @@ main.addEventListener('input',event=>{if(event.target.id==='member-search')membe
 main.addEventListener('change',event=>{if(event.target.id==='member-filter')memberRows()});
 window.addEventListener('hashchange',()=>{if(account?.status==='active'&&location.pathname.startsWith('/home/'))renderHome()});
 window.addEventListener('pageshow',event=>{if(event.persisted)loadSession()});
-function recheckAccess(){if(document.visibilityState==='visible'&&account)loadSession(true)}
+function recheckAccess(){if(document.visibilityState==='visible'&&(account||sessionUnread))loadSession(true)}
 window.addEventListener('focus',recheckAccess);
 document.addEventListener('visibilitychange',recheckAccess);
 window.setInterval(()=>{if(!sessionReading)recheckAccess()},30000); // a read on its way ends by itself at the limit

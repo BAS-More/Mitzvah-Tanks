@@ -54,10 +54,12 @@ const accountRecoveryTable = {
     wrong_or_expired_code: ['That code is wrong or has expired. Check it, or send a new code.', 'stay']
   },
   code: {
+    unknown: ['The workspace is unavailable, so it is not known whether a code was sent. If no code arrives within a minute, try again.', 'stay'],
     too_many_requests: [ctx => accountSignInLimit(ctx.retryAt), 'stay'],
     network: ['Could not reach the workspace, so it is not known whether a code was sent. Check your connection. If no code arrives within a minute, try again.', 'stay']
   },
   check: {
+    unknown: ['The workspace is unavailable, so it is not known whether the code was accepted. Try again. If it is refused, send a new code.', 'stay'],
     network: ['Could not reach the workspace, so it is not known whether the code was accepted. Check your connection and try again. If it is refused, send a new code.', 'stay']
   },
   start: {
@@ -73,6 +75,7 @@ const accountRecoveryTable = {
     network: ['Could not reach the workspace. Check your connection. We could not confirm whether the request started.', 'read']
   },
   newCode: {
+    unknown: ['The workspace is unavailable, so it is not known whether a code was sent. If no code arrives within a minute, try again.', 'stay'],
     too_many_requests: [ctx => accountSignInLimit(ctx.retryAt), 'stay'],
     no_open_request: [accountRecoveryClosed, 'closed'],
     too_early: [ctx => 'It is not time yet. This request can be completed from ' + (ctx.open ? accountRecoveryWhen(ctx.open.readyAt) : 'later') + '.', 'wait'],
@@ -363,10 +366,7 @@ function accountRecoveryField(flow) {
   return document.querySelector(flow.step === 'new' ? '[data-recovery-form] [name=value]' : flow.step === 'code' || flow.step === 'newcode' ? '[data-recovery-form] [name=code]' : '[data-recovery-send]');
 }
 function accountRecoverySignedOut() {
-  accountRecoveryForget();
-  account = null;
-  signout(false);
-  accountSignInRender({message: accountSignInTexts.sign_in_required});
+  accountSignInEnd(accountSignInTexts.sign_in_required);
 }
 // What the person sees when a request ended or cannot go on. Their own action: focus the plain text. Otherwise it is announced once.
 function accountRecoveryTell(where, text, {focus = true} = {}) {
