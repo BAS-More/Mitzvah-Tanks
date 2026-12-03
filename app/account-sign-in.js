@@ -159,7 +159,8 @@ async function accountSignInRequestCode(contact) {
   if (reply.ok) return '';
   if (accountSignInWhatsAppDown(reply)) return accountSignInWhatsAppText;
   if (reply.body.error === 'email_unavailable') return accountSignInTexts.email_unavailable;
-  if (reply.body.error === 'invalid_contact' || reply.body.error === 'invalid_link') return accountSignInLink ? 'That link is not valid any more. Ask your Admin for a new one.' : 'Enter a phone number (04… or starting with +) or an email address.';
+  if (reply.body.error === 'invalid_link') return 'That link is not valid any more. Ask your Admin for a new one.';
+  if (reply.body.error === 'invalid_contact') return 'Enter a phone number (04… or starting with +) or an email address.';
   if (reply.status === 400 && !reply.body.error) return 'Enter a phone number (04… or starting with +) or an email address.';
   return 'Sign-in is unavailable. Try again later.';
 }

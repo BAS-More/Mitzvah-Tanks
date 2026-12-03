@@ -156,6 +156,69 @@ def defect_scenarios(browser):
     after=raw(pg);assert json.loads(after[slot('61400000066')])=={'alias':slot(EM)} and 'salt' in json.loads(after[slot(EM)])
     unlock_as(pg,A,'0400 000 066',P1)
     ctx.close()
+    # ---- Round 2: the member's own copies are found wherever they sit, and merged, never overwritten ----
+    E1,E2,PH='old1@example.invalid','new2@example.invalid','61400000071'
+    def posted(pg,member,login,phrase,ids):
+        state['posts'].clear();unlock_as(pg,member,login,phrase);expect(pg.locator('#offline-message')).to_contain_text('action(s) confirmed')
+        assert sorted(b['requestId'] for b in state['posts'])==sorted(ids),state['posts']
+    # A1 (critical). Phone copy with a queued action for this shift, a second own copy under E2, then save with [E2, phone]: refused, nothing changes.
+    ctx,pg=new_page()
+    save_as(pg,A,[PH],P1);queue_for(pg,A,PH,P1);pg.goto(url);seed(pg,E2,A,P1,{'other':card('other')},{});before=raw(pg)
+    note=save_as(pg,A,[E2,PH],P1);assert 'Resolve the queued action' in note,note;assert raw(pg)==before,'byte-identical records'
+    state['posts'].clear();unlock_as(pg,A,PH,P1);expect(pg.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert len(state['posts'])==1
+    ctx.close()
+    # A2. Same, but the unsent action is for another card: the copies are combined in one step and either contact opens it with the action.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,PH,A,P1,{'other':card('other')},pending(A,'other','r-a2'));seed(pg,E2,A,P1,{'third':card('third')},{});before=raw(pg)
+    note=save_as(pg,A,[E2,PH],P1);assert 'combined' in note,note
+    after=raw(pg);assert json.loads(after[slot(PH)])=={'alias':slot(E2)} and 'salt' in json.loads(after[slot(E2)]) and len(after)==2,after.keys()
+    posted(pg,A,PH,P1,['r-a2']);ctx.close()
+    # B1 (finding 6). The only contact was replaced: the old copy is found by passphrase and moved. A queued action for this shift stops the save first.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'shift1':card()},pending(A,'shift1','r-b1'));before=raw(pg)
+    note=save_as(pg,A,[E2],P1);assert 'Resolve the queued action' in note,note;assert raw(pg)==before
+    ctx.close()
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'other':card('other')},pending(A,'other','r-b1b'))
+    note=save_as(pg,A,[E2],P1);assert 'moved' in note.lower(),note
+    after=raw(pg);assert slot(E1) not in after and 'salt' in json.loads(after[slot(E2)]) and len(after)==1,after.keys()
+    open_copy(pg,A,E1,P1);pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('No saved cards')
+    posted(pg,A,E2,P1,['r-b1b']);ctx.close()
+    # B2. Old format (email-only slot) whose email was replaced by a phone: found, moved, old slot freed, action sent from the new contact.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,'oldformat@example.invalid',A,P1,{'other':card('other')},pending(A,'other','r-b2'))
+    note=save_as(pg,A,[PH],P1);assert 'moved' in note.lower(),note
+    after=raw(pg);assert slot('oldformat@example.invalid') not in after and 'salt' in json.loads(after[slot(PH)]),after.keys()
+    posted(pg,A,'0400 000 071',P1,['r-b2']);ctx.close()
+    # C. Two copies each with a different unsent action: both survive the merge.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'p1':card('p1')},pending(A,'p1','r-c1'));seed(pg,E2,A,P1,{'p2':card('p2')},pending(A,'p2','r-c2'))
+    note=save_as(pg,A,[E2,PH],P1);assert 'combined' in note,note
+    after=raw(pg);assert slot(E1) not in after and json.loads(after[slot(PH)])=={'alias':slot(E2)},after.keys()
+    posted(pg,A,PH,P1,['r-c1','r-c2']);ctx.close()
+    # D. A pending action for the same card in both copies cannot be merged: refused, records byte-identical.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'p1':card('p1')},pending(A,'p1','r-d1'));seed(pg,E2,A,P1,{'p1':card('p1')},pending(A,'p1','r-d2'));before=raw(pg)
+    note=save_as(pg,A,[E2,PH],P1);assert 'cannot be combined' in note,note;assert raw(pg)==before
+    ctx.close()
+    # E. Another member's copy with the same passphrase, and one with a different passphrase, are never touched or mentioned.
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,'foreign1@example.invalid',B,P1,{'f':card('f')},pending(B,'f','r-f1'));seed(pg,'foreign2@example.invalid',B,P2,{'f':card('f')},{});seed(pg,E1,A,P1,{'other':card('other')},{})
+    before=raw(pg);note=save_as(pg,A,[E2],P1);assert 'moved' in note.lower() and 'foreign' not in note.lower() and 'another' not in note.lower(),note
+    after=raw(pg);same(before,after,[slot('foreign1@example.invalid'),slot('foreign2@example.invalid')]);assert slot(E1) not in after
+    ctx.close()
+    # F. A second tab changes a slot between the read and the transaction: nothing is written.
+    ctx,pg=new_page();pg.goto(url);seed(pg,E1,A,P1,{'other':card('other')},pending(A,'other','r-f'));before=raw(pg)
+    state['actor']=A;CONTACTS[A['id']]=verified(E2)
+    pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1)
+    pg.evaluate('''(slotKey)=>{const f=window.fetch;let armed=false;window.fetch=async(u,o)=>{const s=String(u);
+      if(s.includes('/api/account/contacts'))armed=true;
+      if(armed&&s.includes('/api/account/session')){armed=false;await new Promise(ok=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);r.onsuccess=()=>{const tx=r.result.transaction('vaults','readwrite');tx.objectStore('vaults').put({alias:'elsewhere'},slotKey);tx.oncomplete=ok}})}
+      return f(u,o)}}''',slot(E2))
+    pg.get_by_role('button',name='Save on this device').click();feedback=pg.locator('[data-offline-feedback]');expect(feedback).to_have_text(re.compile(r'\S'))
+    assert 'changed in another tab' in feedback.inner_text(),feedback.inner_text()
+    after=raw(pg);expected=dict(before);expected[slot(E2)]=json.dumps({'alias':'elsewhere'},separators=(',',':'));assert after==expected,(after.keys(),expected.keys())
+    ctx.close()
     # 5. Two tabs save the same member's copy at once: one copy results and either contact opens it.
     ctx,pg=new_page();pg2=ctx.new_page();pg2.set_default_timeout(20000);state['actor']=A;CONTACTS[A['id']]=verified('61400000011',X)
     for page in (pg,pg2):page.goto(url);page.get_by_text('Save a private offline shift card').click();page.get_by_label('Device passphrase').fill(P1)

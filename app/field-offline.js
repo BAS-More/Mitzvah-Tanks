@@ -79,6 +79,14 @@ const fieldOffline = (() => {
       tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Could not update the device copy.'));
     });
   }
+  // Every key and record of the store, read in one transaction.
+  async function allEntries() {
+    const db=await database();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('vaults'),table=tx.objectStore('vaults'),keys=table.getAllKeys(),values=table.getAll();
+      tx.oncomplete=()=>resolve(keys.result.map((k,i)=>[k,values.result[i]]));tx.onerror=()=>reject(tx.error);
+    });
+  }
   const sameRecord = value => JSON.stringify(value ?? null);
   // The whole save (new or moved primary, alias slots, slots to free) is one transaction. Every slot it looked at must be
   // byte-identical to what was read before sealing, or nothing is written: an interruption or a second tab can never lose
@@ -149,57 +157,80 @@ const fieldOffline = (() => {
     const contacts=[...new Set(await verifiedContacts())],entries=[];
     for(const value of contacts){const id=await slot(value);if(!entries.some(x=>x.id===id))entries.push({value,id});}
     const ids=entries.map(x=>x.id),seen={},vaults=new Map();
-    const look=async id=>{const record=await read(id);seen[id]=sameRecord(record);return record;};
-    // Open each occupied vault with this passphrase. A copy is this member's only if it opens and its sealed member id matches.
-    const classify=async(id,record)=>{
+    // One consistent read of the whole store. Every slot this save depends on or writes is noted in `seen`, and persist
+    // refuses to write unless each of them is still byte-identical.
+    const snapshot=new Map(await allEntries());
+    const note=id=>{seen[id]=sameRecord(snapshot.get(id));};
+    // A copy is this member's only if it opens with this passphrase AND its sealed member id matches. Copies that do not
+    // open, or belong to someone else, are never written, moved, deleted or mentioned unless they sit in one of the
+    // member's current contact slots.
+    const classify=async id=>{
       if(!vaults.has(id)){
-        let result={state:'unopened'};
-        if(record.salt){try{const key=await derive(password,record.salt),vault=await open(key,record);result={state:vault.memberId===actor.id?'own':'foreign',key,vault};}catch{}}
+        const record=snapshot.get(id);let result={state:'unopened'};
+        if(record?.salt){try{const key=await derive(password,record.salt),vault=await open(key,record);result={state:vault.memberId===actor.id?'own':'foreign',key,vault};}catch{}}
         vaults.set(id,{id,record,...result});
       }
       return vaults.get(id);
     };
+    const owned=[];
+    for(const [id,record] of snapshot){if(record?.salt&&!record.alias){const v=await classify(id);if(v.state==='own')owned.push(v);}}
     const infos=[];
     for(const id of ids){
-      const record=await look(id);
+      const record=snapshot.get(id);note(id);
       if(!record){infos.push({id,state:'free'});continue;}
       if(record.alias){
-        const target=await look(record.alias);
+        const target=snapshot.get(record.alias);note(record.alias);
         if(!target||target.alias||!target.salt){infos.push({id,state:'free'});continue;} // a dangling alias counts as free (rechecked in the transaction)
-        infos.push({id,vault:await classify(record.alias,target)});
-      }else infos.push({id,vault:await classify(id,record)});
+        infos.push({id,vault:await classify(record.alias)});
+      }else infos.push({id,vault:await classify(id)});
     }
     const state=info=>info.state||info.vault.state,isFree=info=>info.state==='free';
-    const own=infos.find(i=>state(i)==='own')?.vault||null;
-    if(!own&&!separate&&infos.some(i=>state(i)==='unopened'))
+    if(!owned.length&&!separate&&infos.some(i=>state(i)==='unopened'))
       throw conflict('A saved copy on this device already uses one of your contacts. It may be yours, saved with a different passphrase. Enter that passphrase to refresh it, or create a separate copy.');
-    let primary;
-    if(own){
-      if(ids.includes(own.id))primary=own.id;
-      else{const spot=infos.find(i=>isFree(i)||state(i)==='own');if(!spot)throw Error('None of your current contacts has a free slot for this copy, so it stays where it is. Nothing was changed.');primary=spot.id;}
+    // Every unsent action of every copy of this member blocks a refresh of that card; two copies with an action for the
+    // same card cannot be combined. Both refuse before anything is written.
+    const owners=new Map();
+    for(const o of owned)for(const key of Object.keys(o.vault.pending||{})){
+      if(key===card.id)throw Error('Resolve the queued action in Offline shift cards before refreshing this card.');
+      if(owners.has(key))throw Error('Two saved copies of yours on this device each hold an unsent action for the same shift card, so they cannot be combined. Open each copy, send or discard the action, then save again. Nothing was changed.');
+      owners.set(key,o.id);
+    }
+    let primary,base=null;
+    if(owned.length){
+      base=ids.map(id=>owned.find(o=>o.id===id)).find(Boolean)||null;
+      if(base)primary=base.id;
+      else{
+        const spot=infos.find(i=>isFree(i)||state(i)==='own');
+        if(!spot)throw Error('None of your current contacts has a free slot for this copy, so it stays where it is. Nothing was changed.');
+        primary=spot.id;base=owned.reduce((a,b)=>(b.record.revision||0)>(a.record.revision||0)?b:a);
+      }
     }else{
       const spot=infos.find(isFree);
       if(!spot)throw Error('Your current contacts are already used by saved copies on this device. Nothing was changed.');
       primary=spot.id;
     }
-    if(own&&own.vault.pending[card.id])throw Error('Resolve the queued action in Offline shift cards before refreshing this card.');
-    const salt=own?own.record.salt:b64(crypto.getRandomValues(new Uint8Array(16)));
-    const key=own?own.key:await derive(password,salt),vault=own?own.vault:{memberId:actor.id,cards:{},pending:{}};
+    const salt=base?base.record.salt:b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key=base?base.key:await derive(password,salt),vault=base?structuredClone(base.vault):{memberId:actor.id,cards:{},pending:{}};
+    // Merge the member's other copies into this one: every unsent action, the newest version of each card, anything else they hold.
+    const stamp=c=>Date.parse(c?.syncedAt)||0;
+    for(const o of owned)if(o!==base){
+      for(const [k,c] of Object.entries(o.vault.cards||{}))if(!vault.cards[k]||stamp(c)>stamp(vault.cards[k]))vault.cards[k]=c;
+      Object.assign(vault.pending,o.vault.pending||{});
+      for(const k of Object.keys(o.vault))if(!(k in vault))vault[k]=o.vault[k];
+    }
     const place=infos.filter(i=>i.id!==primary&&(isFree(i)||state(i)==='own')).map(i=>i.id);
     const skipped=entries.filter(x=>x.id!==primary&&!place.includes(x.id)).map(x=>x.value);
-    const drop=[];
-    if(own&&own.id!==primary)drop.push(own.id);
-    for(const a of (own?.vault.aliases||[]).filter(x=>!ids.includes(x))){
-      const record=await look(a);
-      if(record?.alias&&(record.alias===own.id||record.alias===primary))drop.push(a);
-    }
-    if(own)seen[own.id]??=sameRecord(own.record);
+    const sources=new Set(owned.map(o=>o.id));
+    const drop=owned.filter(o=>o.id!==primary&&!place.includes(o.id)).map(o=>o.id); // a merged slot that is still a current contact becomes an alias instead
+    for(const [id,record] of snapshot)if(record?.alias&&sources.has(record.alias)&&id!==primary&&!place.includes(id)&&!drop.includes(id))drop.push(id);
+    for(const id of [...sources,...drop,primary])note(id);
     if(started!==epoch||!await validate(actor.id))throw Error('The active account changed. Reopen this shift to save a card.');
+    // The live check above proved the same active account, so a "reconnect first" flag on any merged copy is cleared, as for a single copy.
     vault.requireActive=false;vault.cards[card.id]=card;vault.aliases=place;
-    const record={salt,...await seal(key,vault),revision:(own?.record.revision||0)+1};
+    const record={salt,...await seal(key,vault),revision:(base?.record.revision||0)+1};
     await persist({seen,primary,record,alias:place,drop});
     const opensWith=entries.filter(x=>x.id===primary||place.includes(x.id)).map(x=>shown(x.value)).join(' or ');
-    const extra=(skipped.length?' It unlocks with '+opensWith+' only; '+skipped.map(shown).join(' and ')+' is already used by a saved copy on this device.':'')+(own&&own.id!==primary?' It was moved to your current contacts.':'');
+    const extra=(skipped.length?' It unlocks with '+opensWith+' only; '+skipped.map(shown).join(' and ')+' is already used by a saved copy on this device.':'')+(base&&base.id!==primary?' It was moved to your current contacts.':'')+(owned.length>1?' Your '+owned.length+' saved copies on this device were combined into one.':'');
     form.reset();if(form.querySelector('[data-offline-separate]'))form.querySelector('[data-offline-separate]').hidden=true;
     form.querySelector('[data-offline-feedback]').textContent='Saved on this device. Last synced '+time(card.syncedAt,card.community)+'.'+extra;
   }

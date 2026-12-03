@@ -192,7 +192,7 @@ with sync_playwright() as pw:
  TOKEN='L'*43
  def admin_scenario(width,height):
   tag='w%d'%width
-  st={'session':True,'urls':[],'starts':[],'redeems':[],'checked':False,'checks':[],'checkVerifies':[],'replaces':[],'contacts':[{'kind':'phone','value':'61412345678','verified':True},{'kind':'email','value':'admin@example.invalid','verified':True}],'need':False,'added':[],'confirms':[],'lapse':False,'replaceFail':[(503,'email_unavailable')]}
+  st={'session':True,'urls':[],'starts':[],'redeems':[],'checked':False,'checks':[],'checkVerifies':[],'replaces':[],'contacts':[{'kind':'phone','value':'61412345678','verified':True},{'kind':'email','value':'admin@example.invalid','verified':True}],'need':False,'added':[],'confirms':[],'lapse':False,'replaceFail':[(503,'email_unavailable')],'linkFail':['invalid_contact','invalid_link']}
   admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'admin@example.invalid','name':'Admin Person','positionId':'admin','positionName':'Admin'}
   rachel={'id':'p2','status':'active','role':'driver','positionId':'driver','version':1,'email':'r@example.org','name':'Rachel'}
   cx=b.new_context(service_workers='block',viewport={'width':width,'height':height},permissions=['clipboard-read','clipboard-write'],base_url=base);pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
@@ -203,7 +203,10 @@ with sync_playwright() as pw:
    if uri=='/api/account/session':
     r.fulfill(json={'account':dict(admin)}) if st['session'] else r.fulfill(status=401,json={'error':'unauthenticated'});return
    if uri=='/api/auth/options':r.fulfill(json={'whatsapp':True});return
-   if uri=='/api/auth/contact-link/start':st['starts'].append(r.request.post_data_json);r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/auth/contact-link/start':
+    st['starts'].append(r.request.post_data_json)
+    if st['linkFail']:r.fulfill(status=400,json={'error':st['linkFail'].pop(0)});return
+    r.fulfill(status=202,json={'sent':True});return
    if uri=='/api/auth/contact-link/redeem':
     body=r.request.post_data_json;st['redeems'].append(body)
     if body['code']=='123456':st['session']=True;r.fulfill(json={'signedIn':True});return
@@ -240,6 +243,11 @@ with sync_playwright() as pw:
   st['session']=False;pg.goto(base+'/join#contact='+TOKEN)
   expect(pg.get_by_label('Phone number or email')).to_be_visible();assert '#' not in pg.url and TOKEN not in pg.url,pg.url
   assert pg.evaluate("sessionStorage.getItem('mitzvah-pending-contact-link')")==TOKEN;no_overflow();shot('6-contact-link')
+  # a mistyped contact is not a bad link, and a bad link is not a mistyped contact
+  pg.get_by_label('Phone number or email').fill('0499 888');pg.get_by_role('button',name='Send code').click()
+  expect(pg.get_by_text('Enter a phone number (04… or starting with +) or an email address.')).to_be_visible();assert pg.get_by_text('not valid any more').count()==0
+  pg.get_by_role('button',name='Send code').click();expect(pg.get_by_text('That link is not valid any more.')).to_be_visible()
+  st['starts'].clear()
   pg.get_by_label('Phone number or email').fill('0499 888 777');pg.get_by_role('button',name='Send code').click()
   expect(pg.get_by_label('6-digit code')).to_be_visible();assert st['starts']==[{'token':TOKEN,'contact':'0499 888 777'}],st['starts']
   pg.get_by_label('6-digit code').fill('000000');pg.get_by_role('button',name='Sign in',exact=True).click();expect(pg.get_by_text('That code is wrong or has expired.')).to_be_visible()
