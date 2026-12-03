@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import Worker from '../dist/server/index.js';
 
@@ -116,6 +116,30 @@ const port = Number(option('--port', process.env.PORT || 5173));
 if (localAdmin && !loopback.has(host)) throw new Error('--local-admin-fixture requires a loopback host');
 const env = { DB };
 
+// --real-sign-in (only with --local-admin-fixture): the real sign-in routes work end to end, for tests.
+// The Worker gets a random one-run auth secret and a fake email key. Its one outbound call, Resend's
+// send, is answered here and never leaves the machine; the sent message is kept in memory and read back at
+// GET /__preview/mail?to=<address> ({code}). A request with no x-preview-member header and no session is then
+// anonymous (not the preview Admin), so a browser can sign in for real. The header still mints a session.
+const realSignIn = process.argv.includes('--real-sign-in');
+if (realSignIn && !localAdmin) throw new Error('--real-sign-in requires --local-admin-fixture');
+const previewMail = [];
+if (realSignIn) {
+  Object.assign(env, {
+    FIELD_AUTH_SECRET: randomBytes(33).toString('base64url'),
+    FIELD_EMAIL_API_KEY: 'preview-' + randomBytes(16).toString('hex'),
+    FIELD_EMAIL_FROM: 'Preview <preview@example.invalid>'
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input?.url;
+    if (url !== 'https://api.resend.com/emails') return realFetch(input, init);
+    const sent = JSON.parse(init.body);
+    previewMail.push({ to: String(sent.to?.[0] || '').toLowerCase(), code: /(?<!\d)(\d{6})(?!\d)/.exec(sent.text || '')?.[1] || '' });
+    return new Response('{}', { status: 200 });
+  };
+}
+
 // The local fixture only. It is the one place that turns the header x-preview-member into a session:
 // the header names a member id, and the preview mints a real session cookie for that member and
 // sends the request on with it. The Worker itself never reads the header. Without the fixture flag
@@ -164,7 +188,13 @@ const server = http.createServer(async (req, res) => {
       }
       const asked = headers.get('x-preview-member');
       headers.delete('x-preview-member');
-      if (asked !== null || !/(^|;\s*)__Host-mt_session=/.test(headers.get('cookie') || '')) {
+      if (realSignIn && new URL(req.url, origin).pathname === '/__preview/mail') {
+        const wanted = (new URL(req.url, origin).searchParams.get('to') || '').toLowerCase();
+        const found = previewMail.findLast(m => m.to === wanted);
+        res.writeHead(found ? 200 : 404, { 'Content-Type': 'application/json' }).end(JSON.stringify(found ? { code: found.code, count: previewMail.filter(m => m.to === wanted).length } : { error: 'none' }));
+        return;
+      }
+      if (asked !== null || (!realSignIn && !/(^|;\s*)__Host-mt_session=/.test(headers.get('cookie') || ''))) {
         const cookie = asked === '' ? null : await previewSession(asked ?? previewAdminId);
         if (cookie) headers.set('cookie', cookie); else headers.delete('cookie');
       }
@@ -177,7 +207,12 @@ const server = http.createServer(async (req, res) => {
       options.body = Buffer.concat(chunks);
     }
     const response = await Worker.fetch(new Request(new URL(req.url, origin), options), env);
-    res.writeHead(response.status, Object.fromEntries(response.headers));
+    // Set-Cookie can repeat (session and challenge together), so it cannot go through Object.fromEntries.
+    const out = {};
+    for (const [name, value] of response.headers) if (name !== 'set-cookie') out[name] = value;
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) out['set-cookie'] = cookies;
+    res.writeHead(response.status, out);
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch (error) {
     res.writeHead(500).end('Preview error');
