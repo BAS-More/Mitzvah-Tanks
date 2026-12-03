@@ -75,13 +75,13 @@ const fieldOffline = (() => {
   async function eraseVault(id, opened, aliases) {
     const db=await database();
     return new Promise((resolve,reject)=>{
-      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);
+      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);let stale=false;
       req.onsuccess=()=>{
-        if(!req.result||req.result.alias||req.result.salt!==opened.salt||req.result.revision!==opened.revision){tx.abort();return;}
+        if(!req.result||req.result.alias||req.result.salt!==opened.salt||req.result.revision!==opened.revision){stale=true;tx.abort();return;}
         table.delete(id);
         for(const a of aliases)if(a!==id){const at=table.get(a);at.onsuccess=()=>{if(at.result?.alias===id)table.delete(a);};}
       };
-      tx.oncomplete=resolve;tx.onabort=()=>reject(Error(changedElsewhere));tx.onerror=()=>reject(tx.error);
+      tx.oncomplete=resolve;tx.onabort=()=>reject(stale?Error('The saved cards changed in another tab, so they were not erased. Try again to erase the latest copy.'):notStored(tx.error));
     });
   }
   // Every key and record of the store, read in one transaction.
@@ -93,34 +93,39 @@ const fieldOffline = (() => {
     });
   }
   const changedElsewhere = 'The saved cards changed in another tab. Lock and reopen them to load the latest copy.';
+  // A write the browser stopped (no room, or anything else): the transaction was undone, so the copy is as it was.
+  const notStored = error => Error(error?.name==='QuotaExceededError' ? 'There is not enough room on this device. The saved copy on this device was not changed. Free some space and try again.' : 'This device could not store the change. The saved copy on this device was not changed. Try again.');
+  const lockedMeanwhile = 'The device copy was locked while it was being saved, so it was not changed. Try again.';
   const sameRecord = value => JSON.stringify(value ?? null);
   // The whole save (new or moved primary, alias slots, slots to free) is one transaction. Every slot it looked at must be
   // byte-identical to what was read before sealing, or nothing is written: an interruption or a second tab can never lose
   // the vault or its unsent actions, and a slot that changed meanwhile is never overwritten.
-  async function persist(plan) {
+  async function persist(plan, current) {
     const db=await database();
     return new Promise((resolve,reject)=>{
-      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),names=Object.keys(plan.seen),now={};let left=names.length;
+      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),names=Object.keys(plan.seen),now={};let left=names.length,reason='';
       const apply=()=>{
-        if(names.some(name=>sameRecord(now[name])!==plan.seen[name])){tx.abort();return;}
+        if(!current())reason=lockedMeanwhile;
+        else if(names.some(name=>sameRecord(now[name])!==plan.seen[name]))reason='The saved cards changed in another tab. Try saving again.';
+        if(reason){tx.abort();return;}
         table.put(plan.record,plan.primary);
         for(const a of plan.alias)table.put({alias:plan.primary},a);
         for(const d of plan.drop)table.delete(d);
       };
       for(const name of names){const req=table.get(name);req.onsuccess=()=>{now[name]=req.result;if(--left===0)apply();};}
-      tx.oncomplete=resolve;tx.onabort=()=>reject(Error('The saved cards changed in another tab. Try saving again.'));tx.onerror=()=>reject(tx.error);
+      tx.oncomplete=resolve;tx.onabort=()=>reject(reason?Error(reason):notStored(tx.error));
     });
   }
   // Compare the copy (its salt) and revision inside one read/write transaction. Concurrent tabs cannot drop a queued action.
   async function write(id, previous, next) {
     const db=await database();
     return new Promise((resolve,reject)=>{
-      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);
+      const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);let stale=false;
       req.onsuccess=()=>{
-        if (!req.result || req.result.alias || req.result.salt!==next.salt || (req.result.revision||0)!==previous) {tx.abort();return;}
+        if (!req.result || req.result.alias || req.result.salt!==next.salt || (req.result.revision||0)!==previous) {stale=true;tx.abort();return;}
         table.put({...next,revision:previous+1},id);
       };
-      tx.oncomplete=resolve;tx.onabort=()=>reject(Error(changedElsewhere));tx.onerror=()=>reject(tx.error);
+      tx.oncomplete=resolve;tx.onabort=()=>reject(stale?Error(changedElsewhere):notStored(tx.error));
     });
   }
   async function api(path, body) {
@@ -230,11 +235,12 @@ const fieldOffline = (() => {
     const drop=owned.filter(o=>o.id!==primary&&!place.includes(o.id)).map(o=>o.id); // a merged slot that is still a current contact becomes an alias instead
     for(const [id,record] of snapshot)if(record?.alias&&sources.has(record.alias)&&id!==primary&&!place.includes(id)&&!drop.includes(id))drop.push(id);
     for(const id of [...sources,...drop,primary])note(id);
-    if(started!==epoch||!await validate(actor.id))throw Error('The active account changed. Reopen this shift to save a card.');
+    if(started!==epoch)throw Error(lockedMeanwhile);
+    if(!await validate(actor.id))throw Error('The active account changed. Reopen this shift to save a card.');
     // The live check above proved the same active account, so a "reconnect first" flag on any merged copy is cleared, as for a single copy.
     vault.requireActive=false;vault.cards[card.id]=card;vault.aliases=place;
     const record={salt,...await seal(key,vault),revision:(base?.record.revision||0)+1};
-    await persist({seen,primary,record,alias:place,drop});
+    await persist({seen,primary,record,alias:place,drop},()=>started===epoch);
     const opensWith=entries.filter(x=>x.id===primary||place.includes(x.id)).map(x=>shown(x.value)).join(' or ');
     const extra=(skipped.length?' It unlocks with '+opensWith+' only; '+skipped.map(shown).join(' and ')+' is already used by a saved copy on this device.':'')+(base&&base.id!==primary?' It was moved to your current contacts.':'')+(owned.length>1?' Your '+owned.length+' saved copies on this device were combined into one.':'');
     form.reset();if(form.querySelector('[data-offline-separate]'))form.querySelector('[data-offline-separate]').hidden=true;
@@ -358,7 +364,7 @@ const fieldOffline = (() => {
   function run(job) {serial=serial.then(job).catch(error=>{if(unlocked)render();announce(error.message||'Could not open the device copy.');});}
   document.addEventListener('submit',event=>{
     const form=event.target;
-    if(form.matches('[data-offline-save]')){event.preventDefault();const buttons=[...form.querySelectorAll('button')],separate=event.submitter?.hasAttribute('data-offline-separate-submit')===true;const submitter=event.submitter;buttons.forEach(b=>{b.disabled=true;});save(form,separate).catch(error=>{form.querySelector('[data-offline-feedback]').textContent=error.message;if(error.occupied){const more=form.querySelector('[data-offline-separate]');more.hidden=false;more.querySelector('[name=again]').focus();}}).finally(()=>{buttons.forEach(b=>{b.disabled=false;});if((!document.activeElement||document.activeElement===document.body)&&submitter?.isConnected)submitter.focus();});}
+    if(form.matches('[data-offline-save]')){event.preventDefault();const buttons=[...form.querySelectorAll('button')],separate=event.submitter?.hasAttribute('data-offline-separate-submit')===true;const submitter=event.submitter;buttons.forEach(b=>{b.disabled=true;});save(form,separate).catch(error=>{form.querySelector('[data-offline-feedback]').textContent=error.message;if(error.occupied){const more=form.querySelector('[data-offline-separate]');more.hidden=false;more.querySelector('[name=again]').focus();}}).finally(()=>{buttons.forEach(b=>{b.disabled=false;});const at=document.activeElement;if((!at||at===document.body||at.closest('[hidden]'))&&submitter?.isConnected)(submitter.closest('[hidden]')?buttons[0]:submitter).focus();});}
     else if(form.id==='offline-unlock'){event.preventDefault();run(()=>unlock(form));}
   });
   document.addEventListener('click',event=>{
