@@ -168,8 +168,9 @@ export const accountRecoveries = sqliteTable("account_recoveries", {
   openedAt: integer("opened_at"),
   completedAt: integer("completed_at"),
   receipt: text("receipt"),
+  noticeTo: text("notice_to").notNull().default("[]"),
+  noticeName: text("notice_name").notNull().default(""),
   noticeTriedAt: integer("notice_tried_at"),
-  noticeCounted: integer("notice_counted").notNull().default(0),
   noticeSentAt: integer("notice_sent_at")
 }, table => [
   uniqueIndex("account_recoveries_open_idx").on(table.memberId).where(sql`state IN ('pending','open')`),
