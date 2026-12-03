@@ -588,6 +588,10 @@ await t('a completion notice refused as a batch goes one by one; one bad address
   clock = T0; mail = []; onMail = null; const u = makeHost(), v = await opened(u); await ready(u, v); answers(422, {'cid@example.com': 422}); expect(await complete(v), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authRecoveryTick(u.env)); await W.authRecoveryTick(u.env); assert.equal(u.rows(), 0);
   // A failing delete is reported.
   u.before = {match: /DELETE FROM account_recoveries/, run: () => { throw new Error('gone'); }}; await assert.rejects(W.authRecoveryTick(u.env)); await W.authRecoveryTick(u.env);
+  // A job that runs while the rest is still being sent reports it; nothing reports it again.
+  clock = T0; mail = []; onMail = null; const q = makeHost(), r = await opened(q); await ready(q, r); let inside = 0;
+  onMail = async body => { if (Array.isArray(body)) return 422; if (to({body}) === 'ben@example.com') return 422; if (to({body}) === 'cid@example.com') { inside++; await assert.rejects(W.authRecoveryTick(q.env)); } };
+  expect(await complete(r), 200); assert.equal(inside, 1); assert.equal(q.row().notice_refused, 0); await W.authRecoveryTick(q.env); assert.equal(q.rows(), 0);
   // Two runs at once: one report.
   clock = T0; mail = []; onMail = null; const z = makeHost(), y = await opened(z); await ready(z, y); answers(422, {'cid@example.com': 422}); expect(await complete(y), 200); z.yield = true;
   const out = await Promise.allSettled([1, 2, 3].map(() => W.authRecoveryTick(z.env))); assert.equal(out.filter(o => o.status === 'rejected').length, 1);

@@ -1217,6 +1217,7 @@ async function authRecoveryDone(env, id, budget) {
     if (told !== 'sent') open.push(to);
     const dropped = accepted ? held : [];
     open = open.filter(x => !dropped.includes(x));
+    if (accepted) held = [];
     await save(open, dropped.length ? 1 : 0, accepted);
   }
   return !open.length;
