@@ -638,6 +638,36 @@ class PacingTests(unittest.TestCase):
         refused=[t for t,ok in self.remote.attempts if not ok]
         self.assertLessEqual(max(b-a for a,b in zip(refused,refused[1:])),6,refused)
         self.assertLess(max(self.gaps()),60,self.gaps())
+    def test_a_failed_checkin_is_retried_before_the_recorded_one_expires(self):
+        # The second check-in is lost on the way. The recorded one lasts 60 s, so the next try must not wait a whole interval.
+        for codes in (True,False):
+            self.reset();self.remote.job=None;real=self.remote.heartbeat;lost=[0]
+            def heartbeat(data):
+                if len(self.remote.beats)==1 and not lost[0]:lost[0]+=1;raise TimeoutError()
+                return real(data)
+            self.remote.heartbeat=heartbeat
+            cfg=None if codes else {**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+            self.main_run([],seconds=300,cost=0.1,real_rule=True,cfg=cfg)
+            self.assertEqual(lost[0],1);self.assertLess(max(self.gaps()),50,(codes,self.gaps()))
+    def test_a_result_that_keeps_timing_out_does_not_stop_codes_or_checkins(self):
+        self.remote.job=None;self.codes.jobs=[code_job(3)];real=self.remote.request
+        self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES('old','f',?,'unknown')",(PHONE,));self.db.commit()
+        def request(path,data):
+            if data['action']=='result':self.clock.now+=12;raise TimeoutError()
+            return real(path,data)
+        self.remote.request=request
+        self.main_run([],seconds=200,cost=0.1,real_rule=True)
+        self.assertEqual([m['text'] for m in self.main_local.sent],[CODE_TEXT.format('482915')])
+        self.assertTrue(self.remote.beats);self.assertLess(max(self.gaps()),60,self.gaps())
+        self.assertEqual(self.db.execute("SELECT reported FROM jobs WHERE id='old'").fetchone()[0],0)
+    def test_results_are_still_reported_when_the_link_is_down(self):
+        for how in ('unpaired','error'):
+            self.reset();self.remote.job=None
+            self.db.execute("INSERT INTO jobs(id,fingerprint,phone,state) VALUES('old','f',?,'unknown')",(PHONE,));self.db.commit()
+            if how=='unpaired':self.local.info['status']='SCAN_QR_CODE';self.relay.tick(1700000000)
+            else:
+                with patch.object(self.local,'request',side_effect=OSError),self.assertRaises(OSError):self.relay.tick(1700000000)
+            self.assertEqual([r['id'] for r in self.remote.results],['old'],how)
     def test_checkins_survive_arrival_jitter(self):
         # The Worker counts whole seconds on its own clock; every other request arrives 0.3 s early. Without the 1 s
         # guard 19 of these are refused (measured), each wasting a request and a retry.

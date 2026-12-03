@@ -912,6 +912,9 @@ async function authOwnContactVerify(request, env, session, contact, code) {
       ' AND ' + authFreeSql(q, contact, member) + ' RETURNING id'),
     authSql(env, q => 'DELETE FROM account_sessions WHERE member_id=' + q(member) + ' AND ' + replaces(q) + ' RETURNING id'),
     authSql(env, q => 'UPDATE account_challenges SET used_at=' + q(now) + ' WHERE used_at IS NULL AND member_id=' + q(member) + ' AND ' + replaces(q)),
+    // A second contact: checks made under the one-contact rule end, so the next one goes to the other contact. Before the insert below.
+    authSql(env, q => 'UPDATE account_sessions SET checked_at=NULL WHERE member_id=' + q(member) + ' AND ' + done(q) +
+      ' AND NOT EXISTS (SELECT 1 FROM account_contacts o WHERE o.member_id=' + q(member) + ' AND o.kind=' + q(contact.kind) + ' AND o.verified_at IS NOT NULL)'),
     ...(contact.kind === 'email' ? [authSql(env, q => 'UPDATE account_members SET email=' + q(contact.value) + ' WHERE id=' + q(member) + ' AND ' + done(q))] : []),
     authSql(env, q => 'UPDATE account_contacts SET value=' + q(contact.value) + ',verified_at=' + q(now) + ',created_at=' + q(now) + ',link_hash=NULL,link_expires_at=NULL WHERE member_id=' + q(member) + ' AND kind=' + q(contact.kind) + ' AND ' + done(q)),
     authSql(env, q => 'INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) SELECT ' + [q(member), q(contact.kind), q(contact.value), q(now), q(now)].join(',') +

@@ -220,10 +220,10 @@ class Relay:
         delay=HEARTBEAT_INTERVAL+HEARTBEAT_GUARD if self.heartbeat.get('last')==key else 5
         if now-self.heartbeat.get('attempt',float('-inf'))<delay:return
         self.heartbeat['attempt']=now
+        self.heartbeat.pop('last',None)  # until it is acknowledged: a lost check-in is retried soon, not after a whole interval
         result=self.worker(action='heartbeat',state=state,engine=engine,**report)
         if result.get('recorded') is True:self.heartbeat['last']=key
-        elif result.get('recorded') is False:self.heartbeat.pop('last',None)  # the Worker held a newer one: retry soon
-        else:raise ValueError('Worker did not acknowledge heartbeat')
+        elif result.get('recorded') is not False:raise ValueError('Worker did not acknowledge heartbeat')
     def between(self):
         # A slow WAHA must not make a healthy relay look down or hold up a sign-in code. Slow steps call this between
         # their requests. When a check-in or a code look is due, verify
@@ -466,12 +466,15 @@ class Relay:
     def tick(self,now=None):
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
-        self.report()
-        state=self.connection()
-        if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
-        if self.cfg.get('enableCodes') is True:
-            # Codes go first so they never wait behind reminders, history reads or receipts.
+        try:state=self.connection()
+        except RELAY_ERRORS:
+            self.report()  # results do not need the link
+            raise
+        if state=='paired' and self.cfg.get('enableCodes') is True:
+            # Codes go first so they never wait behind results, reminders, history reads or receipts.
             self.code_step(settle=True)
+        self.report()
+        if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
         self.collect(int(time.time()) if now is None else now)
         self.flush()
         self.receipts()

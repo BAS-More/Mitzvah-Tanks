@@ -238,6 +238,7 @@ await t('own contact: nothing is written until the code arrives; adding keeps se
   assert.deepEqual(expect(await b.call('/api/account/contacts/verify', {kind: 'phone', value: '0412345678', code}), 200).json, {verified: true, signedOut: false});
   assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE member_id=?', h.ids.dana), 2);
   assert.deepEqual((await b.call('/api/account/contacts')).json.contacts, [{kind: 'email', value: 'dana@example.com', verified: true}, {kind: 'phone', value: '61412345678', verified: true}]);
+  h.sql.prepare('UPDATE account_sessions SET checked_at=? WHERE member_id=?').run(clock, h.ids.dana); // a new check, now that there are two contacts
   expect(await b.call('/api/account/contacts', {kind: 'email', value: 'dana@example.com'}), 409, 'already_verified');
   for (const bad of [{kind: 'email', value: '0412345678'}, {kind: 'fax', value: '1'}, {}]) expect(await b.call('/api/account/contacts', bad), 400, 'invalid_contact');
   const old = new Browser(h); clock += MIN; await old.call('/api/auth/start', {contact: 'dana@example.com'}); const oldCode = mailed('dana@example.com');
@@ -247,6 +248,26 @@ await t('own contact: nothing is written until the code arrives; adding keeps se
   expect(await old.call('/api/auth/verify', {code: oldCode}), 401); expect(await b.call('/api/account/contacts'), 401);
   assert.equal(h.sql.prepare('SELECT email FROM account_members WHERE id=?').get(h.ids.dana).email, 'dana2@example.com');
   const s = new Browser(h); clock += MIN; await s.call('/api/auth/start', {contact: 'dana2@example.com'}); expect(await s.call('/api/auth/verify', {code: mailed('dana2@example.com')}), 200);
+});
+await t('own contact: adding a second contact ends the checks made under the one-contact rule, on every session', async () => {
+  const h = makeHost(), b = await h.as('dana'); await h.as('dana');
+  expect(await b.call('/api/account/contacts', {kind: 'phone', value: '0412 345 678'}), 202);
+  assert.deepEqual(expect(await b.call('/api/account/contacts/verify', {kind: 'phone', value: '0412345678', code: await b.setCode()}), 200).json, {verified: true, signedOut: false});
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE member_id=?', h.ids.dana), 2);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE member_id=? AND checked_at IS NOT NULL', h.ids.dana), 0);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE member_id=? AND checked_at IS NOT NULL', h.ids.admin), 0);
+  expect(await b.call('/api/account/contacts', {kind: 'email', value: 'dana2@example.com'}), 403, 'check_required');
+});
+await t('redeem: a failed account read after the claim still delivers the session', async () => {
+  const h = makeHost(), a = await invite(h, {email: 'n@example.com'}), b = await proved(h, a.token, 'n@example.com');
+  const batch = h.DB.batch, prepare = h.DB.prepare; let broken = false;
+  h.DB.batch = async items => { const r = await batch(items); broken = true; return r; };
+  h.DB.prepare = q => { if (broken) throw new Error('read failed'); return prepare(q); };
+  const r = await redeem(b, a.token);
+  h.DB.batch = batch; h.DB.prepare = prepare;
+  assert.equal(h.n("SELECT count(*) n FROM account_members WHERE email='n@example.com'"), 1);
+  expect(r, 200); assert.equal(r.json.account, null);
+  assert.ok(b.jar.get('__Host-mt_session')); expect(await b.call('/api/account/session'), 200);
 });
 await t('own contact: one held by someone else gets the same reply and no code, also when taken meanwhile', async () => {
   const h = makeHost(); h.person('gone', 'driver', {email: 'gone@example.com'}, 'revoked'); const b = await h.as('dana'), replies = [];

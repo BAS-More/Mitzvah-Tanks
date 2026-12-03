@@ -70,13 +70,18 @@ const fieldOffline = (() => {
     }
     return null;
   }
-  // Deletes an alias slot only if it is an alias to this vault, in one transaction that reads it first.
-  async function removeAlias(id, primary) {
+  // Deletes the copy that was opened and the alias slots that still point at it, in one transaction: all or nothing. The salt
+  // says it is the same copy, because another one can sit in the same slot at the same revision.
+  async function eraseVault(id, opened, aliases) {
     const db=await database();
     return new Promise((resolve,reject)=>{
       const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);
-      req.onsuccess=()=>{if(req.result?.alias===primary)table.delete(id);};
-      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Could not update the device copy.'));
+      req.onsuccess=()=>{
+        if(!req.result||req.result.alias||req.result.salt!==opened.salt||req.result.revision!==opened.revision){tx.abort();return;}
+        table.delete(id);
+        for(const a of aliases)if(a!==id){const at=table.get(a);at.onsuccess=()=>{if(at.result?.alias===id)table.delete(a);};}
+      };
+      tx.oncomplete=resolve;tx.onabort=()=>reject(Error(changedElsewhere));tx.onerror=()=>reject(tx.error);
     });
   }
   // Every key and record of the store, read in one transaction.
@@ -87,6 +92,7 @@ const fieldOffline = (() => {
       tx.oncomplete=()=>resolve(keys.result.map((k,i)=>[k,values.result[i]]));tx.onerror=()=>reject(tx.error);
     });
   }
+  const changedElsewhere = 'The saved cards changed in another tab. Lock and reopen them to load the latest copy.';
   const sameRecord = value => JSON.stringify(value ?? null);
   // The whole save (new or moved primary, alias slots, slots to free) is one transaction. Every slot it looked at must be
   // byte-identical to what was read before sealing, or nothing is written: an interruption or a second tab can never lose
@@ -105,16 +111,16 @@ const fieldOffline = (() => {
       tx.oncomplete=resolve;tx.onabort=()=>reject(Error('The saved cards changed in another tab. Try saving again.'));tx.onerror=()=>reject(tx.error);
     });
   }
-  // Compare revisions inside one read/write transaction. Concurrent tabs cannot drop a queued action.
+  // Compare the copy (its salt) and revision inside one read/write transaction. Concurrent tabs cannot drop a queued action.
   async function write(id, previous, next) {
     const db=await database();
     return new Promise((resolve,reject)=>{
       const tx=db.transaction('vaults','readwrite'),table=tx.objectStore('vaults'),req=table.get(id);
       req.onsuccess=()=>{
-        if (req.result?.alias || (req.result?.revision||0)!==previous) {tx.abort();return;}
-        if(next)table.put({...next,revision:previous+1},id);else table.delete(id);
+        if (!req.result || req.result.alias || req.result.salt!==next.salt || (req.result.revision||0)!==previous) {tx.abort();return;}
+        table.put({...next,revision:previous+1},id);
       };
-      tx.oncomplete=resolve;tx.onabort=()=>reject(Error('The saved cards changed in another tab. Lock and reopen them to load the latest copy.'));tx.onerror=()=>reject(tx.error);
+      tx.oncomplete=resolve;tx.onabort=()=>reject(Error(changedElsewhere));tx.onerror=()=>reject(tx.error);
     });
   }
   async function api(path, body) {
@@ -282,7 +288,7 @@ const fieldOffline = (() => {
     const {id,record}=found;
     const key=await derive(form.elements.passphrase.value,record.salt),vault=await open(key,record);
     if(started!==epoch)return;
-    if(erase){if(confirm('Erase all cards and unsent actions for this account on this device?')){await write(id,record.revision,null);for(const a of new Set([...(vault.aliases||[]),typed]))if(a!==id)await removeAlias(a,id);lock('Device copy erased.');}return;}
+    if(erase){if(confirm('Erase all cards and unsent actions for this account on this device?')){await eraseVault(id,record,new Set([...(vault.aliases||[]),typed]));lock('Device copy erased.');}return;}
     let liveActor=null,reachable=navigator.onLine;
     if(reachable){
       try {liveActor=await validate(vault.memberId);}

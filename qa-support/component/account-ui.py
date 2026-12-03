@@ -429,6 +429,26 @@ with sync_playwright() as pw:
   ck('M3 the one-time link takes focus',focus_is('input[link]')[0],act());shot('2-one-time-link')
   box.get_by_role('button',name='Done').click();expect(box).to_have_count(0)
   ck('M3 Done returns focus to the member\'s Replace contact button',focus_is('button Replace contact')[0],act())
+  # -- the one-time link is shown once, so the dialog stays until the answer is in: Cancel, Escape and Escape again
+  held=[];pg.route('**/api/account/members/*/contact',lambda r:held.append(r))
+  def submit_held():
+    row.locator('[data-replace-contact]').click();box.get_by_label('Kind').select_option('email');box.get_by_label('New phone number or email').fill('y@example.invalid');box.get_by_role('button',name='Create link').click()
+    for _ in range(200):
+      if held:break
+      pg.wait_for_timeout(20)
+  submit_held();ck('M3 the replacement is on its way',len(held)==1,len(held))
+  box.locator('[data-replace-close]').dispatch_event('click');pg.keyboard.press('Escape');pg.keyboard.press('Escape');pg.keyboard.press('Escape')
+  if held:held.pop().fulfill(status=201,json={'token':'U'*43})
+  try:expect(pg.get_by_label('One-time link')).to_be_visible(timeout=3000);shown=True
+  except AssertionError:shown=False
+  ck('M3 the link is shown although closing was tried while it was made',shown)
+  if shown:
+    ck('M3 and it is the new link',pg.get_by_label('One-time link').input_value().endswith('U'*43));box.get_by_role('button',name='Done').click();expect(box).to_have_count(0)
+  # a failure leaves the dialog closable
+  submit_held()
+  if held:held.pop().fulfill(status=400,json={'error':'invalid_contact'})
+  expect(box.locator('[data-replace-status]')).not_to_be_empty();pg.keyboard.press('Escape');expect(box).to_have_count(0)
+  pg.unroute('**/api/account/members/*/contact')
   # -- Revoke keeps keyboard place
   pg.on('dialog',lambda d:d.accept())
   row.locator('[data-revoke-member]').click();expect(row).to_contain_text('Revoked')

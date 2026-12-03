@@ -101,6 +101,8 @@ let accountRecoveryFlow = null;   // the steps being walked: {mode: start|comple
 let accountRecoveryNote = null;   // a plain message kept until OK: {text, where: banner|start, focus, announce}
 let accountRecoveryRev = 0;
 let accountRecoveryTimer = 0;
+let accountRecoveryEnding = false; // Complete or Cancel is on its way: the two never overlap
+let accountRecoveryPerson = 0;    // goes up when everything is forgotten: an answer asked for before that is dropped
 
 // ---- helpers ----
 function accountRecoveryNode(tag, attrs = {}, ...kids) {
@@ -451,12 +453,14 @@ async function accountRecoveryStart(form) {
 // The code on the new contact, and the replacement.
 async function accountRecoveryComplete(form) {
   const flow = accountRecoveryFlow, field = form.elements.code, button = form.querySelector('[type=submit]'), code = field.value.trim();
-  if (!flow || flow.busy || !code || button.disabled) return;
-  flow.busy = true; button.disabled = true;
+  if (!flow || flow.busy || accountRecoveryEnding || !code || button.disabled) return;
+  const person = accountRecoveryPerson;
+  flow.busy = true; button.disabled = true; accountRecoveryEnding = true;
   accountRecoverySay('');
   const back = focusKeeper();
   const reply = await accountRecoveryCall('/complete', {code});
   flow.busy = false;
+  if (accountRecoveryPerson === person) accountRecoveryEnding = false;
   if (accountRecoveryFlow !== flow) return;
   if (field.isConnected) field.value = '';
   if (!reply.ok || reply.body.completed !== true) { await accountRecoveryFail('complete', flow, reply, back, () => { button.disabled = false; }); return; }
@@ -473,10 +477,12 @@ async function accountRecoveryComplete(form) {
 
 // The member cancels without a code.
 async function accountRecoveryCancelRequest(button) {
-  if (button.disabled) return;
-  button.disabled = true;
-  const flow = accountRecoveryFlow, back = focusKeeper();
+  if (button.disabled || accountRecoveryEnding) return;
+  button.disabled = true; accountRecoveryEnding = true;
+  const flow = accountRecoveryFlow, person = accountRecoveryPerson, back = focusKeeper();
   const reply = await accountRecoveryCall('/cancel', {});
+  if (accountRecoveryPerson !== person) return;
+  accountRecoveryEnding = false;
   if (reply.ok || (reply.status === 409 && reply.body.error === 'no_open_request')) {
     accountRecoveryOpen = null;
     accountRecoveryTell('banner', reply.ok ? 'The request was cancelled. Nothing about your contacts was changed.' : accountRecoveryAnswer('cancel', 409, 'no_open_request').text);
@@ -506,7 +512,9 @@ function accountRecoverySeen(recovery) {
   accountRecoveryPaint();
 }
 async function accountRecoveryReload() {
+  const person = accountRecoveryPerson;
   const reply = await accountRecoveryCall('', null, 'GET');
+  if (accountRecoveryPerson !== person) return;
   if (reply.ok) accountRecoverySeen(reply.body.recovery);
   else if (reply.status === 401 && typeof loadSession === 'function') loadSession(true);
 }
@@ -521,6 +529,8 @@ function accountRecoverySchedule() {
 }
 // Everything is forgotten when the session is over or the person changes.
 function accountRecoveryForget() {
+  accountRecoveryPerson++;
+  accountRecoveryEnding = false;
   clearTimeout(accountRecoveryTimer);
   accountRecoveryLeave();
   accountRecoveryOpen = null;

@@ -97,7 +97,9 @@ async function inviteRecipient(req,env,identity,now,preview) {
   }
   const joined=await authRedeemInvite(env,challenge,row,contact,tokenHash,b.name.trim());
   if(joined){
-    const account=await currentAccount(new Request(req.url,{headers:{Cookie:authSessionCookie+'='+joined.token}}),env);
+    // The invitation is used up by now: the session must reach the browser even if this read fails.
+    let account=null;
+    try { account=await currentAccount(new Request(req.url,{headers:{Cookie:authSessionCookie+'='+joined.token}}),env); } catch {}
     return authReply({account},200,joined.cookies);
   }
   return await diagnose(await lookup())||(await authInviteChallenge(req,env)?json({error:'invalid_position'},409):json({error:'unauthenticated'},401));

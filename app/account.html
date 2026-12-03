@@ -173,10 +173,12 @@ async function loadSession(onlyChanges=false){
     const result=await api('session');if(key!==sessionRead)return;
     const previous=account;
     account=result.account;
+    const changed=previous&&(previous.subject!==account?.subject||(previous.role==='admin'&&(account?.role!=='admin'||account.status!=='active')));
+    if(changed)accountRecoveryForget(); // before the new person's own request is taken in
     accountRecoverySeen(account?.role==='admin'?(result.recovery||null):null);
     if(previous&&(previous.id!==account?.id||account?.status!=='active'||previous.role!==account?.role))fieldOfflineLock();
     if(onlyChanges&&previous&&account&&['id','subject','name','email','status','role','version','positionId','positionName'].every(key=>previous[key]===account[key]))return;
-    if(previous&&(previous.subject!==account?.subject||(previous.role==='admin'&&(account?.role!=='admin'||account.status!=='active')))){forgetAccountPositions();accountInviteForgetAdmin();accountRecoveryForget()}
+    if(changed){forgetAccountPositions();accountInviteForgetAdmin()}
     if(location.pathname.replace(/\/$/,'')==='/join'){signout(!!account);accountInviteJoin(account);return}
     if(account?.role!=='admin'||account.status!=='active'){members=[];membersRead++}
     if(account?.status==='active'&&Object.hasOwn(roles,account.role))renderHome();else renderAccess();

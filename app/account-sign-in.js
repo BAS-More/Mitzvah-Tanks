@@ -484,19 +484,27 @@ function accountSignInReplaceDialog(memberId, name) {
     const row = [...document.querySelectorAll('[data-member-id]')].find(r => r.dataset.memberId === memberId);
     row?.querySelector('[data-replace-contact]')?.focus();
   });
-  dialog.addEventListener('click', event => { if (event.target.closest('[data-replace-close]')) dialog.close(); });
+  // The link is shown once, so nothing closes the dialog while it is being made. A browser may still close it (a second Escape): see below.
+  let making = false;
+  dialog.addEventListener('cancel', event => { if (making) event.preventDefault(); });
+  dialog.addEventListener('click', event => { if (!making && event.target.closest('[data-replace-close]')) dialog.close(); });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const button = form.querySelector('button[type=submit]'), value = form.elements.value.value.trim();
     if (!value || button.disabled) return;
-    button.disabled = true;
+    const actor = account?.id;
+    const busy = on => { making = on; button.disabled = on; form.querySelector('[data-replace-close]').disabled = on; };
+    busy(true);
     const back = focusKeeper();
     let response, result = {};
     try {
       response = await accountSignInFetch('/api/account/members/' + encodeURIComponent(memberId) + '/contact', {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: form.elements.kind.value, value})});
       try { result = await response.json(); } catch {}
-    } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; button.disabled = false; back(button); return; }
+    } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; busy(false); back(button); return; }
+    busy(false);
     if (response.status === 201 && typeof result.token === 'string') {
+      if (account?.id !== actor) { dialog.close(); return; } // someone else is signed in now: the link is not theirs to see
+      if (!dialog.open) { document.body.append(dialog); dialog.showModal(); }
       accountSignInShowLink(dialog, name, result.token);
       if (typeof loadMembers === 'function') loadMembers(); // the list shows the new contact state
       return;
@@ -506,7 +514,6 @@ function accountSignInReplaceDialog(memberId, name) {
       already_verified: 'That contact is already verified for this member.', forbidden: 'Admin access is required.',
       member_not_active: 'Only active members can have a contact replaced.', not_found: 'That member could not be found. Refresh the member list.'};
     status.textContent = messages[result.error] || accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The link could not be created. Check the number or email and try again.');
-    button.disabled = false;
     back(button);
   });
   dialog.showModal();

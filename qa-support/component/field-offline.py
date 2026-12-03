@@ -285,6 +285,26 @@ def defect_scenarios(browser):
     pg.wait_for_function('!!navigator.serviceWorker.controller');ctx.set_offline(True);open_copy(pg,A,E2,P1);pg.get_by_role('button',name='Unlock this device copy').click()
     expect(pg.locator('#offline-cards')).to_contain_text('Private pickup');expect(pg.locator('#offline-message')).not_to_contain_text('Reconnect with the original')
     ctx.close()
+    # L. Between opening a copy and confirming Erase, another tab moves it and saves a different copy in the same slot at the
+    # same revision. The erase must not delete the copy it never opened, nor any alias.
+    def erase_during(pg,member,login,phrase,code,arg):
+        open_copy(pg,member,login,phrase)
+        pg.evaluate("""([code,arg])=>{const run=eval('('+code+')'),f=crypto.subtle.decrypt.bind(crypto.subtle);let done=false;
+          crypto.subtle.decrypt=async(...a)=>{const v=await f(...a);if(!done){done=true;await run(arg)}return v}}""",[code,arg])
+        pg.get_by_role('button',name='Erase this account’s device copy').click();message=pg.locator('#offline-message');expect(message).to_have_text(re.compile(r'erased|another tab'),timeout=20000);return message.inner_text()
+    ctx,pg=new_page();pg.goto(url)
+    seed(pg,E1,A,P1,{'other':card('other')},{},aliases=[slot(OLDA)]);pg.evaluate(RAWPUT,[slot(OLDA),{'alias':slot(E1)}])
+    newer=dict(memberId=B['id'],cards={'third':card('third')},pending=pending(B,'third','r-l'),requireActive=False)
+    OTHERSALT=base64.b64encode(bytes(range(40,56))).decode()
+    note=erase_during(pg,A,E1,P1,SEED,[slot(E1),P2,newer,OTHERSALT]);assert 'another tab' in note,note
+    left=raw(pg);assert json.loads(left[slot(E1)])['salt']==OTHERSALT,'the newer copy survives';assert slot(OLDA) in left,'and so does the alias';ctx.close()
+    # L2. An unchanged copy is erased with the aliases that point at it; an alias that now points elsewhere stays.
+    ctx,pg=new_page();pg.goto(url);ALIAS2='alias2@example.invalid'
+    seed(pg,E1,A,P1,{'other':card('other')},{},aliases=[slot(OLDA),slot(ALIAS2)]);pg.evaluate(RAWPUT,[slot(OLDA),{'alias':slot(E1)}]);pg.evaluate(RAWPUT,[slot(ALIAS2),{'alias':'elsewhere'}])
+    open_copy(pg,A,E1,P1)
+    pg.evaluate("window.__tx=0;const t1=IDBDatabase.prototype.transaction;IDBDatabase.prototype.transaction=function(n,m,...r){if(m==='readwrite')window.__tx++;return t1.call(this,n,m,...r)};0")
+    pg.get_by_role('button',name='Erase this account’s device copy').click();expect(pg.locator('#offline-message')).to_contain_text('Device copy erased')
+    assert pg.evaluate('window.__tx')==1,'one transaction';left=raw(pg);assert set(left)=={slot(ALIAS2)},left;ctx.close()
     # 5. Two tabs save the same member's copy at once: one copy results and either contact opens it.
     ctx,pg=new_page();pg2=ctx.new_page();pg2.set_default_timeout(20000);state['actor']=A;CONTACTS[A['id']]=verified('61400000011',X)
     for page in (pg,pg2):page.goto(url);page.get_by_text('Save a private offline shift card').click();page.get_by_label('Device passphrase').fill(P1)

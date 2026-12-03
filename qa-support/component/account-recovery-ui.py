@@ -960,6 +960,73 @@ with sync_playwright() as pw:
         w.close()
     scenario(late_answer_of_the_first)
 
+    def stale_reload():
+        # The 7 days run out, the page asks again, and the person changes before the answer arrives.
+        w = World(b, recovery=open_request()).home()
+        expect(banner(w)).to_contain_text('61400000099')
+        w.script[''] = ['hold']
+        w.pg.evaluate("window.__r=accountRecoveryReload();0")
+        ck('the first person\'s request is being read', until(w, lambda: '' in w.held))
+        w.recovery = None
+        switch_to_bee(w)
+        w.account()
+        expect(w.pg.locator('[data-account-contacts]')).to_contain_text('61411111111')
+        w.release('', 200, {'recovery': open_request()})
+        w.pg.evaluate('window.__r.then(()=>0)')
+        ck("a late answer for A does not show A's request to B", '61400000099' not in w.pg.evaluate('document.body.innerText'))
+        ck('and is not kept', w.pg.evaluate('accountRecoveryOpen') is None)
+        w.close()
+    scenario(stale_reload)
+
+    def complete_and_cancel():
+        def ready():
+            w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+            w.tick(1000)
+            w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+            w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+            w.pg.get_by_label('6-digit code').fill('111111')
+            w.pg.get_by_role('button', name='Check code').click()
+            w.pg.get_by_label('6-digit code from the new phone number').fill('222 222')
+            return w
+        cancels = "document.querySelectorAll('[data-account-recovery-banner] button')"
+        press = "[...%s].filter(x=>/^Cancel the request/.test(x.getAttribute('aria-label')||x.textContent)).forEach(x=>x.click())" % cancels
+        w = ready()
+        w.script['/complete'] = ['hold']
+        w.pg.get_by_role('button', name='Complete replacement').click()
+        ck('completion is on its way', until(w, lambda: '/complete' in w.held))
+        w.pg.evaluate(press)
+        w.pg.wait_for_timeout(100)
+        ck('Cancel sends nothing while completion is on its way', '/cancel' not in w.paths('POST'), w.paths('POST'))
+        w.release('/complete', 503, {'error': 'account_store_unavailable'})
+        expect(w.pg.locator('[data-recovery-status]').first).to_contain_text('unavailable')
+        w.pg.evaluate(press)
+        ck('Cancel works again after completion failed', until(w, lambda: '/cancel' in w.paths('POST')), w.paths('POST'))
+        w.close()
+        w = ready()
+        w.script['/cancel'] = ['hold']
+        w.pg.evaluate(press)
+        ck('cancel is on its way', until(w, lambda: '/cancel' in w.held))
+        w.pg.get_by_role('button', name='Complete replacement').click()
+        w.pg.wait_for_timeout(100)
+        ck('Complete sends nothing while cancel is on its way', '/complete' not in w.paths('POST'), w.paths('POST'))
+        w.release('/cancel', 200, {'cancelled': True})
+        expect(w.pg.locator('#account-recovery-note')).to_contain_text('cancelled')
+        w.close()
+        # the person changes while a cancel is on its way: its answer says nothing to the next person
+        w = ready()
+        w.script['/cancel'] = ['hold']
+        w.pg.evaluate(press)
+        ck('cancel is on its way (2)', until(w, lambda: '/cancel' in w.held))
+        w.recovery = open_request('email', 'bee-new@example.invalid')
+        switch_to_bee(w)
+        expect(banner(w)).to_contain_text('bee-new@example.invalid')
+        w.release('/cancel', 200, {'cancelled': True})
+        w.pg.wait_for_timeout(200)
+        ck("A's cancel answer does not hide B's request", 'bee-new@example.invalid' in w.text('[data-account-recovery-banner]'), w.text('[data-account-recovery-banner]'))
+        ck('and B is not told it was cancelled', w.pg.locator('#account-recovery-note').count() == 0)
+        w.close()
+    scenario(complete_and_cancel)
+
     def after_completion():
         w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
         w.tick(1000)
