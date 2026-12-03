@@ -17,7 +17,7 @@ function forgetAccountPositions(){
 }
 async function readAccountPositions(){
   const seq=++accountPositionRead;
-  const data=await api('positions');
+  const data=await api('positions',{limit:accountSignInTimeoutMs});
   if(!currentAdmin()||seq!==accountPositionRead)return false;
   accountPositions=data.positions;accountFeatures=data.features;
   return true;

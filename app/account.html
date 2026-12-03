@@ -112,7 +112,7 @@ function memberRows(){
 async function loadMembers(){
   const key=++membersRead;
   try{
-    const [result,loadedPositions]=await Promise.all([api('members'),readAccountPositions()]);
+    const [result,loadedPositions]=await Promise.all([api('members',{limit:accountSignInTimeoutMs}),readAccountPositions()]);
     if(!loadedPositions||key!==membersRead||!currentAdmin())return;
     members=result.members;memberRows();
   }catch(err){
@@ -172,7 +172,7 @@ async function loadSession(onlyChanges=false){
   try{
     const result=await api('session');if(key!==sessionRead)return;
     const previous=account;
-    account=result.account;
+    account=result.account;accountSignInOver=!account;accountSignInDropDialogs(account?.id||'');
     const changed=previous&&(previous.subject!==account?.subject||(previous.role==='admin'&&(account?.role!=='admin'||account.status!=='active')));
     if(changed)accountRecoveryForget(); // before the new person's own request is taken in
     accountRecoverySeen(account?.role==='admin'?(result.recovery||null):null);

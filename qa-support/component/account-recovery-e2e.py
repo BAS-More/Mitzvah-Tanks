@@ -3,7 +3,7 @@
 account-recovery-host.mjs runs the Worker with an in-memory database, invented Admins, a captured email provider and a clock
 that this test moves (the way the Node suites move Date.now()), so "24 hours later" takes no waiting. The page clock moves with it.
 Covered: sign in by email code; start a request (code on the remaining email, new phone); the notices; the open request after a reload;
-the wait; complete (code on the email, code on the new phone through the relay's claim route); the replaced contact; another device
+the wait; complete (code on the email, code on the new phone taken from the queue by the claim helper, not by the relay's HTTP route); the replaced contact; another device
 signed out; a second request cancelled by another Admin with the extra check; and the member's own page learning of it.
 Set MT_SHOTS to write 375 px screenshots (recovery-e2e-*.png, invented data only)."""
 import json, os, re, subprocess, sys, time, urllib.request
@@ -18,7 +18,14 @@ host = subprocess.Popen(['node', str(Path(__file__).with_name('account-recovery-
 
 
 def mel(ms):
-    d = datetime.fromtimestamp(ms / 1000, tz=timezone(timedelta(hours=11)))
+    # Melbourne is UTC+11 from the first Sunday of October to the first Sunday of April (both changes at 16:00 UTC the day before), else UTC+10.
+    # Written out because Windows Python has no time zone data of its own.
+    at = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+
+    def change(month):
+        first = datetime(at.year, month, 1, tzinfo=timezone.utc)
+        return first + timedelta(days=(6 - first.weekday()) % 7, hours=-8)
+    d = at.astimezone(timezone(timedelta(hours=10 if change(4) <= at < change(10) else 11)))
     return '%d %s %d, %d:%s %s' % (d.day, d.strftime('%b'), d.year, d.hour % 12 or 12, d.strftime('%M'), 'am' if d.hour < 12 else 'pm')
 
 
@@ -55,6 +62,12 @@ try:
 
     def move_clock(ms):
         return get('/__test/clock?add=%d' % ms, 'POST')['now']
+
+    def utc(*when):
+        return int(datetime(*when, tzinfo=timezone.utc).timestamp() * 1000)
+    for at, want in [((2026, 7, 2, 2), '2 Jul 2026, 12:00 pm'), ((2026, 12, 3, 2), '3 Dec 2026, 1:00 pm'), ((2026, 4, 4, 15, 59), '5 Apr 2026, 2:59 am'), ((2026, 4, 4, 16), '5 Apr 2026, 2:00 am'),
+                     ((2026, 10, 3, 15, 59), '4 Oct 2026, 1:59 am'), ((2026, 10, 3, 16), '4 Oct 2026, 3:00 am')]:
+        assert mel(utc(*at)) == want, (at, mel(utc(*at)))
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'), headless=True, args=['--no-sandbox', '--disable-gpu'])
