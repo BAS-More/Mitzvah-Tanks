@@ -43,7 +43,13 @@ Any other path or method returns 404. Every response is `Cache-Control: no-store
 
 One claim every 5 seconds is 12 per minute, 17,280 per day, **518,400 requests per month** (30 days).
 
-Published charges of the host for that volume (requests, CPU time, outbound fetches): **not yet checked.**
+Published charges, looked up 2026-12-03 from official pages only (figures are as read on those pages that day):
+
+- **ChatGPT Sites** ([help article](https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites)): Sites hosting is currently included with ChatGPT Plus and Pro, and usage and storage limits still apply. Running, hosting and traffic usage is counted separately from Codex usage. **No request, CPU-time or outbound-fetch figures are published on that page, so whether 518,400 requests per month fits cannot be determined from published charges.** Only database size (10 GB per Site) is stated.
+- **Cloudflare Workers** ([pricing](https://developers.cloudflare.com/workers/platform/pricing/)): Free plan is 100,000 requests per day and 10 ms CPU time per invocation. Paid plan includes 10 million requests and 30 million CPU ms per month, then $0.30 per million requests and $0.02 per million CPU ms. Outbound subrequests are not billed.
+- **Cloudflare D1** ([pricing](https://developers.cloudflare.com/d1/platform/pricing/)): Free is 5 million rows read and 100,000 rows written per day. Paid includes 25 billion rows read and 50 million rows written per month.
+
+Fit: 17,280 requests per day is about 17% of the Cloudflare Free daily request cap, and 518,400 per month is about 5% of the Paid inclusion, so request volume fits on Cloudflare. Whether each claim stays under 10 ms CPU (Free) is not measured here. D1 rows per claim are not estimated. For Sites the volume is unverified until OpenAI publishes limits.
 
 ## Decision
 
