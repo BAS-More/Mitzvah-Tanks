@@ -28,7 +28,7 @@ function host(extra={}){
   const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');for(const f of migrations)sql.exec(read('drizzle/'+f,'utf8'));
   const log=[];
   const stmt=(q,v=[])=>{
-    const run=()=>{log.push(q);const b=sql.prepare('SELECT total_changes() n').get().n;const results=sql.prepare(q).all(...v);return{results,success:true,meta:{changes:sql.prepare('SELECT total_changes() n').get().n-b}}};
+    const run=()=>{log.push(q);if(h.beforeClaim&&q.startsWith("UPDATE account_code_jobs SET status='claimed'")){const f=h.beforeClaim;h.beforeClaim=null;f()}const b=sql.prepare('SELECT total_changes() n').get().n;const results=sql.prepare(q).all(...v);return{results,success:true,meta:{changes:sql.prepare('SELECT total_changes() n').get().n-b}}};
     return{bind:(...a)=>stmt(q,a),first:async()=>{log.push(q);return sql.prepare(q).get(...v)??null},all:async()=>run(),run:async()=>run(),execute:run};
   };
   const DB={prepare:q=>stmt(q),async batch(items){sql.exec('BEGIN');try{const r=items.map(i=>i.execute());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
@@ -40,7 +40,7 @@ function host(extra={}){
   member('m1');contact('m1','phone','61412345678');contact('m1','email','alice@example.com');
   member('m2');contact('m2','phone','61422222222');
   member('m3');contact('m3','phone','61433333333');
-  const h={sql,env,log,member,contact,n:(q,...a)=>sql.prepare(q).get(...a).n};
+  const h={sql,env,log,beforeClaim:null,member,contact,n:(q,...a)=>sql.prepare(q).get(...a).n};
   h.heartbeat=(state='paired',codes=1,seenAt=Math.floor(clock/1000),engine='GOWS')=>sql.prepare('INSERT OR REPLACE INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes) VALUES(1,?,?,?,?)').run(state,state==='paired'?engine:null,seenAt,codes);
   return h;
 }
@@ -252,6 +252,54 @@ await t('a sealed value moved to another job, or tampered with, is never returne
   clock=T0;const g=host();g.heartbeat();await startOk(g,'0412 345 678');
   g.sql.prepare("UPDATE account_code_jobs SET sealed_phone='v1.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAA'").run();
   assert.deepEqual((await claim(g)).json,{job:null});
+});
+
+// The claim is a SELECT, then sealed-value checks, then one conditional UPDATE. The world can change between the two
+// statements; only the EXISTS guard inside the UPDATE stops a code going out for a challenge that is no longer live.
+async function signedInCookie(h){
+  const s=await startOk(h,'0412 345 678'),cookie=s.setCookies[0].split(';')[0];
+  const job=(await claim(h)).json.job;
+  const v=await post(h,'verify',{code:job.code},cookie);assert.equal(v.status,200);
+  return v.setCookies.map(c=>c.split(';')[0]).find(c=>c.startsWith('__Host-mt_session='));
+}
+await t('the claim UPDATE re-checks the world: a change between its SELECT and UPDATE still blocks the code',async()=>{
+  const cases=[
+    ['control: nothing changes',null,true],
+    ['member revoked',h=>h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='m1'").run(),false],
+    ['challenge used',h=>h.sql.prepare('UPDATE account_challenges SET used_at=?').run(clock),false],
+    ['challenge verified',h=>h.sql.prepare('UPDATE account_challenges SET verified_at=?').run(clock),false],
+    ['challenge exhausted',h=>h.sql.prepare('UPDATE account_challenges SET attempts=5').run(),false],
+    ['challenge expired',h=>h.sql.prepare('UPDATE account_challenges SET expires_at=?').run(clock),false],
+    ['phone contact removed',h=>h.sql.prepare("DELETE FROM account_contacts WHERE member_id='m1' AND kind='phone'").run(),false],
+    ['phone contact unverified',h=>h.sql.prepare("UPDATE account_contacts SET verified_at=NULL WHERE member_id='m1' AND kind='phone'").run(),false],
+  ];
+  for(const [name,change,delivered] of cases){
+    clock=T0;const h=host();h.heartbeat();await startOk(h,'0412 345 678');
+    let ran=false;h.beforeClaim=()=>{ran=true;if(change)change(h)};
+    const r=await claim(h);assert.ok(ran,name+': the hook ran between SELECT and UPDATE');
+    if(delivered){assert.ok(r.json.job,name);continue}
+    assert.deepEqual(r.json,{job:null},name);
+    const j=jobs(h)[0];assert.equal(j.status,'expired',name);assert.equal(j.sealed_phone,null,name);assert.equal(j.sealed_code,null,name);
+  }
+});
+await t('the claim UPDATE re-checks the session of an extra-check code: a session that ends between SELECT and UPDATE blocks it',async()=>{
+  for(const [name,change,delivered] of [
+    ['control: session stays',null,true],
+    ['session signed out',h=>h.sql.prepare('DELETE FROM account_sessions').run(),false],
+    ['session expired',h=>h.sql.prepare('UPDATE account_sessions SET expires_at=?').run(clock),false],
+    ['session idle too long',h=>h.sql.prepare('UPDATE account_sessions SET last_used_at=?').run(clock-31*DAY),false],
+  ]){
+    clock=T0;const h=host();h.heartbeat();const cookie=await signedInCookie(h);
+    h.sql.prepare("UPDATE account_sessions SET signed_in_kind='email'").run(); // so the extra check goes to the phone
+    clock+=2*MIN;h.heartbeat();
+    const c=await post(h,'check/start',{},cookie);assert.equal(c.status,202,c.text);assert.equal(c.json.kind,'phone');
+    assert.equal(h.n("SELECT count(*) n FROM account_code_jobs WHERE status='queued'"),1,name);
+    let ran=false;h.beforeClaim=()=>{ran=true;if(change)change(h)};
+    const r=await claim(h);assert.ok(ran,name);
+    if(delivered){assert.ok(r.json.job,name);continue}
+    assert.deepEqual(r.json,{job:null},name);
+    assert.equal(h.n("SELECT count(*) n FROM account_code_jobs j JOIN account_challenges c ON c.id=j.challenge_id WHERE c.purpose='check' AND j.status='claimed'"),0,name);
+  }
 });
 
 // ---------------------------------------------------------------- heartbeat

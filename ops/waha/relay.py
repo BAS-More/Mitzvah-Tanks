@@ -29,7 +29,10 @@ CODE_TEXT='Your Mitzvah Tank sign-in code is {}. It expires in 10 minutes. Do no
 CODE_HOURLY_CAP=30
 CODE_BATCH=5
 MAX_RESPONSE=2*1024*1024
+# The Worker records a check-in only if the stored one is 30 s old (5 s if the state changed), counted in whole seconds,
+# and calls the relay down after 60 s. Send at 30 s plus one second of guard, and repeat between the steps of a slow pass.
 HEARTBEAT_INTERVAL=30
+HEARTBEAT_GUARD=1
 WAKE_INTERVAL=5
 FULL_INTERVAL=15
 SESSION_CONFIG={'webhooks':[], 'gows':{'storage':{'messages':True,'chats':True,'contacts':True,
@@ -57,13 +60,18 @@ class CodeRejected(Exception):
     pass
 
 
+class LinkLost(Exception):
+    # The sender stopped being the verified, paired one while a pass was running.
+    pass
+
+
 class HttpFailure(Exception):
     def __init__(self,status):
         self.status=status
         super().__init__('HTTP '+str(status))
 
 
-RELAY_ERRORS=(OSError,ValueError,HttpFailure,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error)
+RELAY_ERRORS=(OSError,ValueError,HttpFailure,LinkLost,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error)
 
 
 def failure_name(err):
@@ -199,6 +207,9 @@ class Relay:
         self.code_remote=code_remote
         self.allowed=set(cfg['approvedNumbers'])
         self.heartbeat=heartbeat if heartbeat is not None else {}
+        # Per Relay object, and main() builds a new one every wake: set when this wake's code step failed or rejected a job,
+        # so a --once run can exit non-zero. It is not carried between wakes.
+        self.code_error=None
     def worker(self,**payload):
         return self.remote.request(MACHINE_PATH,payload)
     def check_in(self,state,engine):
@@ -206,12 +217,23 @@ class Relay:
         # Only a relay that has codes switched on says anything about codes; older Workers never see the field.
         report={'codes':state=='paired'} if self.cfg.get('enableCodes') is True else {}
         key=(state,engine,report.get('codes'))
-        delay=HEARTBEAT_INTERVAL if self.heartbeat.get('last')==key else 5
+        delay=HEARTBEAT_INTERVAL+HEARTBEAT_GUARD if self.heartbeat.get('last')==key else 5
         if now-self.heartbeat.get('attempt',float('-inf'))<delay:return
         self.heartbeat['attempt']=now
         result=self.worker(action='heartbeat',state=state,engine=engine,**report)
         if result.get('recorded') is True:self.heartbeat['last']=key
-        elif result.get('recorded') is not False:raise ValueError('Worker did not acknowledge heartbeat')
+        elif result.get('recorded') is False:self.heartbeat.pop('last',None)  # the Worker held a newer one: retry soon
+        else:raise ValueError('Worker did not acknowledge heartbeat')
+    def between(self):
+        # A slow WAHA must not make a healthy relay look down or hold up a sign-in code. Slow steps call this between
+        # their requests. When a check-in or a code look is due, verify
+        # the link again: the check-in then reports the true state, and no code is claimed unless it is still paired.
+        now=time.monotonic()
+        beat_due='attempt' in self.heartbeat and now-self.heartbeat['attempt']>=HEARTBEAT_INTERVAL+HEARTBEAT_GUARD
+        code_due=self.cfg.get('enableCodes') is True and now-self.heartbeat.get('code_at',float('-inf'))>=WAKE_INTERVAL
+        if not (beat_due or code_due):return
+        if self.connection()!='paired':raise LinkLost()
+        if code_due:self.code_step()
     def connection(self):
         # This path reads only the private session and its own identity. It never claims jobs or reads chats.
         state,engine='unavailable',None
@@ -278,6 +300,7 @@ class Relay:
         add_event(self.db,key,phone,event,priority)
     def collect(self,now):
         for phone in sorted(self.allowed):
+            self.between()
             row=self.db.execute('SELECT stamp FROM cursors WHERE phone=?',(phone,)).fetchone()
             # First use imports recent pilot commands only. Later restarts resume
             # from the saved timestamp and re-read an overlap for delayed messages.
@@ -297,6 +320,7 @@ class Relay:
             for jid in chats:
                 chat=urllib.parse.quote(jid,safe='');offset=0
                 while True:
+                    self.between()
                     q=urllib.parse.urlencode({'limit':50,'offset':offset,'filter.timestamp.gte':low,
                         'filter.timestamp.lte':high,'filter.fromMe':'false','downloadMedia':'false'})
                     try:rows=self.local.request('/api/default/chats/'+chat+'/messages?'+q)
@@ -316,6 +340,7 @@ class Relay:
         # provider ID directly, and only for messages accepted by this relay.
         jobs=self.db.execute("SELECT * FROM jobs WHERE provider IS NOT NULL AND state='accepted' AND COALESCE(last_ack,0) BETWEEN 0 AND 2 AND created>=unixepoch()-604800").fetchall()
         for j in jobs:
+            self.between()
             phone=j['phone']
             if phone not in self.allowed:continue
             chat=urllib.parse.quote(phone+'@c.us',safe='');mid=urllib.parse.quote(j['provider'],safe='')
@@ -339,6 +364,7 @@ class Relay:
                 self.db.execute('UPDATE jobs SET last_ack=? WHERE id=?',(ack,j['id']))
     def flush(self):
         for e in self.db.execute('SELECT * FROM events WHERE payload IS NOT NULL ORDER BY priority,rowid').fetchall():
+            self.between()
             if e['phone'] not in self.allowed:
                 with self.db:self.db.execute('UPDATE events SET payload=NULL WHERE id=?',(e['id'],))
                 continue
@@ -407,15 +433,30 @@ class Relay:
             state='failed' if e.status in (400,401,403,404,422,429) else 'unknown'
         except (OSError,ValueError,TypeError,AttributeError,http.client.HTTPException):state='unknown'
         with self.db:self.db.execute('UPDATE codes SET state=? WHERE id=?',(state,jid))
-    def code_pass(self):
+    def note_code_problem(self,line):
+        # Logged when it first appears or changes, not on every 5 s wake. Names only: no code, phone or token.
+        self.code_error=line
+        if self.heartbeat.get('code_log')!=line:
+            self.heartbeat['code_log']=line;print(line,file=sys.stderr,flush=True)
+    def claim_codes(self):
         # Caller has confirmed the verified sender is paired. Check the cap first: a claimed code is erased at the Worker.
         for _ in range(CODE_BATCH):
-            if self.db.execute('SELECT COUNT(*) FROM codes WHERE created>unixepoch()-3600').fetchone()[0]>=CODE_HOURLY_CAP:return
+            if self.db.execute('SELECT COUNT(*) FROM codes WHERE created>unixepoch()-3600').fetchone()[0]>=CODE_HOURLY_CAP:return True
             try:job=self.claim_code()
             except CodeRejected:
-                print('Code job rejected',file=sys.stderr,flush=True);return
-            if job is None:return
+                self.note_code_problem('Code job rejected');return False
+            if job is None:return True
             self.send_code(job)
+        return True
+    def code_pass(self):
+        self.heartbeat['code_at']=time.monotonic()
+        if self.claim_codes() and self.heartbeat.pop('code_log',None):print('Code step recovered',file=sys.stderr,flush=True)
+    def code_step(self,settle=False):
+        # A failing code step must never stop reminders, events or receipts.
+        try:
+            if settle:self.settle_codes()
+            self.code_pass()
+        except RELAY_ERRORS as err:self.note_code_problem('Code step failed ('+failure_name(err)+')')
     def tick_codes(self):
         if self.cfg.get('enableCodes') is not True:return 'off'
         self.settle_codes()
@@ -430,10 +471,7 @@ class Relay:
         if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
         if self.cfg.get('enableCodes') is True:
             # Codes go first so they never wait behind reminders, history reads or receipts.
-            try:self.settle_codes();self.code_pass()
-            except RELAY_ERRORS as err:
-                # A failing code step must never stop reminders, events or receipts. Class name only: no code, phone or token.
-                print('Code step failed ('+failure_name(err)+')',file=sys.stderr,flush=True)
+            self.code_step(settle=True)
         self.collect(int(time.time()) if now is None else now)
         self.flush()
         self.receipts()
@@ -453,28 +491,38 @@ def main():
             cfg=read_config(a.state)
             relay=Relay(cfg,None,waha(cfg),Client(cfg['workerOrigin'],worker_headers(cfg)))
             print(relay.connection(),flush=True)
-        except (OSError,ValueError,HttpFailure,TypeError,KeyError,AttributeError,http.client.HTTPException):
+        except RELAY_ERRORS:
             print('Connection check unavailable',file=sys.stderr);raise SystemExit(1)
         return
     db=ledger(a.state);heartbeat={};last_full=float('-inf')
+    # What was last logged for each kind of wake, so a repeat is not logged again and a recovery is logged once.
+    logged={'full':None,'wake':None}
+    names={'full':('Relay unavailable','Relay recovered'),'wake':('Code check unavailable','Code check recovered')}
     with (a.state/'relay.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         while True:
+            # Wake every 5 s for sign-in codes; the full reminder pass runs every 15 s.
+            now=time.monotonic()
+            full=a.once or full_due(last_full,now)
+            kind='full' if full else 'wake'
             try:
                 cfg=read_config(a.state)
                 codes=Client(cfg['workerOrigin'],worker_headers(cfg,'codeToken')) if cfg.get('enableCodes') else None
                 r=Relay(cfg,db,waha(cfg),Client(cfg['workerOrigin'],worker_headers(cfg)),heartbeat,codes)
-                # Wake every 5 s for sign-in codes; the full reminder pass runs every 15 s.
-                now=time.monotonic()
-                full=a.once or full_due(last_full,now)
                 if full:last_full=now
                 if full or cfg.get('enableCodes'):
                     result=r.tick() if full else r.tick_codes()
                     if a.once:print(result,flush=True)
+                    # The code step never stops reminders, but a one-shot run must still say it failed.
+                    if a.once and r.code_error:raise SystemExit(1)
+                    # Only a wake that did the work clears the memory: an idle wake proves nothing about the last failure.
+                    if logged[kind]:print(names[kind][1],file=sys.stderr,flush=True)
+                    logged[kind]=None
             except RELAY_ERRORS as err:
-                # No raw receipt, URL, credential, message, recipient or QR enters logs.
-                cls=failure_name(err)
-                print('Relay unavailable ('+cls+')',file=sys.stderr,flush=True)
+                # No raw receipt, URL, credential, message, recipient or QR enters logs. Repeats of the same line are not logged.
+                line=names[kind][0]+' ('+failure_name(err)+')'
+                if line!=logged[kind]:print(line,file=sys.stderr,flush=True)
+                logged[kind]=line
                 if a.once:raise SystemExit(1)
             if a.once:break
             time.sleep(WAKE_INTERVAL)
