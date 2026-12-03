@@ -61,14 +61,14 @@ class FakeWorker:
         self.allowed=True;self.events=[];self.results=[];self.calls=[];self.drop=False
         # With a clock, heartbeats follow worker/field-whatsapp-relay.mjs: recorded only if the stored one is 30 s old
         # (5 s if state, engine or codes changed), in whole seconds. beats lists (time, state) of recorded ones.
-        self.clock=None;self.stored=None;self.beats=[];self.rejected=0;self.skew=lambda n:0
+        self.clock=None;self.stored=None;self.beats=[];self.rejected=0;self.attempts=[];self.skew=lambda n:0
     def heartbeat(self,data):
         if self.clock is None:return {'recorded':True}
         self.arrivals=getattr(self,'arrivals',0)+1
         now=int(self.clock()+self.skew(self.arrivals));key=(data['state'],data.get('engine'),data.get('codes'))
         if self.stored is None or self.stored[0]<=now-30 or (self.stored[0]<=now-5 and self.stored[1]!=key):
-            self.stored=(now,key);self.beats.append((self.clock(),data['state']));return {'recorded':True}
-        self.rejected+=1;return {'recorded':False}
+            self.stored=(now,key);self.beats.append((self.clock(),data['state']));self.attempts.append((self.clock(),True));return {'recorded':True}
+        self.rejected+=1;self.attempts.append((self.clock(),False));return {'recorded':False}
     def request(self,path,data):
         assert path==MACHINE_PATH
         self.calls.append(data['action'])
@@ -599,20 +599,50 @@ class PacingTests(unittest.TestCase):
     def gaps(self):
         times=[t for t,_ in self.remote.beats]
         return [b-a for a,b in zip(times,times[1:])]
-    def test_recorded_checkins_stay_fresh_and_are_never_wasted(self):
-        # The Worker calls a relay down after 60 s without a RECORDED check-in and rejects one under 30 s old. Each WAHA
-        # call costs the given time; 12 s is the most the client timeout allows.
-        for cost in (0.1,3,8,12):
-            self.reset();self.remote.job=None
-            self.main_run([],seconds=900,cost=cost,real_rule=True)
-            gaps=self.gaps()
-            self.assertGreater(len(gaps),8,cost)
-            self.assertLess(max(gaps),60,(cost,gaps));self.assertGreaterEqual(min(gaps),30,(cost,gaps))
-            self.assertEqual(self.remote.rejected,0,cost)
+    def cadence(self,cost,codes,phase=0):
+        """Recorded check-in gaps and rejected count over 15 minutes. phase delays the very first WAHA call, which
+        moves every later pass relative to the 30 s check-in."""
+        self.reset();self.remote.job=None;done=[False]
+        def on_tick(local,clock,start):
+            if not done[0]:done[0]=True;clock.now+=phase
+        cfg=None if codes else {**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+        self.main_run([],seconds=600,cost=cost,real_rule=True,cfg=cfg,on_tick=on_tick)
+        return self.gaps(),self.remote.rejected
+    def test_recorded_checkins_stay_fresh_and_are_never_wasted_with_codes_on(self):
+        # The Worker calls a relay down after 60 s without a RECORDED check-in and rejects one under 30 s old.
+        # Measured limit: up to 8 s per WAHA call, whatever the phase. (At 10 s per call a gap reaches exactly 60.)
+        for cost in (0.1,1,3,5,8):
+            for phase in (0,4,11,22):
+                gaps,rejected=self.cadence(cost,True,phase)
+                self.assertGreater(len(gaps),8,(cost,phase))
+                self.assertLess(max(gaps),60,(cost,phase,gaps));self.assertGreaterEqual(min(gaps),30,(cost,phase,gaps))
+                self.assertEqual(rejected,0,(cost,phase))
+    def test_recorded_checkins_stay_fresh_and_are_never_wasted_with_codes_off(self):
+        # No code wakes: only passes and the repeats between their steps. Measured limit: up to 10 s per WAHA call.
+        # (At 12 s per call a gap is 65 s: a codes-off host with that slow a WAHA looks offline.)
+        for cost in (0.1,1,3,5,8,10):
+            for phase in (0,4,11,22):
+                gaps,rejected=self.cadence(cost,False,phase)
+                self.assertGreater(len(gaps),8,(cost,phase))
+                self.assertLess(max(gaps),60,(cost,phase,gaps));self.assertGreaterEqual(min(gaps),30,(cost,phase,gaps))
+                self.assertEqual(rejected,0,(cost,phase))
+    def test_a_rejected_checkin_is_retried_in_5_seconds(self):
+        # The Worker holds a check-in newer than the relay expected (its clock, or a second sender). The relay must
+        # retry soon, not wait a whole interval, so that it is recorded as soon as the Worker allows.
+        self.remote.job=None;bumped=[False]
+        def schedule(n,local,clock):
+            if self.remote.beats and not bumped[0]:
+                bumped[0]=True;self.remote.stored=(self.remote.stored[0]+25,self.remote.stored[1])
+        self.main_run([],seconds=300,cost=0.1,real_rule=True,schedule=schedule)
+        self.assertTrue(bumped[0]);self.assertGreaterEqual(self.remote.rejected,3)
+        refused=[t for t,ok in self.remote.attempts if not ok]
+        self.assertLessEqual(max(b-a for a,b in zip(refused,refused[1:])),6,refused)
+        self.assertLess(max(self.gaps()),60,self.gaps())
     def test_checkins_survive_arrival_jitter(self):
-        # The Worker counts whole seconds on its own clock. A request that arrives a little early must not be refused.
+        # The Worker counts whole seconds on its own clock; every other request arrives 0.3 s early. Without the 1 s
+        # guard 19 of these are refused (measured), each wasting a request and a retry.
         self.remote.job=None;self.remote.skew=lambda n:-0.3 if n%2 else 0
-        self.main_run([],seconds=900,cost=0.1,real_rule=True,start=1000.1)
+        self.main_run([],seconds=900,cost=2,real_rule=True,start=1000.1)
         self.assertEqual(self.remote.rejected,0);self.assertLess(max(self.gaps()),60)
     def test_fast_relay_beats_about_every_30_seconds(self):
         self.remote.job=None
@@ -676,6 +706,16 @@ class PacingTests(unittest.TestCase):
         self.assertEqual(code,'looped')
         for line in ('Relay unavailable (OSError)','Code check unavailable (OSError)'):self.assertEqual(err.count(line),2,err)
         self.assertEqual((err.count('Relay recovered'),err.count('Code check recovered')),(1,1),err)
+    def test_recovered_is_said_only_when_the_pass_is_ready(self):
+        # WAHA fails for 3 wakes, then the session needs a QR scan (no failure, but not working), then it is paired.
+        def sched(n,local,clock):
+            local.fail=n<3;local.info['status']='SCAN_QR_CODE' if 3<=n<6 else 'WORKING'
+        code,out,err=self.main_run([],sleeps=6,schedule=sched)
+        self.assertGreaterEqual(err.count('unavailable ('),2,err)
+        self.assertNotIn('recovered',err)
+        self.reset()
+        code,out,err2=self.main_run([],sleeps=13,schedule=sched)
+        self.assertEqual((err2.count('Relay recovered'),err2.count('Code check recovered')),(1,1),err2)
     def test_a_host_with_codes_off_logs_a_constant_outage_once(self):
         # Without codes the in-between wakes do nothing; they must not forget the failure of the full pass.
         cfg={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}

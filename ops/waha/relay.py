@@ -515,9 +515,11 @@ def main():
                     if a.once:print(result,flush=True)
                     # The code step never stops reminders, but a one-shot run must still say it failed.
                     if a.once and r.code_error:raise SystemExit(1)
-                    # Only a wake that did the work clears the memory: an idle wake proves nothing about the last failure.
-                    if logged[kind]:print(names[kind][1],file=sys.stderr,flush=True)
-                    logged[kind]=None
+                    # Only a wake that reached 'ready' clears the memory and says recovered: an idle wake, an unpaired
+                    # link and an unavailable one prove nothing about the last failure.
+                    if result=='ready':
+                        if logged[kind]:print(names[kind][1],file=sys.stderr,flush=True)
+                        logged[kind]=None
             except RELAY_ERRORS as err:
                 # No raw receipt, URL, credential, message, recipient or QR enters logs. Repeats of the same line are not logged.
                 line=names[kind][0]+' ('+failure_name(err)+')'
