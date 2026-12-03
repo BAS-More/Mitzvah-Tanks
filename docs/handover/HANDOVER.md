@@ -21,9 +21,9 @@ Seven of the original 25 unfinished items meet their requested behaviour with lo
 | WhatsApp | The production Python relay, staff Worker, machine Worker, migrated SQLite and durable host journal exchange real requests over loopback TLS in the integration test. A synthetic WAHA service supplies pairing state, delivery receipts and WhatsApp replies. Evidence covers pickup, quoted acknowledgements, help, consent, opt-out, rejection/backoff, lost responses, restart and a pending alert delivered once after reconnect. The test ran with zero real WAHA engines, paired handsets or external sends. [Integration test](../validation/field-waha-e2e.py) · [Operator procedure](../validation/WHATSAPP-PILOT.md) |
 | Verify the link before enabling sends | Apply migration `0011_field_wa_heartbeat.sql`. With both send gates off, run `python3 ops/waha/relay.py --status-only` on the approved relay host. **Admin → WhatsApp reminders → Delivery setup and queue** shows the Worker-timestamped latest check-in. The service reports roughly every 30 seconds when WAHA answers quickly. At 60 seconds without a fresh report it shows offline and the phone state becomes unknown. [Host kit](../../ops/waha/README.md) |
 
-### Phone and email sign-in (not merged)
+### Phone and email sign-in (built, not deployed)
 
-Phone and email sign-in, server and screens together, is on the local branch `feat/phone-email-sign-in`. It is not pushed, not in main and not deployed. Accessibility fixes, replacing a lost Admin contact and the relay clean-up are not merged. The server review left one test-only issue open, and its fix is not reviewed yet. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. Publishing steps, including the repair an upgraded database needs, are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
+Phone and email sign-in, server and screens together, is built and not deployed, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list). Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. Publishing steps, including the repair an upgraded database needs, are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
 
 ### Inputs required for a field sign-off
 
