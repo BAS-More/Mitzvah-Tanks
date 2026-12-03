@@ -116,6 +116,7 @@ function fieldDate(value) {
 const fieldClock = value => typeof value==='string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value);
 const fieldActionKeys={
   createTank:['name','seats','capacity','organiserId'],createShift:['tankId','driverId','date','start','end','pickup','destination','returnTo'],
+  editShift:['shiftId','version','date','start','end','pickup','destination','returnTo'],
   assignDriver:['shiftId','version','driverId'],assignCrew:['shiftId','version','memberId','travel','standby'],
   addDriverOffer:['shiftId','version','driverId'],acceptOffer:['shiftId','version'],declineOffer:['shiftId','version'],
   removeCrew:['shiftId','version','memberId'],acceptDriver:['shiftId','version'],cancelDriver:['shiftId','version'],
@@ -219,7 +220,40 @@ async function fieldWritePlan(db,env,actor,b) {
   const selfContext={...access.context,ownerId:actor.id};
   const selfAllowed=positionAllows(actor,'signup','write',selfContext);
   guards.push(fieldGuard('EXISTS(SELECT 1 FROM field_shifts WHERE id=? AND version=?)',[s.id,b.version],'stale_version'));
-  if (b.action==='addDriverOffer') {
+  if (b.action==='editShift') {
+    requireManager('schedule',tank);
+    if (!fieldDate(b.date)||!fieldClock(b.start)||!fieldClock(b.end)||b.start>=b.end) fieldFail('invalid_shift_times');
+    const pickup=fieldText(b.pickup),destination=fieldText(b.destination),returnTo=fieldText(b.returnTo);
+    const timed=b.date!==s.date||b.start!==s.start_time||b.end!==s.end_time;
+    const moved=pickup!==s.pickup,redirected=destination!==s.destination,returned=returnTo!==s.return_to;
+    if (!timed && !moved && !redirected && !returned) fieldFail('no_changes');
+    guards.push(fieldGuard('NOT EXISTS(SELECT 1 FROM field_custody WHERE shift_id=? AND released_at IS NOT NULL)',[s.id],'shift_completed'));
+    if (timed) {
+      guards.push(fieldGuard('NOT EXISTS(SELECT 1 FROM field_custody WHERE shift_id=?)',[s.id],'custody_in_progress'),
+        // Keys pass in shift order. Ahead of a shift with custody this one could never be received.
+        fieldGuard('NOT EXISTS(SELECT 1 FROM field_custody c JOIN field_shifts o ON o.id=c.shift_id WHERE c.tank_id=? AND o.id!=? AND (o.date>? OR (o.date=? AND o.start_time>?)))',
+          [tank.id,s.id,b.date,b.date,b.start],'custody_order'),
+        fieldGuard('NOT EXISTS(SELECT 1 FROM field_outreach_activities WHERE shift_id=?)',[s.id],'outreach_recorded'),
+        fieldGuard('NOT EXISTS(SELECT 1 FROM field_shifts WHERE tank_id=? AND date=? AND start_time<? AND end_time>? AND id!=?)',
+          [tank.id,b.date,b.end,b.start,s.id],'tank_double_booked'),
+        ...fieldDriverGuards(s.driver_id,tank.id,b.date,b.start,b.end,s.id),
+        fieldGuard("NOT EXISTS(SELECT 1 FROM field_crew me JOIN field_shifts o ON o.id!=me.shift_id AND o.date=? AND o.start_time<? AND o.end_time>? WHERE me.shift_id=? AND me.status!='standby' AND (o.driver_id=me.member_id OR EXISTS(SELECT 1 FROM field_crew c WHERE c.shift_id=o.id AND c.member_id=me.member_id AND c.status!='standby')))",
+          [b.date,b.end,b.start,s.id],'crew_double_booked'));
+      // Acceptance was for the old date and time, so everyone assigned confirms again. An open help report stays visible.
+      commands.push(query("UPDATE field_crew SET status='assigned' WHERE shift_id=? AND status='accepted'",s.id),
+        query("DELETE FROM field_checkins WHERE shift_id=? AND status!='help'",s.id));
+    }
+    // Travel estimates to a replaced meeting place no longer hold. Crew meeting on site travel to the destination.
+    if (moved) commands.push(query("DELETE FROM field_travel_plans WHERE shift_id=? AND member_id NOT IN(SELECT member_id FROM field_crew WHERE shift_id=? AND travel='meet')",s.id,s.id));
+    if (redirected) commands.push(query("DELETE FROM field_travel_plans WHERE shift_id=? AND member_id IN(SELECT member_id FROM field_crew WHERE shift_id=? AND travel='meet')",s.id,s.id));
+    const status=timed && s.driver_id?'assigned':s.driver_status;
+    commands.push(query('UPDATE field_shifts SET date=?,start_time=?,end_time=?,pickup=?,destination=?,return_to=?,driver_status=?,version=version+1 WHERE id=?',
+      b.date,b.start,b.end,pickup,destination,returnTo,status,s.id));
+    // The field_moved_shift trigger reissues notices for every other change. Destination is outside its columns.
+    if (redirected && !timed && !moved && !returned) commands.push(
+      query("UPDATE field_reminders SET cancelled_at=unixepoch() WHERE shift_id=? AND kind IN ('assignment','pickup') AND cancelled_at IS NULL",s.id),
+      query("INSERT OR IGNORE INTO field_reminders(shift_id,recipient_id,kind) SELECT s.id,a.member_id,k.kind FROM field_shifts s JOIN (SELECT id AS shift_id,driver_id AS member_id FROM field_shifts WHERE driver_id IS NOT NULL UNION SELECT shift_id,member_id FROM field_crew WHERE status IN ('assigned','accepted')) a ON a.shift_id=s.id CROSS JOIN (SELECT 'assignment' AS kind UNION ALL SELECT 'pickup') k WHERE s.id=?",s.id));
+  } else if (b.action==='addDriverOffer') {
     requireManager('schedule',tank);
     if (!fieldId(b.driverId) || b.driverId===s.driver_id) fieldFail('invalid_replacement_driver');
     guards.push(...fieldDriverGuards(b.driverId,tank.id,s.date,s.start_time,s.end_time,s.id));

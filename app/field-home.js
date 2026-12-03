@@ -54,6 +54,11 @@ function rosterShiftView(s) {
     '<h2>'+e(t.name)+' · Shift details</h2><p>'+e(rosterTime(s))+'</p><dl class="account-data">'+dl('Pickup',s.pickup)+dl('Destination',s.destination)+dl('Return by',s.end+' · '+s.returnTo)+dl('Driver',s.driverName||'Driver needed')+dl('Driver status',s.driverStatus)+'</dl><h3>Crew</h3>';
   html+=s.crew.length?s.crew.map(c=>'<div class="shift-row"><span>'+e(c.name)+' · '+e(c.travel==='ride'?'riding':'meeting on site')+' · '+e(c.status)+'</span>'+
     (t.canAssignCrew?rosterSimpleAction('removeCrew','Remove '+c.name,ctx+' data-member="'+e(c.memberId)+'"'):'')+'</div>').join(''):'<p>No crew assigned.</p>';
+  if(t.canSchedule)html+=rosterForm('editShift','Edit shift',
+    '<p>Changing the date or times asks the driver and crew to accept again.</p>'+
+    [['date','Shift date',s.date,'date'],['start','Pickup time',s.start,'time'],['end','Return by',s.end,'time'],
+      ['pickup','Pickup location',s.pickup],['destination','Destination',s.destination],['returnTo','Return location',s.returnTo]]
+      .map(([name,label,value,type='text'])=>rosterTextField(name,label,type,'required '+(type==='text'?'maxlength="180" ':'')+'value="'+e(value)+'"')).join(''),'Save shift',ctx);
   if(t.canSchedule)html+=rosterForm('assignDriver','Assign or replace driver',field('Driver',rosterSelect('driverId','<option value="">Leave shift open</option>'+rosterOptions(people,'driver',s.driverId))),'Save driver',ctx);
   if(t.canAssignCrew&&people.some(p=>p.role==='bochur'))html+=rosterForm('assignCrew','Assign a bochur',field('Bochur',rosterSelect('memberId',rosterOptions(people,'bochur')))+field('Travel',travel)+field('Standby','<input name="standby" type="checkbox">'),'Save crew assignment',ctx);
   if(account.role==='driver'&&s.driverId===account.id) {
