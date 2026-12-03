@@ -23,7 +23,9 @@ Seven of the original 25 unfinished items meet their requested behaviour with lo
 
 ### Phone and email sign-in (built, not deployed)
 
-Phone and email sign-in, server and screens together, is built and not deployed, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list). Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. Publishing steps, including the repair an upgraded database needs, are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
+Phone and email sign-in, server and screens together, is built, committed and pushed on 4 December 2026 ([PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10)), and not deployed, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list). Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. Publishing steps, including the repair an upgraded database needs, are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
+
+Local results are in the [evidence](../validation/EVIDENCE.md). Before publishing: confirm D1 access on the host, rebuild any database that has an earlier `0012`, run `field-waha-e2e.py` on Linux with Node 24, try sign-in, an extra check, an invitation and a lost-contact request on a test Site, and update the Worker and `ops/waha/jobs.py` together.
 
 ### Inputs required for a field sign-off
 

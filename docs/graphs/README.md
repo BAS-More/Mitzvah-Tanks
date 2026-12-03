@@ -11,6 +11,8 @@ The first implementation merged through [PR #1](https://github.com/BAS-More/Mitz
 
 [Download the Caulfield kit or watch the recorded shift](../artifacts/signed-in-shift/README.md) to follow the three signed-in accounts, then enter Admin practice.
 
+Phone and email sign-in is in [PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10), tested locally and not deployed.
+
 The current graph adds the WAHA host, machine endpoint, heartbeat, local integration evidence, physical pilot gate, per-community recovery drill and the signed-in review build. [WAHA qualification](../validation/WHATSAPP-PILOT.md) · [Current test evidence](../validation/EVIDENCE.md)
 
 The JSON graph uses stable node IDs and directed edges. Evidence paths are relative to the repository root. Treat a checked design, a local practice result and a deployed version as separate observations.

@@ -42,6 +42,29 @@ On the private host, the relay reports its session state while sending is disabl
 
 These maps describe the application source at `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Use them to decide which account, route and test records a change affects. The field workflows below run in an Admin’s practice workspace using sample people. A real signed-in member has a separate account home.
 
+## Phone and email sign-in
+
+This workflow is in [PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10) and is not deployed. The rules and limits are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
+
+```mermaid
+flowchart TD
+    Start["Enter phone or email"] --> Code["Enter the six-digit code"]
+    Invite["Open an invitation link"] --> Code
+    Code --> Home["Role home"]
+    Home -->|Admin change| Check{"Extra check needed?"}
+    Check -->|No| Change["Change is saved"]
+    Check -->|Yes| Second["Code to the other contact"]
+    Second --> Change
+    Second -->|Active Admin and WhatsApp is out| Email["Code to own verified email"]
+    Email --> Change
+    Email -.->|Not allowed| Own["Change own contacts"]
+    Home -->|Admin lost one contact| Lost["Code on the remaining contact starts a request"]
+    Lost --> Wait["24-hour wait, other Admins emailed"]
+    Wait --> Complete["Code on the remaining and the new contact"]
+    Wait -->|Any Admin, or a code on the lost contact| Cancel["Request cancelled"]
+    Complete --> Home
+```
+
 ## From account to workspace
 
 ```mermaid

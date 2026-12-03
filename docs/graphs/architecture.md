@@ -46,6 +46,19 @@ The [local integration](../validation/field-waha-e2e.py) uses both application W
 
 Sign-in sets a session cookie (`__Host-mt_session`) after a six-digit code. The code goes by email or WhatsApp. `worker/auth.mjs` holds the contacts, codes, sessions and `/api/auth/*` routes. On each request, `accountIdentity` in `worker/members.mjs` reads the session and checks that the member is still active. Identity no longer comes from a platform header. `REIMBURSEMENT_MEMBERS` is now keyed by member id, and an entry with an old key gives practice mode without an error. Server and screens are built and not deployed. They include replacing a lost Admin contact, with screens on My account, the Admin home and the member list. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. [Auth module](../../worker/auth.mjs) · [Members](../../worker/members.mjs)
 
+```mermaid
+flowchart LR
+    Person["Phone or email at sign-in"] --> Auth["worker/auth.mjs: codes, sessions, limits"]
+    Auth -->|Email code and notices| Resend["Resend"]
+    Auth -->|WhatsApp code job| Queue["D1 code queue"]
+    Relay["Linux WAHA relay"] -->|Claims with the sign-in token| Queue
+    Relay -->|Check-in with the reminder token| Beat["field_wa_heartbeat"]
+    Beat -->|Offer phone codes or treat WhatsApp as out| Auth
+    Jobs["Minute jobs: signin and recovery"] --> Auth
+    Auth --> D1["D1 tables from migration 0012"]
+    Auth --> Identity["accountIdentity in worker/members.mjs"]
+```
+
 ## Historical version-33 runtime
 
 Source checkpoint `e35e226c81f23054bdc39c5a05e6cf82bca66e97`. Each solid edge below represents a path in the checked-in source. The table below distinguishes the current implementation from proposed production services. Runtime checks and deployment evidence belong to the handover for the revision being reviewed.

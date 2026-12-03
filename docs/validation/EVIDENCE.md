@@ -6,6 +6,8 @@ The tested implementation, review kit, handover and recorded results are preserv
 
 **Re-run on 3 December 2026 AEDT, Windows 11 and WSL Ubuntu.** On unmodified `main` at `02fd3de`, the build and the Caulfield walkthrough passed. `d1-adapter` failed on Node 22.23.1 and 24.14.0 because a comment-only SQL remainder returned a finalized statement, and `account-ui` failed on Windows because of a `--single-process` browser flag. With the two fixes on branch `fix/qa-portability`, 29 checks passed on Windows with Node 22.23.1, Python 3.14 and Chromium 1243, using a local compatibility shim for Unix process signals. The relay suite (17 tests) passed in WSL, and the WhatsApp integration passed in WSL on Node 24.18.1 with no real sends.
 
+**Phone and email sign-in, 4 December 2026 AEDT, Windows 11 and WSL Ubuntu.** On `ff5db44` ([PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10)) 40 of 40 checks passed on Windows, with the relay suite in WSL. `field-waha-e2e.py` was not run (no Node 24 in WSL). Email and WhatsApp were synthetic services and the database was local SQLite. Hosted D1, Resend, a paired phone and a screen reader are NOT YET VERIFIED.
+
 | Check | Observed result and environment |
 | --- | --- |
 | Staff and practice | The local regression and browser smoke covered Fleet → View tank → View shift in three independent signed-in accounts, cover and stock, membership/positions, invitations, four role homes, 19 practice lessons and six review/install assets. The guided smoke reported zero uncaught page errors. [Roster walkthrough](../../qa-support/accounts/field_fleet_ui.py) · [Guided smoke](smoke.py) |
