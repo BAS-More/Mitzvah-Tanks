@@ -88,13 +88,15 @@ export const accountChallenges = sqliteTable("account_challenges", {
   createdAt: integer("created_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
   usedAt: integer("used_at"),
-  verifiedAt: integer("verified_at")
+  verifiedAt: integer("verified_at"),
+  deliver: integer("deliver").notNull().default(0)
 }, table => [
   index("account_challenges_contact_idx").on(table.contactMac, table.expiresAt),
   index("account_challenges_expiry_idx").on(table.expiresAt),
   check("account_challenges_purpose", sql`purpose IN ('signin','invite','check')`),
   check("account_challenges_kind", sql`contact_kind IN ('phone','email')`),
-  check("account_challenges_attempts", sql`attempts >= 0 AND attempts <= 5`)
+  check("account_challenges_attempts", sql`attempts >= 0 AND attempts <= 5`),
+  check("account_challenges_deliver", sql`deliver IN (0,1)`)
 ]);
 
 export const accountSendCounts = sqliteTable("account_send_counts", {
@@ -127,7 +129,7 @@ export const accountSessions = sqliteTable("account_sessions", {
 
 export const accountCodeJobs = sqliteTable("account_code_jobs", {
   id: text("id").primaryKey(),
-  challengeId: text("challenge_id").notNull().references(() => accountChallenges.id),
+  challengeId: text("challenge_id").notNull().references(() => accountChallenges.id, { onDelete: "cascade" }),
   sealedPhone: text("sealed_phone"),
   sealedCode: text("sealed_code"),
   status: text("status").notNull().default("queued"),

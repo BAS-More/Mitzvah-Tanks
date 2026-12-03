@@ -26,9 +26,11 @@ CREATE TABLE `account_challenges` (
   `expires_at` integer NOT NULL,
   `used_at` integer,
   `verified_at` integer,
+  `deliver` integer NOT NULL DEFAULT 0,
   CONSTRAINT `account_challenges_purpose` CHECK (purpose IN ('signin','invite','check')),
   CONSTRAINT `account_challenges_kind` CHECK (contact_kind IN ('phone','email')),
-  CONSTRAINT `account_challenges_attempts` CHECK (attempts >= 0 AND attempts <= 5)
+  CONSTRAINT `account_challenges_attempts` CHECK (attempts >= 0 AND attempts <= 5),
+  CONSTRAINT `account_challenges_deliver` CHECK (deliver IN (0,1))
 );
 --> statement-breakpoint
 CREATE INDEX `account_challenges_contact_idx` ON `account_challenges` (`contact_mac`,`expires_at`);
@@ -67,7 +69,7 @@ CREATE INDEX `account_sessions_expiry_idx` ON `account_sessions` (`expires_at`);
 --> statement-breakpoint
 CREATE TABLE `account_code_jobs` (
   `id` text PRIMARY KEY NOT NULL,
-  `challenge_id` text NOT NULL REFERENCES `account_challenges`(`id`),
+  `challenge_id` text NOT NULL REFERENCES `account_challenges`(`id`) ON DELETE CASCADE,
   `sealed_phone` text,
   `sealed_code` text,
   `status` text NOT NULL DEFAULT 'queued',

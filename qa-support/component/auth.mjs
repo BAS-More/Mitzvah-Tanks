@@ -20,6 +20,10 @@ ok(()=>assert.deepEqual(authContact('+44 7911 123456'),{kind:'phone',value:'4479
 ok(()=>assert.deepEqual(authContact('+12345678'),{kind:'phone',value:'12345678'}));
 ok(()=>assert.deepEqual(authContact('+61 0412 345 678'),{kind:'phone',value:'61412345678'}));
 ok(()=>assert.deepEqual(authContact('+123456789012345'),{kind:'phone',value:'123456789012345'}));
+// Contacts: bare digits without "+" only in the Australian 04.. and 61.. forms; every other country needs "+"
+ok(()=>assert.deepEqual(authContact('+14155550132'),{kind:'phone',value:'14155550132'}));
+for(const v of ['4155550132','14155550132','415 555 0132','447911123456','6141234567','612345678901234','61 0412 345 6789','0061412345678','+0412345678'])ok(()=>assert.equal(authContact(v),null,v));
+ok(()=>assert.deepEqual(authContact('610412345678'),{kind:'phone',value:'61412345678'}));
 // Contacts: emails
 ok(()=>assert.deepEqual(authContact(' Name@Example.com '),{kind:'email',value:'name@example.com'}));
 ok(()=>assert.deepEqual(authContact('NAME@example.com'),authContact('name@EXAMPLE.COM')));
@@ -115,6 +119,16 @@ assert.throws(()=>ins("UPDATE account_code_jobs SET status='claimed' WHERE id='j
 ins("UPDATE account_code_jobs SET status='claimed',sealed_phone=NULL,sealed_code=NULL,claimed_at=? WHERE id='j1'",now);
 checks++;
 
+// A challenge's code job goes with it (cleanup deletes challenges), and a challenge records whether a delivery was reserved
+assert.ok(cols('account_challenges').includes('deliver'));checks++;
+assert.equal(db.prepare("SELECT dflt_value d FROM pragma_table_info('account_challenges') WHERE name='deliver'").get().d,'0');checks++;
+assert.throws(()=>ins("UPDATE account_challenges SET deliver=2 WHERE id='c1'"),/constraint/i);checks++;
+assert.equal(db.prepare("SELECT count(*) n FROM account_code_jobs WHERE challenge_id='c3'").get().n,1);
+ins("DELETE FROM account_challenges WHERE id='c3'");
+assert.equal(db.prepare("SELECT count(*) n FROM account_code_jobs WHERE challenge_id='c3'").get().n,0);checks++;
+assert.match(read('db/schema.ts','utf8'),/challengeId: text\("challenge_id"\)\.notNull\(\)\.references\(\(\) => accountChallenges\.id, \{ ?onDelete: "cascade" ?\}\)/);checks++;
+assert.match(read('db/schema.ts','utf8'),/deliver: integer\("deliver"\)\.notNull\(\)\.default\(0\)/);checks++;
+
 // crew_invites: rebuild keeps rows, columns, indexes and triggers
 const oldDb=open();for(const f of migrations.filter(f=>f<'0012'))applyFile(oldDb,f);
 const invitesSql="INSERT INTO crew_invites(id,token_hash,email,name,role,position_id,status,created_by,created_at,expires_at,accepted_by,acceptance_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
@@ -165,5 +179,343 @@ assert.throws(()=>oldDb.prepare("INSERT INTO crew_invites(id,token_hash,role,pos
 assert.throws(()=>oldDb.prepare("INSERT INTO crew_invites(id,token_hash,email,phone,role,position_id,created_by,created_at,expires_at) VALUES ('x2','tx2',NULL,NULL,'driver','driver','a','b','c')").run(),/constraint/i);checks++;
 assert.throws(()=>oldDb.prepare("INSERT INTO crew_invites(id,token_hash,email,phone,role,position_id,created_by,created_at,expires_at) VALUES ('x3','tx3','','','driver','driver','a','b','c')").run(),/constraint/i);checks++;
 assert.throws(()=>oldDb.prepare("INSERT INTO crew_invites(id,token_hash,email,role,position_id,created_by,created_at,expires_at,status) VALUES ('x4','tx4','q@example.com','driver','driver','a','b','c','bogus')").run(),/constraint/i);checks++;
+
+
+// ===== Code challenges and sessions, through the built Worker (run `npm run build` first) =====
+const W=await import('../../dist/server/index.js');
+const DAY=864e5,HOUR=36e5,T0=1_799_971_200_000; // a UTC midnight, so hour and day buckets start here
+let clock=T0;const realNow=Date.now,realFetch=globalThis.fetch,realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
+Date.now=()=>clock; // the Worker reads Date.now(); no production clock hook exists
+const seen=[];const realConsole={};for(const m of ['log','info','warn','error','debug']){realConsole[m]=console[m];console[m]=(...a)=>seen.push(a.map(String).join(' '))}
+const sent=[];
+const fakeResend=async(url,init)=>{sent.push({url:String(url),init,body:JSON.parse(init.body)});return new Response('{"id":"fake"}',{status:200})};
+globalThis.fetch=fakeResend; // the only delivery sink: a fake Resend
+const codeOf=m=>/(?<![0-9])([0-9]{6})(?![0-9])/.exec(m.body.text)[1];
+const wrongOf=c=>String((Number(c)+1)%1000000).padStart(6,'0');
+const sha=async text=>Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(text))).toString('hex');
+function wHost(extra={}){
+  const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');for(const f of migrations)applyFile(sql,f);
+  const log=[];
+  const stmt=(q,v=[])=>{
+    const run=()=>{log.push(q);const b=sql.prepare('SELECT total_changes() n').get().n;const results=sql.prepare(q).all(...v);return{results,success:true,meta:{changes:sql.prepare('SELECT total_changes() n').get().n-b}}};
+    return{bind:(...a)=>stmt(q,a),first:async()=>{log.push(q);return sql.prepare(q).get(...v)??null},all:async()=>run(),run:async()=>run(),execute:run};
+  };
+  const DB={prepare:q=>stmt(q),async batch(items){sql.exec('BEGIN');try{const r=items.map(i=>i.execute());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
+  const env={DB,FIELD_AUTH_SECRET:['test','secret'].join('-')+'-'.padEnd(40,'s'),FIELD_EMAIL_API_KEY:['re','fake'].join('_')+'-'.padEnd(24,'k'),FIELD_EMAIL_FROM:'Mitzvah Tank <signin@example.invalid>',...extra};
+  const member=(id,status='active',role='driver')=>sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'',status,status==='active'?role:null);
+  const contact=(id,kind,value,verified=true)=>sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,kind,value,verified?T0:null,T0);
+  member('m1');contact('m1','email','alice@example.com');contact('m1','phone','61412345678');
+  member('m2');contact('m2','email','bob@example.com');
+  member('m3');contact('m3','email','carol@example.com',false);
+  member('m4','revoked');contact('m4','email','rev@example.com');
+  member('m5');contact('m5','email','dan@example.com');
+  return{sql,env,log,n:(q,...a)=>sql.prepare(q).get(...a).n};
+}
+const wPending=()=>{const pending=[];return{pending,waitUntil:p=>pending.push(p),settle:async()=>{await Promise.all(pending.splice(0))}}};
+const cookieString=jar=>[...jar].map(([k,v])=>k+'='+v).join('; ');
+class WBrowser{
+  constructor(h){this.h=h;this.jar=new Map();this.ctx=wPending()}
+  async post(path,body,headers={},method='POST'){
+    const cookie=cookieString(this.jar),mark=this.h.log.length;
+    const req=new Request('https://mitzvah.test/api/auth/'+path,{method,headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...headers},body:body===undefined||method==='GET'?undefined:JSON.stringify(body)});
+    const res=await W.default.fetch(req,this.h.env,this.ctx);
+    const work=this.h.log.slice(mark); // database work done by the time the reply exists (before waitUntil work settles)
+    const text=await res.text(),setCookies=res.headers.getSetCookie();
+    for(const c of setCookies){const [pair,...attrs]=c.split('; ');const i=pair.indexOf('=');const name=pair.slice(0,i),val=pair.slice(i+1);if(attrs.includes('Max-Age=0')||val==='')this.jar.delete(name);else this.jar.set(name,val)}
+    await this.ctx.settle();
+    let json=null;try{json=JSON.parse(text)}catch{}
+    return{status:res.status,json,text,names:[...res.headers.keys()].sort(),setCookies,work,res};
+  }
+  start(contact,more={}){return this.post('start',{contact,...more})}
+  verify(code){return this.post('verify',{code})}
+  request(){return new Request('https://mitzvah.test/x',{headers:{Cookie:cookieString(this.jar)}})}
+}
+const shape=r=>JSON.stringify([r.status,r.text,r.names,r.setCookies.map(c=>c.replace(/=[^;]+/,'=*')),r.work]);
+const tokenOf=setCookie=>/^__Host-mt_session=([A-Za-z0-9_-]{43});/.exec(setCookie)[1];
+async function t(name,fn){try{await fn();checks++}catch(e){e.message='['+name+'] '+e.message;throw e}}
+const signIn=async(h,contactText='alice@example.com')=>{const b=new WBrowser(h);await b.start(contactText);const code=codeOf(sent.at(-1));const v=await b.verify(code);assert.equal(v.status,200);return{b,code,v}};
+const SESSION_RE=/^__Host-mt_session=[A-Za-z0-9_-]{43}; Max-Age=7776000; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
+const CHALLENGE_RE=/^__Host-mt_challenge=[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}; Max-Age=600; Path=\/; Secure; HttpOnly; SameSite=Lax$/;
+const sessionRequest=jar=>new Request('https://x.test/',{headers:{Cookie:cookieString(jar)}});
+
+await t('correct code signs in; cookies are Secure/HttpOnly/Lax; the email goes through Resend',async()=>{
+  clock=T0;sent.length=0;const h=wHost(),b=new WBrowser(h);
+  const s=await b.start(' Alice@Example.com ');
+  assert.equal(s.status,202);assert.deepEqual(s.json,{sent:true});assert.equal(s.setCookies.length,1);assert.match(s.setCookies[0],CHALLENGE_RE);
+  assert.match(s.res.headers.get('cache-control'),/no-store/);
+  assert.equal(sent.length,1);const m=sent[0];
+  assert.equal(m.url,'https://api.resend.com/emails');assert.equal(m.init.method,'POST');assert.equal(m.init.headers.Authorization,'Bearer '+h.env.FIELD_EMAIL_API_KEY);
+  assert.deepEqual(m.body.to,['alice@example.com']);assert.equal(m.body.from,h.env.FIELD_EMAIL_FROM);assert.ok(m.init.signal instanceof AbortSignal);
+  const v=await b.verify(codeOf(m));
+  assert.equal(v.status,200);assert.deepEqual(v.json,{signedIn:true});
+  assert.equal(v.setCookies.length,2);assert.ok(v.setCookies.some(c=>SESSION_RE.test(c)));assert.ok(v.setCookies.some(c=>/^__Host-mt_challenge=; Max-Age=0; Path=\/; Secure; HttpOnly; SameSite=Lax$/.test(c)));
+  const session=await W.authSession(b.request(),h.env);
+  assert.equal(session.memberId,'m1');assert.equal(session.checkedAt,null);assert.ok(session.sessionId);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);
+  assert.equal(await W.authSession(new Request('https://x.test/'),h.env),null);
+  assert.equal(await W.authSession(new Request('https://x.test/',{headers:{Cookie:'__Host-mt_session='+'A'.repeat(43)}}),h.env),null);
+});
+await t('"123 456" and other whitespace in the code sign in',async()=>{
+  for(const fmt of [c=>c.slice(0,3)+' '+c.slice(3),c=>' '+c+' ',c=>c.slice(0,2)+'\t'+c.slice(2,4)+' '+c.slice(4)]){
+    clock=T0;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');
+    const v=await b.verify(fmt(codeOf(sent[0])));assert.equal(v.status,200,v.text);
+  }
+});
+await t('wrong code five times blocks the sixth even if correct; four wrong then correct still works',async()=>{
+  clock=T0;sent.length=0;let h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');const code=codeOf(sent[0]);
+  for(let i=0;i<5;i++){const r=await b.verify(wrongOf(code));assert.equal(r.status,401);assert.deepEqual(r.json,{error:'wrong_or_expired_code'})}
+  const sixth=await b.verify(code);assert.equal(sixth.status,401);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);assert.equal(h.n('SELECT attempts n FROM account_challenges'),5);
+  sent.length=0;h=wHost();b=new WBrowser(h);await b.start('alice@example.com');const c2=codeOf(sent[0]);
+  for(let i=0;i<4;i++)assert.equal((await b.verify(wrongOf(c2))).status,401);
+  assert.equal((await b.verify(c2)).status,200);
+  const c=new WBrowser(h);await c.start('bob@example.com');
+  for(const bad of ['','12345','1234567','abcdef','12 34','٠١٢٣٤٥'])assert.equal((await c.verify(bad)).status,401,bad);
+  for(const bad of [null,undefined,123456,[],{}])assert.equal((await c.post('verify',{code:bad})).status,400);
+  assert.equal((await c.post('verify',undefined)).status,400);
+});
+await t('code expires at 600 s (599.999 s works, 600 s does not)',async()=>{
+  for(const [dt,want] of [[599_999,200],[600_000,401],[3_600_000,401]]){
+    clock=T0;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');clock=T0+dt;
+    assert.equal((await b.verify(codeOf(sent[0]))).status,want,String(dt));
+  }
+});
+await t('a used code cannot be reused (replaying the challenge cookie as well)',async()=>{
+  clock=T0;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');const code=codeOf(sent.at(-1));
+  const saved=new Map(b.jar);assert.equal((await b.verify(code)).status,200);
+  b.jar=new Map(saved);assert.equal((await b.verify(code)).status,401);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE used_at IS NOT NULL'),1);
+});
+await t('a code from another browser or contact is refused, and a forged cookie cannot burn attempts',async()=>{
+  clock=T0;sent.length=0;const h=wHost(),a=new WBrowser(h),b=new WBrowser(h);
+  await a.start('alice@example.com');const codeA=codeOf(sent.at(-1));await b.start('bob@example.com');const codeB=codeOf(sent.at(-1));
+  assert.equal((await b.verify(codeA)).status,401);assert.equal((await new WBrowser(h).verify(codeA)).status,401); // another challenge's code; no cookie at all
+  const idA=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(a.jar))[1];
+  const forged=new WBrowser(h);forged.jar.set('__Host-mt_challenge',idA+'.'+'A'.repeat(43));
+  for(let i=0;i<8;i++)assert.equal((await forged.verify(wrongOf(codeA))).status,401);
+  assert.equal(h.n('SELECT attempts n FROM account_challenges WHERE id=?',idA),0);
+  assert.equal((await forged.verify(codeA)).status,401);
+  assert.equal((await a.verify(codeA)).status,200);assert.equal((await b.verify(codeB)).status,200);
+  for(const odd of ['x','a.b','../..',idA,idA+'.short','.'.repeat(80)]){const o=new WBrowser(h);o.jar.set('__Host-mt_challenge',odd);assert.equal((await o.verify('123456')).status,401)}
+});
+await t('two tabs submitting the same correct code create exactly one session',async()=>{
+  for(let round=0;round<5;round++){
+    clock=T0;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');const code=codeOf(sent[0]);
+    const rs=await Promise.all([b.verify(code),b.verify(code),b.verify(code)]);
+    assert.deepEqual(rs.map(r=>r.status).sort(),[200,401,401]);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),1);
+    assert.equal(rs.filter(r=>r.setCookies.some(c=>SESSION_RE.test(c))).length,1);
+  }
+});
+await t('known and unknown contacts get equal status, body, header names, cookies and database work',async()=>{
+  clock=T0;sent.length=0;const h=wHost();
+  const probes={known:'alice@example.com',unknown:'nobody@example.com',unverified:'carol@example.com',revoked:'rev@example.com'};
+  const shapes={};
+  for(const [k,c] of Object.entries(probes))shapes[k]=shape(await new WBrowser(h).start(c));
+  for(const k of Object.keys(probes))assert.equal(shapes[k],shapes.known,k);
+  assert.equal(sent.length,1);assert.deepEqual(sent[0].body.to,['alice@example.com']); // only the active member got mail
+  const ph={known:'0412 345 678',unknown:'0400 000 000',plus:'+61 400 111 222'};const ps={};
+  for(const [k,c] of Object.entries(ph))ps[k]=shape(await new WBrowser(h).start(c));
+  for(const k of Object.keys(ph))assert.equal(ps[k],ps.known,k);assert.equal(sent.length,1); // phone delivery arrives in Task 7: nothing is sent for phone yet
+  // a wrong code looks the same for a real challenge and an unknown one
+  const k=new WBrowser(h),u=new WBrowser(h);await k.start('dan@example.com');await u.start('ghost@example.com');
+  assert.equal(shape(await k.verify('000000')),shape(await u.verify('000000')));
+  // even a correct guess at an unknown contact's code signs nobody in
+  const g=new WBrowser(h);await g.start('ghost2@example.com');
+  const id=/__Host-mt_challenge=([0-9a-f-]{36})/.exec(cookieString(g.jar))[1];
+  h.sql.prepare('UPDATE account_challenges SET code_mac=? WHERE id=?').run(await W.authMac(h.env,'code',id+':123456'),id);
+  const gv=await g.verify('123456');assert.equal(gv.status,401);assert.deepEqual(gv.json,{error:'wrong_or_expired_code'});assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+});
+await t('second send inside 60 s (rolling) delivers nothing: 59.999 s blocked, 60 s allowed, known and unknown alike',async()=>{
+  for(const [dt,delivered] of [[59_999,false],[60_000,true],[1,false]]){
+    clock=T0+7_777;sent.length=0;const h=wHost();const k=new WBrowser(h),u=new WBrowser(h);
+    await k.start('alice@example.com');await u.start('nobody@example.com');
+    clock+=dt;const k2=await k.start('alice@example.com'),u2=await u.start('nobody@example.com');
+    assert.equal(sent.length,delivered?2:1,String(dt));assert.equal(k2.status,202);assert.deepEqual(k2.json,{sent:true});
+    assert.equal(shape(k2),shape(u2));assert.equal(k2.setCookies.length,delivered?1:0);
+  }
+  // rolling: 0:59.5 then 1:00.4 is 0.9 s apart, so it is blocked although a fixed minute bucket would have rolled over
+  clock=T0+59_500;sent.length=0;const h=wHost(),b=new WBrowser(h);await b.start('alice@example.com');clock=T0+60_400;await b.start('alice@example.com');assert.equal(sent.length,1);
+  // the refused send did not restart the window: 60 s after the FIRST send it works again
+  clock=T0+59_500+60_000;await b.start('alice@example.com');assert.equal(sent.length,2);
+});
+await t('sixth send in an hour and eleventh in a day deliver nothing but still answer 202',async()=>{
+  for(const contact of ['alice@example.com','nobody@example.com']){
+    clock=T0;sent.length=0;const h=wHost(),pattern=[];
+    const go=async min=>{clock=T0+min*60_000;const r=await new WBrowser(h).start(contact);assert.equal(r.status,202);assert.deepEqual(r.json,{sent:true});pattern.push(r.setCookies.length)};
+    for(const m of [0,11,22,33,44,55])await go(m);                 // hour 0: five, then the sixth is refused
+    for(const m of [60,71,82,93,104])await go(m);                  // hour 1: five more (ten in the day)
+    await go(121);                                                 // hour 2: day limit reached
+    assert.deepEqual(pattern,[1,1,1,1,1,0,1,1,1,1,1,0],contact);
+    assert.equal(sent.length,contact==='alice@example.com'?10:0);
+    assert.equal(h.n("SELECT max(count) n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='hour'"),5);
+    assert.equal(h.n("SELECT max(count) n FROM account_send_counts WHERE scope LIKE 'contact:%' AND window='day'"),10);
+    await go(24*60+1);assert.equal(pattern.at(-1),1,'the next day sends again');
+  }
+});
+await t('three live challenges per contact; used and expired ones do not count',async()=>{
+  clock=T0;sent.length=0;const h=wHost(),pattern=[];
+  const go=async sec=>{clock=T0+sec*1000;const b=new WBrowser(h);const r=await b.start('alice@example.com');pattern.push(r.setCookies.length);return b};
+  const first=await go(0);await go(61);await go(122);await go(183);
+  assert.deepEqual(pattern,[1,1,1,0]);assert.equal(sent.length,3);
+  assert.equal((await first.verify(codeOf(sent[0]))).status,200);          // a used challenge is no longer live
+  await go(250);assert.deepEqual(pattern,[1,1,1,0,1]);
+  await go(311);assert.equal(pattern.at(-1),0);                              // three live again (second, third, fifth)
+  await go(661);assert.equal(pattern.at(-1),1);                              // the second expired at exactly 661 s
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE expires_at>? AND used_at IS NULL',clock),3);
+});
+await t('site counters count real sends only; caps never change the reply',async()=>{
+  clock=T0;sent.length=0;let h=wHost();
+  for(let i=0;i<25;i++)await new WBrowser(h).start('random'+i+'@example.org');
+  assert.equal(sent.length,0);assert.equal(h.n("SELECT count(*) n FROM account_send_counts WHERE scope LIKE 'site:%'"),0);assert.equal(h.n('SELECT count(*) n FROM account_challenges'),25);
+  await new WBrowser(h).start('alice@example.com');
+  const site=Object.fromEntries(h.sql.prepare("SELECT scope||'/'||window k,count c FROM account_send_counts WHERE scope LIKE 'site:%'").all().map(r=>[r.k,r.c]));
+  assert.deepEqual(site,{'site:all/hour':1,'site:all/day':1,'site:email/day':1});
+  for(const [scope,win,limit] of [['site:all','hour',60],['site:all','day',300],['site:email','day',90]]){
+    clock=T0;sent.length=0;h=wHost();
+    h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?)').run(scope,win,T0,limit,T0,T0+DAY*2);
+    const known=shape(await new WBrowser(h).start('alice@example.com')),unknown=shape(await new WBrowser(h).start('nobody@example.com'));
+    assert.equal(known,unknown,scope);assert.equal(sent.length,0,scope+' cap reached: nothing sent');
+    assert.equal(h.n('SELECT count n FROM account_send_counts WHERE scope=? AND window=?',scope,win),limit,'a refused send does not count');
+    assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),0);
+    clock=T0+DAY*2; // a new window
+    await new WBrowser(h).start('alice@example.com');assert.equal(sent.length,1);
+  }
+});
+await t('cross-origin POSTs are refused with 403 and change nothing',async()=>{
+  clock=T0;sent.length=0;const h=wHost();await signIn(h);const before=h.n('SELECT count(*) n FROM account_challenges');
+  for(const path of ['start','verify','sign-out','sign-out-everywhere'])for(const hdr of [{Origin:'https://evil.test'},{'Sec-Fetch-Site':'cross-site'},{Origin:'null'}]){
+    const r=await new WBrowser(h).post(path,{contact:'alice@example.com',code:'123456'},hdr);assert.equal(r.status,403,path+JSON.stringify(hdr));assert.deepEqual(r.json,{error:'origin_mismatch'});
+  }
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),before);assert.equal(sent.length,1);
+  const same=await new WBrowser(h).post('start',{contact:'bob@example.com'},{Origin:'https://mitzvah.test','Sec-Fetch-Site':'same-origin'});assert.equal(same.status,202);
+});
+await t('request shape: method, content type, contact format, unknown action',async()=>{
+  clock=T0;const h=wHost(),b=new WBrowser(h);
+  assert.equal((await b.post('start',undefined,{},'GET')).status,405);assert.equal((await b.post('verify',undefined,{},'PUT')).status,405);
+  assert.equal((await b.post('nope',{})).status,404);
+  assert.equal((await b.post('start',{contact:'x'},{'Content-Type':'text/plain'})).status,415);
+  for(const bad of ['','nonsense','4155550132',123,null,['a@b.co']]){const r=await b.post('start',{contact:bad});assert.equal(r.status,400);assert.deepEqual(r.json,{error:'invalid_contact'})}
+  assert.equal((await b.post('start',{contact:'a@example.com',inviteToken:5})).status,400);
+  const raw=await W.default.fetch(new Request('https://mitzvah.test/api/auth/start',{method:'POST',headers:{'Content-Type':'application/json'},body:'{oops'}),h.env,wPending());assert.equal(raw.status,400);
+  assert.equal(h.n('SELECT count(*) n FROM account_challenges'),0);
+  const nocx=new Request('https://mitzvah.test/api/auth/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contact:'alice@example.com'})});
+  sent.length=0;assert.equal((await W.default.fetch(nocx,h.env)).status,202);assert.equal(sent.length,1,'without ctx the delivery is awaited');
+});
+await t('sessions: 30 idle days and 90 total days, just inside and just outside',async()=>{
+  clock=T0;const h=wHost();
+  const make=async()=>{const c=await W.authCreateSession(h.env,'m1');assert.match(c,SESSION_RE);return new Request('https://x.test/',{headers:{Cookie:c.split(';')[0]}})};
+  for(const [dt,alive] of [[30*DAY-1,true],[30*DAY,false],[30*DAY+1,false],[HOUR,true]]){clock=T0;const r=await make();clock=T0+dt;assert.equal((await W.authSession(r,h.env))!==null,alive,'idle '+dt)}
+  for(const [dt,alive] of [[90*DAY-1,true],[90*DAY,false],[90*DAY+1,false]]){
+    clock=T0;const r=await make();h.sql.prepare('UPDATE account_sessions SET last_used_at=?').run(T0+dt-1000); // used a second ago, so only the 90-day limit can end it
+    clock=T0+dt;assert.equal((await W.authSession(r,h.env))!==null,alive,'total '+dt)}
+  // use keeps it alive past 30 days, up to the 90-day end
+  clock=T0;const r=await make();for(const d of [29,58,87]){clock=T0+d*DAY;assert.ok(await W.authSession(r,h.env),'day '+d)}
+  clock=T0+89*DAY;assert.ok(await W.authSession(r,h.env));clock=T0+90*DAY;assert.equal(await W.authSession(r,h.env),null);
+  // last_used_at refreshes at most hourly
+  clock=T0;const q=await make();const lu=()=>h.n('SELECT last_used_at n FROM account_sessions ORDER BY rowid DESC LIMIT 1');
+  clock=T0+HOUR-1;await W.authSession(q,h.env);assert.equal(lu(),T0);clock=T0+HOUR;await W.authSession(q,h.env);assert.equal(lu(),T0+HOUR);
+  clock=T0+HOUR+HOUR/2;await W.authSession(q,h.env);assert.equal(lu(),T0+HOUR);
+  // the cookie holds a random value; only its SHA-256 is stored
+  const c=await W.authCreateSession(h.env,'m1');const tok=tokenOf(c);assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE token_hash=?',await sha(tok)),1);assert.equal(h.n('SELECT count(*) n FROM account_sessions WHERE token_hash=?',tok),0);
+  await assert.rejects(()=>W.authCreateSession(h.env,'m4'),/auth_member_inactive/);await assert.rejects(()=>W.authCreateSession(h.env,'nobody'),/auth_member_inactive/);
+});
+await t('sign-in sets checkedAt only when the member has exactly one verified contact',async()=>{
+  clock=T0;sent.length=0;const h=wHost();
+  const one=await signIn(h,'bob@example.com');assert.equal((await W.authSession(one.b.request(),h.env)).checkedAt,T0);
+  const two=await signIn(h,'alice@example.com');assert.equal((await W.authSession(two.b.request(),h.env)).checkedAt,null);
+});
+await t('a revoked member is refused at once, and cannot finish a started sign-in',async()=>{
+  clock=T0;sent.length=0;const h=wHost();const {b}=await signIn(h);assert.ok(await W.authSession(b.request(),h.env));
+  h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='m1'").run();assert.equal(await W.authSession(b.request(),h.env),null);
+  const c=new WBrowser(h);await c.start('dan@example.com');h.sql.prepare("UPDATE account_members SET status='revoked',role=NULL WHERE id='m5'").run();
+  assert.equal((await c.verify(codeOf(sent.at(-1)))).status,401);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m5'"),0);
+  clock+=61_000;const before=sent.length;const again=await new WBrowser(h).start('dan@example.com');assert.equal(again.status,202);assert.equal(sent.length,before,'a revoked member is treated as unknown');
+});
+await t('sign-out deletes one session; sign-out-everywhere deletes all of the member\'s and no one else\'s',async()=>{
+  clock=T0;sent.length=0;const h=wHost();
+  const a=await signIn(h);clock+=61_000;const a2=await signIn(h);clock+=61_000;const a3=await signIn(h);const o=await signIn(h,'bob@example.com');
+  const jars=[a,a2,a3,o].map(x=>new Map(x.b.jar));assert.equal(h.n('SELECT count(*) n FROM account_sessions'),4);
+  const out=await a.b.post('sign-out',{});assert.equal(out.status,200);assert.deepEqual(out.json,{signedOut:true});assert.ok(out.setCookies.some(c=>/^__Host-mt_session=; Max-Age=0; Path=\/; Secure; HttpOnly; SameSite=Lax$/.test(c)));
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions'),3);assert.equal(await W.authSession(sessionRequest(jars[0]),h.env),null);assert.ok(await W.authSession(sessionRequest(jars[1]),h.env));
+  assert.equal((await a.b.post('sign-out',{})).status,200,'signing out twice is harmless');
+  const all=await a2.b.post('sign-out-everywhere',{});assert.equal(all.status,200);assert.ok(all.setCookies.some(c=>/Max-Age=0/.test(c)));
+  assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m1'"),0);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m2'"),1);
+  assert.equal(await W.authSession(sessionRequest(jars[2]),h.env),null);assert.ok(await W.authSession(sessionRequest(jars[3]),h.env));
+  assert.equal((await new WBrowser(h).post('sign-out-everywhere',{})).status,401);
+});
+await t('missing or short secret gives 503 before any database work',async()=>{
+  clock=T0;sent.length=0;
+  for(const secret of [undefined,'','short','x'.repeat(31),12345678901234567890123456789012]){
+    const h=wHost({FIELD_AUTH_SECRET:secret});const b=new WBrowser(h);
+    for(const [path,body] of [['start',{contact:'alice@example.com'}],['verify',{code:'123456'}]]){const r=await b.post(path,body);assert.equal(r.status,503);assert.deepEqual(r.json,{error:'sign_in_unavailable'})}
+    assert.equal(h.log.length,0);assert.equal(sent.length,0);
+  }
+  const h=wHost({DB:undefined});assert.equal((await new WBrowser(h).start('alice@example.com')).status,503);
+  const bad=wHost();bad.env.DB={prepare(){throw new Error('D1 down')},batch(){throw new Error('D1 down')}};const r=await new WBrowser(bad).start('alice@example.com');assert.equal(r.status,503);assert.ok(!r.text.includes('D1'));
+});
+await t('oai-authenticated-* headers are ignored by /api/auth/*',async()=>{
+  clock=T0;sent.length=0;const h=wHost();const oai={'oai-authenticated-user-id':'member:m1','oai-authenticated-user-email':'alice@example.com'};
+  assert.equal((await new WBrowser(h).post('sign-out-everywhere',{},oai)).status,401);
+  const b=new WBrowser(h);assert.equal((await b.post('start',{contact:'nobody@example.com'},oai)).status,202);assert.equal(sent.length,0,'the header did not make anyone known');
+  assert.equal((await b.post('verify',{code:'123456'},oai)).status,401);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
+  // a real session plus a header naming someone else: the session decides
+  const s=await signIn(h,'bob@example.com');await s.b.post('sign-out-everywhere',{},oai);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m2'"),0);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m1'"),0);
+});
+await t('email settings missing: email entry says try later (503), phone entry is unaffected, nothing is stored',async()=>{
+  clock=T0;sent.length=0;for(const extra of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_FROM:undefined},{FIELD_EMAIL_API_KEY:'',FIELD_EMAIL_FROM:''}]){
+    const h=wHost(extra);const r=await new WBrowser(h).start('alice@example.com');assert.equal(r.status,503);assert.deepEqual(r.json,{error:'email_unavailable'});
+    assert.equal(h.n('SELECT count(*) n FROM account_challenges'),0);assert.equal(sent.length,0);
+    assert.equal((await new WBrowser(h).start('0412 345 678')).status,202);
+  }
+});
+await t('invite challenge: verify returns {verified:true} with no session; wrong token, wrong contact and expiry look the same',async()=>{
+  clock=T0;sent.length=0;const h=wHost();const token='I'.repeat(43),token2='M'.repeat(43),token3='N'.repeat(43);
+  const addInvite=async(id,tok,email,phone,expires)=>h.sql.prepare("INSERT INTO crew_invites(id,token_hash,email,phone,name,role,position_id,status,created_by,created_at,expires_at) VALUES(?,?,?,?,'N','driver','driver','pending','m1',?,?)").run(id,await sha(tok),email,phone,new Date(T0).toISOString(),expires);
+  await addInvite('inv1',token,'newbie@example.com','61499999999',new Date(T0+7*DAY).toISOString());
+  await addInvite('inv2',token2,'second@example.com',null,new Date(T0+7*DAY).toISOString());
+  await addInvite('inv3',token3,'third@example.com',null,new Date(T0+HOUR).toISOString());
+  const ok1=new WBrowser(h),r=await ok1.start('newbie@example.com',{inviteToken:token});
+  assert.equal(r.status,202);assert.deepEqual(r.json,{sent:true});assert.equal(sent.length,1);assert.deepEqual(sent[0].body.to,['newbie@example.com']);
+  const row=h.sql.prepare('SELECT purpose,invite_id,member_id,deliver FROM account_challenges').get();assert.deepEqual({...row},{purpose:'invite',invite_id:'inv1',member_id:null,deliver:1});
+  const code=codeOf(sent[0]);assert.equal((await ok1.verify(wrongOf(code))).status,401);
+  const v=await ok1.verify(code);assert.equal(v.status,200);assert.deepEqual(v.json,{verified:true});assert.equal(v.setCookies.length,0);
+  assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);const done=h.sql.prepare('SELECT used_at,verified_at FROM account_challenges').get();assert.equal(done.verified_at,T0);assert.equal(done.used_at,null);
+  assert.equal((await ok1.verify(code)).status,401,'a verified invite code cannot be verified twice');
+  // right token + right contact, wrong contact, wrong token: one shape; only the first sends
+  const mine=shape(await new WBrowser(h).start('second@example.com',{inviteToken:token2}));
+  assert.equal(sent.length,2);
+  assert.equal(shape(await new WBrowser(h).start('stranger@example.com',{inviteToken:token2})),mine);
+  assert.equal(shape(await new WBrowser(h).start('other@example.com',{inviteToken:'K'.repeat(43)})),mine);
+  assert.equal(sent.length,2);
+  // a phone invite matches by phone; phone delivery arrives in Task 7
+  const ph=await new WBrowser(h).start('0499 999 999',{inviteToken:token});assert.equal(ph.status,202);assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE invite_id='inv1' AND contact_kind='phone'"),1);assert.equal(sent.length,2);
+  // expired invite: same reply, nothing sent
+  clock=T0+2*HOUR;assert.equal(shape(await new WBrowser(h).start('third@example.com',{inviteToken:token3})),mine);assert.equal(sent.length,2);
+  // a known member's contact with an invite token never becomes a sign-in challenge
+  clock=T0+DAY;await new WBrowser(h).start('alice@example.com',{inviteToken:'L'.repeat(43)});assert.equal(sent.length,2);assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE purpose='signin' AND member_id IS NOT NULL"),0);
+});
+await t('email delivery has a 10 s timeout and a failure never changes or leaks into the reply',async()=>{
+  clock=T0;sent.length=0;seen.length=0;const delays=[];
+  globalThis.setTimeout=(fn,ms,...a)=>{delays.push(ms);fn(...a);return 0};globalThis.clearTimeout=()=>{};
+  globalThis.fetch=async(url,init)=>{if(init.signal.aborted)throw new DOMException('aborted','AbortError');sent.push({})};
+  try{const r=await new WBrowser(wHost()).start('alice@example.com');assert.equal(r.status,202);assert.deepEqual(r.json,{sent:true});assert.ok(delays.includes(10_000));assert.equal(sent.length,0)}
+  finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;globalThis.fetch=fakeResend}
+  globalThis.fetch=async()=>{throw new Error('network down with secret-looking-text')};
+  const r2=await new WBrowser(wHost()).start('alice@example.com');assert.equal(r2.status,202);assert.ok(!r2.text.includes('secret-looking'));
+  globalThis.fetch=async()=>new Response('{}',{status:500});assert.equal((await new WBrowser(wHost()).start('alice@example.com')).status,202);
+  globalThis.fetch=fakeResend;assert.ok(!seen.join('\n').includes('secret-looking'),'errors are not logged');
+});
+await t('no code, session value, challenge secret or provider key is stored or logged in plain text',async()=>{
+  clock=T0;sent.length=0;seen.length=0;const h=wHost(),b=new WBrowser(h);
+  const s=await b.start('alice@example.com');const secret=/\.([A-Za-z0-9_-]{43});/.exec(s.setCookies[0])[1];const code=codeOf(sent.at(-1));
+  const v=await b.verify(code);assert.equal(v.status,200);const session=tokenOf(v.setCookies.find(c=>SESSION_RE.test(c)));
+  const dump=['account_members','account_contacts','account_challenges','account_send_counts','account_sessions','account_code_jobs','crew_invites'].map(tb=>JSON.stringify(h.sql.prepare('SELECT * FROM '+tb).all())).join('\n');
+  assert.ok(!new RegExp('(?<![0-9])'+code+'(?![0-9])').test(dump),'code stored');
+  for(const [what,value] of [['session',session],['challenge secret',secret],['provider key',h.env.FIELD_EMAIL_API_KEY],['auth secret',h.env.FIELD_AUTH_SECRET]])assert.ok(!dump.includes(value),what+' stored');
+  assert.ok(!JSON.stringify(h.sql.prepare('SELECT * FROM account_challenges').all()).includes('alice'),'the contact is stored only as a MAC on challenges');
+  const logs=seen.join('\n');for(const value of [code,session,secret,h.env.FIELD_EMAIL_API_KEY,h.env.FIELD_AUTH_SECRET])assert.ok(!logs.includes(value),'logged');
+  assert.ok(!/console\./.test(read('worker/auth.mjs','utf8')),'auth.mjs never logs');
+  assert.equal(h.n('SELECT count(*) n FROM account_code_jobs'),0);
+});
+Date.now=realNow;globalThis.fetch=realFetch;for(const m of Object.keys(realConsole))console[m]=realConsole[m];
 
 console.log('auth component: passed',checks,'assertions');
