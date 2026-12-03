@@ -39,6 +39,8 @@ async function inviteCreate(req, env, admin, now) {
   const pos=await resolveAccountPosition(env,selector);
   if(!pos || (body.role!==undefined && body.role!==pos.baseRole))return json({error:'invalid_position'},400);
   if(pos.baseRole==='admin'&&!(email&&phone))return json({error:'both_contacts_required'},400);
+  // A phone alone is reached only by a WhatsApp code. Off or badly set up: refused. A relay that is only out of touch: allowed, with a warning.
+  if(phone&&!email&&!authWhatsAppReady(env))return json({error:'whatsapp_unavailable'},503);
   const id=crypto.randomUUID(), token=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   const expiresAt=new Date(Date.parse(now)+inviteLifetimeMs).toISOString();
   const changes=await env.DB.batch([
@@ -49,7 +51,11 @@ async function inviteCreate(req, env, admin, now) {
       .bind(id,await inviteTokenHash(token),email,phone,name,pos.baseRole,pos.id,admin.id,now,expiresAt,admin.id,email,email,phone,email,phone)
   ]);
   const saved=changes[1].results[0];
-  if(saved)return json({invite:invitePublic(saved,now),token},201);
+  if(saved) {
+    let warn=false;
+    if(phone&&!email)try { warn=!await authWhatsAppAvailable(env,Date.parse(now)); } catch { warn=true; }
+    return json({invite:invitePublic(saved,now),token,...(warn?{warning:'whatsapp_unreachable'}:{})},201);
+  }
   const still=await currentAccount(req,env);
   if(!still)return json({error:'unauthenticated'},401);
   if(still?.role!=='admin'||still?.positionId!=='admin'||still?.status!=='active')return json({error:'forbidden'},403);

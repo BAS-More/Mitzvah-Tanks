@@ -919,15 +919,19 @@ await t('a new contact someone else holds gets the same replies and no code; not
 // ===== limits =====
 await t('both code sends use the existing limits: 60 seconds, five an hour, three live, the site cap', async () => {
   const h = makeHost(), b = await h.as('ava'), n = () => h.n("SELECT count(*) n FROM account_challenges WHERE purpose='recovery'");
-  expect(await b.call(R + '/code', {kind: 'phone'}), 202); expect(await b.call(R + '/code', {kind: 'phone'}), 202); assert.equal(n(), 1, '60 s');
+  expect(await b.call(R + '/code', {kind: 'phone'}), 202); assert.equal(expect(await b.call(R + '/code', {kind: 'phone'}), 429, 'too_many_requests').json.retryAt, new Date(T0 + MIN).toISOString()); assert.equal(n(), 1, '60 s');
   const s = new Browser(h); expect(await s.call('/api/auth/start', {contact: 'ava@example.com'}), 202); assert.equal(h.n('SELECT count(*) n FROM account_challenges'), 1, 'shared with sign-in');
-  for (let i = 0; i < 4; i++) { clock += 61_000; await b.call(R + '/code', {kind: 'phone'}); } assert.equal(n(), 3, 'three live');
-  h.sql.exec('UPDATE account_challenges SET used_at=1'); for (let i = 0; i < 6; i++) { clock += 61_000; await b.call(R + '/code', {kind: 'phone'}); h.sql.exec('UPDATE account_challenges SET used_at=1'); } assert.equal(n(), 5, 'five an hour');
+  for (let i = 0; i < 4; i++) { clock += 61_000; await b.call(R + '/code', {kind: 'phone'}); } assert.equal(n(), 3, 'three live'); assert.equal(expect(await b.call(R + '/code', {kind: 'phone'}), 429).json.retryAt, new Date(T0 + 10 * MIN).toISOString(), 'when the first lapses');
+  h.sql.exec('UPDATE account_challenges SET used_at=1'); for (let i = 0; i < 6; i++) { clock += 61_000; await b.call(R + '/code', {kind: 'phone'}); h.sql.exec('UPDATE account_challenges SET used_at=1'); } assert.equal(n(), 5, 'five an hour'); assert.equal(expect(await b.call(R + '/code', {kind: 'phone'}), 429).json.retryAt, new Date(T0 + HOUR).toISOString());
   clock = T0; const g = makeHost(), c = await opened(g); clock = DUE; await proof(c);
-  const m = () => g.n("SELECT count(*) n FROM account_challenges WHERE purpose='recovery_new'"); expect(await c.call(R + '/new-code', {}), 202); expect(await c.call(R + '/new-code', {}), 202); assert.equal(m(), 1);
+  const m = () => g.n("SELECT count(*) n FROM account_challenges WHERE purpose='recovery_new'"); expect(await c.call(R + '/new-code', {}), 202); assert.equal(expect(await c.call(R + '/new-code', {}), 429, 'too_many_requests').json.retryAt, new Date(DUE + MIN).toISOString()); assert.equal(m(), 1);
   for (let i = 0; i < 8; i++) { clock += 61_000; await c.call(R + '/new-code', {}); g.sql.exec("UPDATE account_challenges SET used_at=1 WHERE purpose='recovery_new'"); } assert.equal(m(), 5, 'five an hour on the new contact');
   clock = T0; mail = []; const k = makeHost(), d = await k.as('ava'); k.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES('site:all','hour',?,60,1,?)").run(Math.floor(T0 / HOUR) * HOUR, END);
-  expect(await d.call(R + '/code', {kind: 'phone'}), 202); assert.equal(mail.length, 0, 'site cap');
+  assert.equal(expect(await d.call(R + '/code', {kind: 'phone'}), 429, 'too_many_requests').json.retryAt, new Date(T0 + HOUR).toISOString()); assert.equal(mail.length, 0, 'site cap');
+  // The new contact held by someone else by now, or its holder asking for codes: the same answers as a free one.
+  const seen = []; for (const held of [false, true]) { clock = T0; const x = makeHost(), y = await opened(x); clock = DUE; await proof(y); if (held) { x.person('late', 'driver', {phone: stored.phone}); await new Browser(x).call('/api/auth/start', {contact: NEW.phone}); }
+    const r = await y.call(R + '/new-code', {}); seen.push(r.status + r.text); }
+  assert.deepEqual(seen, Array(2).fill('202' + JSON.stringify({sent: true}))); clock = T0;
   delete k.env.FIELD_EMAIL_API_KEY; expect(await d.call(R + '/code', {kind: 'phone'}), 503, 'email_unavailable');
   k.sql.exec('UPDATE field_wa_heartbeat SET codes=0'); expect(await d.call(R + '/code', {kind: 'email'}), 503, 'whatsapp_unavailable');
 });

@@ -423,7 +423,7 @@ await t('a queued phone code is refused, and erased, after sign-out, replacement
     clock = T0; const h = makeHost(), f = await sends.check(h, 'phone'); await f.start(); h.sql.prepare('UPDATE account_challenges SET ' + set).run(); assert.equal(await relayClaim(h), null, set);
   }
 });
-await t('check, own-contact and link sends move every counter and stop at every cap with the same reply', async () => {
+await t('check, own-contact and link sends move every counter and stop at every cap; the link keeps the same reply, a signed-in send answers 429 with the time', async () => {
   const ip = {'cf-connecting-ip': '203.0.113.9'}, HOUR = 36e5;
   for (const [name, make] of Object.entries(sends)) for (const kind of ['email', 'phone']) {
     const label = name + ' ' + kind;
@@ -432,24 +432,68 @@ await t('check, own-contact and link sends move every counter and stop at every 
       f.counts = () => Object.fromEntries(h.sql.prepare('SELECT scope,window,count FROM account_send_counts').all().map(r => [(r.scope === f.scope ? 'contact' : r.scope === f.addr ? 'addr' : r.scope) + ' ' + r.window, r.count]));
       f.fill = (scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?)').run(scope, window, bucket, n, clock, bucket + 2 * w); };
       f.out = () => kind === 'email' ? sent.length : jobRows(h).length; f.h = h; return f; };
+    // Signed in (check, own contact): refused with the time. The link is anonymous: the same reply as ever.
+    const capped = (r, at) => { if (name === 'link') { expect(r, 202); assert.equal(r.text, ok.text, label); return; } expect(r, 429, 'too_many_requests'); assert.deepEqual(r.json, {error: 'too_many_requests', retryAt: new Date(at).toISOString()}, label); assert.equal(r.cookies.length, 0, label); };
+    const end = window => { const w = window === 'hour' ? HOUR : DAY; return Math.floor(clock / w) * w + w; };
     let f = await fresh(); const ok = expect(await f.start(ip), 202); assert.equal(f.out(), 1, label);
     const want = {'contact hour': 1, 'contact day': 1, 'addr hour': 1, 'site:all hour': 1, 'site:all day': 1, ...(kind === 'email' ? {'site:email day': 1} : {})};
     assert.deepEqual(f.counts(), want, label);
-    const first = f.b.challenge, again = expect(await f.start(ip), 202); assert.equal(again.text, ok.text); assert.equal(f.out(), 1, label + ' 60 s'); assert.deepEqual(f.counts(), want, label + ' 60 s'); assert.equal(f.b.challenge, first, 'the live challenge is kept');
+    const first = f.b.challenge; capped(await f.start(ip), T0 + 60_000); assert.equal(f.out(), 1, label + ' 60 s'); assert.deepEqual(f.counts(), want, label + ' 60 s'); assert.equal(f.b.challenge, first, 'the live challenge is kept');
     clock += 60_000; expect(await f.start(ip), 202); clock += 60_000; expect(await f.start(ip), 202); assert.equal(f.out(), 3, label);
-    clock += 60_000; expect(await f.start(ip), 202); assert.equal(f.out(), 3, label + ' three live'); assert.equal(f.counts()['contact day'], 3, label);
+    clock += 60_000; capped(await f.start(ip), T0 + 10 * MIN); assert.equal(f.out(), 3, label + ' three live'); assert.equal(f.counts()['contact day'], 3, label);
     // per-contact and address caps: no challenge, no counter, no code
     for (const [which, window, cap] of [['scope', 'hour', 5], ['scope', 'day', 10], ['addr', 'hour', 30]]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
-      f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = expect(await f.start(ip), 202);
-      assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) assert.deepEqual(f.counts(), before, label);
+      f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = await f.start(ip);
+      // A new contact's own counts may be another person's doing: only this member's own codes can be told (tested below).
+      if (!through && !(name === 'contact' && which === 'scope')) capped(r, end(window)); else { expect(r, 202); assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); }
+      assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) assert.deepEqual(f.counts(), before, label);
     }
     // site caps: the challenge and its per-contact counters exist, but nothing is delivered or counted site-wide
     for (const [scope, window, cap] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ...(kind === 'email' ? [['site:email', 'day', 90]] : [])]) for (const [n, through] of [[cap - 1, 1], [cap, 0]]) {
-      f = await fresh(); f.fill(scope, window, n); const r = expect(await f.start(ip), 202); assert.equal(r.text, ok.text, label);
+      f = await fresh(); f.fill(scope, window, n); const r = await f.start(ip); if (through) { expect(r, 202); assert.equal(r.text, ok.text, label); } else capped(r, Math.max(end(window), clock + 60_000));
       assert.equal(f.out(), through, label + ' ' + scope + ' ' + window + ' ' + n); assert.equal(f.counts()[scope + ' ' + window], cap - 1 + (n === cap ? 1 : through)); assert.equal(f.counts()['contact hour'], 1, label);
       assert.equal(Object.keys(f.counts()).filter(k => k.startsWith('site')).length, through ? (kind === 'email' ? 3 : 2) : 1, label);
     }
   }
+});
+await t('a refused own-contact send says the same for a value someone else holds as for a free one, whatever its holder does', async () => {
+  const HOUR = 36e5, fill = (h, scope, window, n) => { const w = window === 'hour' ? HOUR : DAY, bucket = Math.floor(clock / w) * w; h.sql.prepare('INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET count=excluded.count').run(scope, window, bucket, n, clock, bucket + 2 * w); };
+  const run = async (value, script) => {
+    clock = T0; sent.length = 0; const h = makeHost(), b = await h.as('dana'); h.person('holder', 'driver', {email: 'held@example.com'}); const out = [];
+    const ask = async (wait = 0) => { clock += wait; const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text, r.cookies.length]); };
+    await script({h, ask, value}); return JSON.stringify(out);
+  };
+  const same = async (label, script, statuses) => { const held = await run('held@example.com', script), free = await run('free@example.com', script); assert.equal(held, free, label); assert.deepEqual(JSON.parse(held).map(x => x[0]), statuses, label + held); };
+  await same('60 s', async ({ask}) => { await ask(); await ask(); await ask(30_000); await ask(30_000); }, [202, 429, 429, 202]);
+  await same('three live', async ({ask}) => { for (let i = 0; i < 5; i++) await ask(i && 61_000); }, [202, 202, 202, 429, 429]);
+  await same('five an hour', async ({h, ask}) => { for (let i = 0; i < 6; i++) { await ask(i && 61_000); h.sql.exec('UPDATE account_challenges SET used_at=1'); } }, Math.floor(T0 / HOUR) === Math.floor((T0 + 305_000) / HOUR) ? [202, 202, 202, 202, 202, 429] : [202, 202, 202, 202, 202, 202]);
+  for (const [scope, window, n] of [['site:all', 'hour', 60], ['site:all', 'day', 300], ['site:email', 'day', 90]]) await same(scope + window, async ({h, ask}) => { fill(h, scope, window, n); await ask(); await ask(61_000); }, [429, 429]);
+  // The holder signs in with it: a free value, which nobody can sign in with, has no such history. The answers must still agree.
+  const active = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); await ask(); };
+  await same('the holder just asked for a code', active, [202]);
+  const busy = async ({h, value, ask}) => { if (value === 'held@example.com') fill(h, 'contact:' + await W.authMac(h.env, 'contact', 'email:' + value), 'day', 10); await ask(); };
+  await same('the holder used the day up', busy, [202]);
+  const full = async ({h, value, ask}) => { if (value === 'held@example.com') await new Browser(h).call('/api/auth/start', {contact: value}); fill(h, 'site:all', 'day', 300); await ask(); };
+  await same('the holder is active and the site is full', full, [429]);
+});
+await t('anonymous starts keep one identical reply at every cap', async () => {
+  const h = makeHost(), texts = [];
+  for (const contact of ['dana@example.com', 'nobody@example.com']) for (let i = 0; i < 3; i++) { const r = await new Browser(h).call('/api/auth/start', {contact}); texts.push(r.status + r.text + r.cookies.length); }
+  assert.deepEqual([...new Set(texts)], ['202{"sent":true}1']);
+});
+await t('a phone-only invite: refused while WhatsApp is off or badly set up, warned about while the relay is out of touch', async () => {
+  for (const [label, off] of [['off', h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = undefined; }], ['not exactly true', h => { h.env.FIELD_AUTH_ENABLE_WHATSAPP = 'TRUE'; }], ['no token', h => { delete h.env.FIELD_AUTH_RELAY_TOKEN; }], ['short token', h => { h.env.FIELD_AUTH_RELAY_TOKEN = 'short'; }], ['shared token', h => { h.env.FIELD_JOBS_TOKEN = h.env.FIELD_AUTH_RELAY_TOKEN; }]]) {
+    const h = makeHost(), admin = await h.as('admin'); off(h);
+    const r = expect(await admin.call('/api/invites', {role: 'driver', phone: '0412345678'}), 503, 'whatsapp_unavailable'); assert.deepEqual(Object.keys(r.json), ['error'], label);
+    assert.equal(h.n('SELECT count(*) n FROM crew_invites'), 0, label);
+    for (const body of [{email: 'a@example.com'}, {email: 'b@example.com', phone: '0412345678'}]) assert.equal('warning' in expect(await admin.call('/api/invites', {role: 'driver', ...body}), 201).json, false, label);
+  }
+  for (const [label, sql] of [['stale', 'UPDATE field_wa_heartbeat SET seen_at=1'], ['unpaired', "UPDATE field_wa_heartbeat SET state='unpaired'"], ['no codes', 'UPDATE field_wa_heartbeat SET codes=0'], ['never seen', 'DELETE FROM field_wa_heartbeat']]) {
+    const h = makeHost(), admin = await h.as('admin'); h.sql.exec(sql);
+    const r = expect(await admin.call('/api/invites', {role: 'driver', phone: '0412345678'}), 201); assert.equal(r.json.warning, 'whatsapp_unreachable', label); assert.match(r.json.token, /^.{43}$/);
+    for (const body of [{email: 'a@example.com'}, {email: 'b@example.com', phone: '0412345679'}]) assert.equal('warning' in expect(await admin.call('/api/invites', {role: 'driver', ...body}), 201).json, false, label);
+  }
+  const h = makeHost(); assert.equal('warning' in await invite(h, {phone: '0412345678'}), false);
 });
 await t('a channel that is off refuses check, own-contact and link sends before any write, and tells nothing more', async () => {
   const state = h => JSON.stringify(['account_challenges', 'account_send_counts', 'account_code_jobs', 'account_contacts'].map(x => h.sql.prepare('SELECT * FROM ' + x).all()));

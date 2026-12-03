@@ -342,6 +342,36 @@ function authStartStatements(env, d) {
   return statements;
 }
 
+// When a signed-in person's send is refused: the time to try again (ms), or null when no limit refuses it. It is read in the
+// same batch, just before authStartStatements, from the same limits. An own verified contact (check, recovery) is judged by
+// its own counts. A new contact value may be another person's, so its per-contact limits are judged only by codes this member
+// asked for: what its holder (or anyone else) did never changes the answer, and neither does whether it is held. The address
+// and site limits do not depend on the contact. A send refused only by other people's use keeps the plain reply.
+function authLimitStatement(env, d) {
+  const params = [];
+  const q = value => { params.push(value); return '?'; };
+  const full = (scope, window, bucket, max, until) =>
+    'CASE WHEN COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0)>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END';
+  const mine = d.purpose === 'contact' || d.purpose === 'recovery_new';
+  const rows = () => ' FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + (mine ? ' AND session_id IN (SELECT id FROM account_sessions WHERE member_id=' + q(d.memberId) + ')' : '');
+  const used = (window, bucket, max, until) => mine
+    ? 'CASE WHEN (SELECT count(*)' + rows() + ' AND created_at>=' + q(bucket) + ')>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END'
+    : full('contact:' + d.contactMac, window, bucket, max, until);
+  const hourEnd = d.hourBucket + authHourMs, dayEnd = d.dayBucket + authDayMs;
+  // A send stopped by a site limit still starts the 60 seconds.
+  const site = end => Math.max(end, d.now + authResendMs);
+  const times = [
+    'COALESCE((SELECT max(created_at)+' + q(authResendMs) + rows() + ' AND created_at>' + q(d.now - authResendMs) + '),0)',
+    'COALESCE((SELECT expires_at' + rows() + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)',
+    used('hour', d.hourBucket, authHourMax, hourEnd), used('day', d.dayBucket, authDayMax, dayEnd),
+    full('site:all', 'hour', d.hourBucket, authSiteHourMax, site(hourEnd)), full('site:all', 'day', d.dayBucket, authSiteDayMax, site(dayEnd))
+  ];
+  if (d.contact.kind === 'email') times.push(full('site:email', 'day', d.dayBucket, authSiteEmailDayMax, site(dayEnd)));
+  if (d.addressMac) times.push(full('addr:' + d.addressMac, 'hour', d.hourBucket, authAddressHourMax, hourEnd));
+  const sql = 'SELECT max(' + times.join(',') + ') AS retry_at';
+  return env.DB.prepare(sql).bind(...params);
+}
+
 async function authStart(request, env, ctx) {
   if (!authSecretReady(env) || !env.DB) return json({error: 'sign_in_unavailable'}, 503);
   const parsed = await authBody(request);
@@ -369,7 +399,7 @@ async function authSendCode(request, env, ctx, d) {
   const now = Date.now();
   const id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
   const address = authAddressKey(request);
-  const statements = authStartStatements(env, {
+  const send = {
     ...d, id, now,
     contactMac: await authMac(env, 'contact', contact.kind + ':' + contact.value),
     browserMac: await authMac(env, 'browser', secret),
@@ -378,8 +408,13 @@ async function authSendCode(request, env, ctx, d) {
     hourBucket: Math.floor(now / authHourMs) * authHourMs,
     dayBucket: Math.floor(now / authDayMs) * authDayMs,
     job: await authJobDraft(env, contact, id, code)
-  });
-  const saved = (await env.DB.batch(statements))[0].results?.[0];
+  };
+  const signedIn = d.sessionId ? [authLimitStatement(env, send)] : [];
+  const results = await env.DB.batch([...signedIn, ...authStartStatements(env, send)]);
+  // Signed in: a refusal is said, with the time, and any challenge this browser holds is kept.
+  const retryAt = signedIn.length ? results[0].results?.[0]?.retry_at : 0;
+  if (retryAt) return authReply({error: 'too_many_requests', retryAt: new Date(retryAt).toISOString()}, 429);
+  const saved = results[signedIn.length].results?.[0];
   // Refused by a limit: the same reply. A browser with no challenge cookie gets a decoy of the
   // same shape (it never matches a stored challenge); one that has a cookie keeps its live one.
   if (!saved) {
@@ -563,10 +598,15 @@ export async function authRelayAuthorized(request, env) {
   return authEqual(left, right);
 }
 
+// The settings half of authWhatsAppAvailable: the switch and a usable code token.
+export function authWhatsAppReady(env) {
+  return env?.FIELD_AUTH_ENABLE_WHATSAPP === 'true' && authRelayReady(env);
+}
+
 // True only with the switch on, a usable code token, and a paired heartbeat that reports codes:true
 // and is under 60 s old. Reads no member data.
 export async function authWhatsAppAvailable(env, nowMs) {
-  if (env?.FIELD_AUTH_ENABLE_WHATSAPP !== 'true' || !authRelayReady(env) || !env.DB) return false;
+  if (!authWhatsAppReady(env) || !env.DB) return false;
   const fresh = await env.DB.prepare("SELECT 1 AS ok FROM field_wa_heartbeat WHERE singleton=1 AND state='paired' AND codes=1 AND seen_at>?")
     .bind(Math.floor(nowMs / 1000) - authHeartbeatFreshS).first();
   return !!fresh;

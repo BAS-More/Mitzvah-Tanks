@@ -16,12 +16,13 @@
 const accountRecoveryPath = '/api/account/contacts/recovery';
 const accountRecoveryDay = 24 * 60 * 60 * 1000;
 const accountRecoveryResendMs = 60 * 1000;
+const accountRecoveryUnsent = 'Your code was accepted. The code for the new contact has not been sent yet. Use Send code again at the time shown.';
 
 // ---- every message a server answer can lead to, in one table (the server's answers may still change) ----
 // stage: code | check | start | newCode | complete | cancel | adminCancel. Entry: [text or (ctx) => text, then].
 // then: stay (same step, same field) | send (back to asking for a code on the remaining contact) | ended (leave the steps and say why)
 //       | closed (the request is no longer open) | wait (back to the open request) | read (outcome unknown: read the request back) | signin.
-// ctx: {kind: the lost kind (the new contact is the same kind), rest: the remaining kind, open: the open request or null}
+// ctx: {kind: the lost kind (the new contact is the same kind), rest: the remaining kind, open: the open request or null, retryAt: from a 429 to a code}
 const accountRecoveryWord = kind => kind === 'phone' ? 'phone number' : 'email address';
 const accountRecoveryOther = kind => kind === 'phone' ? 'email' : 'phone';
 const accountRecoveryShowValue = (kind, value) => (kind === 'phone' ? '+' : '') + value;
@@ -44,6 +45,9 @@ const accountRecoveryTable = {
     whatsapp_unavailable: ['WhatsApp codes are unavailable right now, so no code can be sent to the phone. Try again later.', 'stay'],
     wrong_or_expired_code: ['That code is wrong or has expired. Check it, or send a new code.', 'stay']
   },
+  code: {
+    too_many_requests: [ctx => accountSignInLimit(ctx.retryAt), 'stay']
+  },
   start: {
     invalid_contact: [ctx => ctx.kind === 'phone' ? 'Enter a valid phone number (04… or starting with +).' : 'Enter a valid email address.', 'stay'],
     same_contact: [ctx => 'That is the ' + accountRecoveryWord(ctx.kind) + ' you are replacing. Enter a different ' + accountRecoveryWord(ctx.kind) + '.', 'stay'],
@@ -56,6 +60,7 @@ const accountRecoveryTable = {
     network: ['Could not reach the workspace. Check your connection. We could not confirm whether the request started.', 'read']
   },
   newCode: {
+    too_many_requests: [ctx => accountSignInLimit(ctx.retryAt), 'stay'],
     no_open_request: ['This request is no longer open. It may have been cancelled, may have been completed, or may have run out of time. Check My account for your current contacts.', 'closed'],
     too_early: [ctx => 'It is not time yet. This request can be completed from ' + (ctx.open ? accountRecoveryWhen(ctx.open.readyAt) : 'later') + '.', 'wait'],
     recovery_code_required: [ctx => 'The check on your ' + accountRecoveryWord(ctx.rest) + ' has timed out (it lasts 15 minutes). Send a new code to it to go on.', 'send']
@@ -289,7 +294,7 @@ function accountRecoveryFlowNodes(flow) {
   // newcode: the code sent to the new contact
   return [accountRecoveryNode('div', {class: 'recovery-box'}, notice, heading('Enter the code from the new ' + newWord),
     codeForm('complete', '6-digit code from the new ' + newWord, 'account-recovery-intro',
-      'Your code was accepted. A code is being sent to the new ' + newWord + ' (' + newShown + '). If nothing arrives within a few minutes, check that this is the one you meant, then use Send code again when it is ready. If it still does not arrive, cancel the request and start again.', 'Complete replacement'))];
+      flow.unsent ? accountRecoveryUnsent : 'Your code was accepted. A code is being sent to the new ' + newWord + ' (' + newShown + '). If nothing arrives within a few minutes, check that this is the one you meant, then use Send code again when it is ready. If it still does not arrive, cancel the request and start again.', 'Complete replacement'))];
 }
 
 // Shows `step`, with an optional plain message above it (known when the step is drawn, so it takes focus).
@@ -334,7 +339,7 @@ function accountRecoveryTell(where, text, {focus = true} = {}) {
 }
 // A server answer that was not what was hoped for. back() is the focus keeper made before the request.
 async function accountRecoveryFail(stage, flow, reply, back, restore = () => {}) {
-  const answer = accountRecoveryAnswer(stage, reply.status, reply.body.error, accountRecoveryContext(flow));
+  const answer = accountRecoveryAnswer(stage, reply.status, reply.body.error, {...accountRecoveryContext(flow), retryAt: reply.body.retryAt});
   if (answer.then === 'signin') { accountRecoverySignedOut(); return; }
   if (answer.then === 'send') { accountRecoveryStep(flow, 'send', answer.text); return; }
   if (answer.then === 'ended') { accountRecoveryTell('start', answer.text); return; }
@@ -382,6 +387,7 @@ async function accountRecoveryResend(button) {
   if (accountRecoveryFlow !== flow) return;
   if (reply.ok) {
     flow.until = Date.now() + accountRecoveryResendMs;
+    if (flow.unsent) { flow.unsent = false; flow.rev = ++accountRecoveryRev; accountRecoveryPaint(); }
     accountRecoveryCountdown(flow);
     accountRecoverySay('We are sending a new code.');
     back(accountRecoveryField(flow));
@@ -404,7 +410,7 @@ async function accountRecoveryCheck(form) {
   if (!reply.ok) { await accountRecoveryFail('check', flow, reply, back, () => { button.disabled = false; }); return; }
   if (flow.mode === 'start') { flow.until = 0; accountRecoveryStep(flow, 'new'); return; }
   // Completing: the code for the new contact is asked for at once; the 15 minutes are running.
-  flow.until = 0;
+  flow.until = 0; flow.unsent = false;
   accountRecoveryStep(flow, 'newcode');
   await accountRecoveryAskNew(flow);
 }
@@ -416,6 +422,7 @@ async function accountRecoveryAskNew(flow) {
   flow.busy = false;
   if (accountRecoveryFlow !== flow) return;
   if (reply.ok) { flow.until = Date.now() + accountRecoveryResendMs; accountRecoveryCountdown(flow); accountRecoverySay(''); return; }
+  if (reply.status === 429) { flow.unsent = true; document.getElementById('account-recovery-intro')?.replaceChildren(accountRecoveryUnsent); }
   await accountRecoveryFail('newCode', flow, reply, back);
 }
 

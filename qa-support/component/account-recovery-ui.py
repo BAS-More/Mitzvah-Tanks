@@ -223,6 +223,15 @@ def banner(w):
     return w.pg.locator('[data-account-recovery-banner]')
 
 
+def until(w, what, ms=10000):
+    # Routes are handled while Playwright waits, so wait in short steps until `what` holds.
+    for _ in range(ms // 20):
+        if what():
+            return True
+        w.pg.wait_for_timeout(20)
+    return what()
+
+
 def lost_button(w, kind):
     return w.pg.get_by_role('button', name=re.compile('^I have lost this contact: ' + kind))
 
@@ -655,10 +664,10 @@ with sync_playwright() as pw:
         w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
         w.pg.get_by_label('6-digit code').fill('111111')
         w.pg.get_by_role('button', name='Check code').click()
-        w.pg.get_by_label('6-digit code').fill('222 222')
+        w.pg.get_by_label('6-digit code from the new phone number').fill('222 222')
         w.script['/complete'] = ['hold']
         w.pg.get_by_role('button', name='Complete replacement').dblclick()
-        w.pg.wait_for_timeout(200)
+        until(w, lambda: '/complete' in w.held)
         ck('one complete request, whatever the clicks', w.paths('POST').count('/complete') == 1, w.paths('POST'))
         ck('while it runs the button is off', w.pg.get_by_role('button', name='Complete replacement').is_disabled())
         w.recovery = None
@@ -864,6 +873,40 @@ with sync_playwright() as pw:
         w.close()
     scenario(poll_ends)
 
+    # ===================================================================== a code refused by a limit
+    def limits():
+        late = (429, {'error': 'too_many_requests', 'retryAt': iso(MS0 + 3 * 60 * 60 * 1000)})
+        refused = re.compile('^No new code was sent: too many codes were asked for. Try again at .+ Australia/Melbourne')
+        w = World(b).home().account()
+        lost_button(w, 'phone').click()
+        w.script['/code'] = [late]
+        w.pg.get_by_role('button', name=re.compile('^Send code to my')).click()
+        expect(w.pg.locator('[data-recovery-status]')).to_have_text(refused)
+        ck('a refused first code stays on the send step', w.pg.get_by_label('6-digit code').count() == 0 and 'three requests a day' not in w.text('[data-recovery-status]'))
+        w.close()
+        w = World(b, recovery=open_request(at=MS0 - DAY - 1000)).home()
+        w.tick(1000)
+        w.script['/new-code'] = [late]
+        w.pg.get_by_role('button', name=re.compile('^Complete')).click()
+        w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
+        w.pg.get_by_label('6-digit code').fill('111111')
+        w.pg.get_by_role('button', name='Check code').click()
+        expect(w.pg.locator('[data-recovery-status]')).to_have_text(refused)
+        ck('a refused code to the new contact is not said to be on its way', 'is being sent' not in w.text(), w.text()[:300])
+        w.pg.locator('[data-recovery-resend]').click()
+        expect(w.pg.get_by_text('A code is being sent to the new phone number')).to_be_visible()
+        w.close()
+        # My account: the usual way to add a contact
+        w = World(b).home().account()
+        w.cx.route(base + '/api/account/contacts', lambda r: r.fulfill(status=429, json=late[1]) if r.request.method == 'POST' else r.fallback())
+        form = w.pg.locator('[data-contact-form]')
+        form.get_by_label('Phone number or email').fill('0400 000 077')
+        form.get_by_role('button', name='Save contact').click()
+        expect(w.pg.locator('[data-contact-status]')).to_have_text(refused)
+        ck('a refused own-contact code shows no code field', w.pg.get_by_label('6-digit code').count() == 0)
+        w.close()
+    scenario(limits)
+
     # ===================================================================== contacts belong to one account
     A_PHONE, A_MAIL = '61412345678', 'admin@example.invalid'
 
@@ -891,13 +934,15 @@ with sync_playwright() as pw:
         w = World(b)
         w.script['contacts'] = ['hold']
         w.home()
-        w.pg.wait_for_timeout(200)
-        ck('the first answer is still on its way', 'contacts' in w.held)
+        ck('the first answer is still on its way', until(w, lambda: 'contacts' in w.held))
         switch_to_bee(w)
         w.account()
         expect(w.pg.locator('[data-account-contacts]')).to_contain_text('61411111111')
+        # Not a fixed wait: the page has read the late answer's body, and has had a whole turn after it to act on it.
+        w.pg.evaluate("window.__late=false;(()=>{const j=Response.prototype.json;Response.prototype.json=async function(){const v=await j.call(this);if(JSON.stringify(v).includes('" + A_PHONE + "'))setTimeout(()=>{window.__late=true},0);return v}})()")
         w.release('contacts', 200, {'contacts': [{'kind': 'phone', 'value': A_PHONE, 'verified': True}, {'kind': 'email', 'value': A_MAIL, 'verified': True}], 'checkedAt': None, 'checkRecent': False})
-        w.pg.wait_for_timeout(300)
+        w.tick(1)  # the page's clock is paused: let the zero timer run once the answer is in
+        ck('the late answer was read', until(w, lambda: (w.tick(1), w.pg.evaluate('window.__late'))[1]))
         t = w.text('[data-account-contacts]')
         ck("a late answer for A does not replace B's contacts", A_PHONE not in t and A_MAIL not in t and '61411111111' in t, t)
         w.close()
@@ -912,11 +957,10 @@ with sync_playwright() as pw:
         w.pg.get_by_role('button', name=re.compile('^Send code to my email')).click()
         w.pg.get_by_label('6-digit code').fill('111111')
         w.pg.get_by_role('button', name='Check code').click()
-        w.pg.get_by_label('6-digit code').fill('222 222')
+        w.pg.get_by_label('6-digit code from the new phone number').fill('222 222')
         w.script['contacts'] = ['hold']
         w.pg.get_by_role('button', name='Complete replacement').click()
-        w.pg.wait_for_timeout(500)
-        ck('the contacts are read again after completion', 'contacts' in w.held)
+        ck('the contacts are read again after completion', until(w, lambda: 'contacts' in w.held))
         t = w.pg.evaluate("document.body.innerText")
         ck('the replaced contact is not listed while the new list is loading', A_PHONE not in t, t[:300])
         ck('and the lost-contact buttons are not offered from the old list', w.pg.get_by_role('button', name=re.compile('^I have lost this contact')).count() == 0)

@@ -41,8 +41,15 @@ const accountSignInTexts = {
   already_verified: 'That contact is already verified on your account.',
   contact_unavailable: 'That contact is held by another account. Use a different one.'
 };
+// When a code was not sent because of a limit. The minute is rounded up, so the time shown is never too early.
+function accountSignInLimit(retryAt) {
+  const at = Date.parse(retryAt);
+  const when = Number.isNaN(at) ? '' : accountRecoveryWhen(Math.ceil(at / 60000) * 60000);
+  return 'No new code was sent: too many codes were asked for. ' + (when ? 'Try again at ' + when + '.' : 'Try again later.') + ' A code you already have may still work.';
+}
 // The message for a server answer: by its error name; a bare 401 from a code step is a wrong code.
-function accountSignInProblem(status, error, fallback) {
+function accountSignInProblem(status, error, fallback, retryAt) {
+  if (status === 429 && error === 'too_many_requests') return accountSignInLimit(retryAt);
   return accountSignInTexts[error || (status === 401 ? 'wrong_or_expired_code' : '')] || fallback;
 }
 const accountSignInEnded = error => error === 'sign_in_required' || error === 'unauthenticated';
@@ -242,7 +249,7 @@ function accountSignInCheckPrompt() {
   accountSignInCheckOpen ||= new Promise(resolve => {
     const dialog = accountSignInEl('dialog', '', {id: 'check-dialog', 'aria-labelledby': 'check-title'});
     dialog.innerHTML = '<form id="check-form"><h2 id="check-title">Confirm it is you</h2>' +
-      '<p>This change needs a fresh code. We are sending one to your saved phone or email.</p>' +
+      '<p id="check-intro">This change needs a fresh code. We are sending one to your saved phone or email.</p>' +
       '<label>6-digit code<input name="code" required maxlength="12" pattern="[0-9 ]*" inputmode="numeric" autocomplete="one-time-code"></label>' +
       '<p class="message" id="check-status" role="status"></p>' +
       '<div class="actions"><button class="primary" type="submit">Confirm</button><button type="button" data-check-resend>Send a new code</button><button type="button" data-check-cancel>Cancel</button></div>' +
@@ -256,7 +263,8 @@ function accountSignInCheckPrompt() {
       const back = focusKeeper();
       try {
         const reply = await accountSignInCheckRequest('start');
-        status.textContent = reply.ok ? '' : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.');
+        dialog.querySelector('#check-intro').textContent = 'This change needs a fresh code.' + (reply.status === 429 ? '' : ' We are sending one to your saved phone or email.');
+        status.textContent = reply.ok ? '' : accountSignInProblem(reply.status, reply.body.error, 'Could not send a code. Try again in a minute.', reply.body.retryAt);
       } catch { status.textContent = 'Could not reach the workspace. Check your connection and try again.'; }
       stop(); stop = accountSignInCountdown(note, resend);
       if (dialog.isConnected) back(form.elements.code);
@@ -340,7 +348,7 @@ async function accountSignInContactAsk(kind, value) {
     let result = {};
     try { result = await response.json(); } catch {}
     if (accountSignInEnded(result.error)) { account = null; accountSignInRender({message: accountSignInTexts.sign_in_required}); return null; }
-    return accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The contact could not be saved. Check it and try again.');
+    return accountSignInProblem(response.status, result.error === 'wrong_or_expired_code' ? '' : result.error, 'The contact could not be saved. Check it and try again.', result.retryAt);
   } catch { return 'Could not reach the workspace. Check your connection and try again.'; }
 }
 
