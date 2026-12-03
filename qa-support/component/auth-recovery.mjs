@@ -16,7 +16,8 @@ let mail = [], mailMode = 'ok', onMail = null;
 globalThis.fetch = async (url, init) => {
   const body = JSON.parse(init.body);
   mail.push({url: String(url), body, key: init.headers['Idempotency-Key']});
-  if (onMail) await onMail(body);
+  const forced = onMail ? await onMail(body) : null;   // a status to answer with
+  if (forced) return new Response('{}', {status: forced});
   if (mailMode === 'throw') throw new Error('network');
   return new Response(mailMode === '304' ? null : '{}', {status: mailMode === 'ok' ? 200 : Number(mailMode)});
 };
@@ -309,7 +310,7 @@ await t('three starts a day per member, counted when the request is stored, what
   assert.equal(g.sent(), 4 + 9, 'four codes and three notices of three');
 });
 await t('whatever leaves a doubt that something was sent keeps the place in the count, the code and the allowance spent', async () => {
-  for (const mode of ['500', '503', '408', '409', '425', '304', 'throw']) {
+  for (const mode of ['500', '503', '402', '405', '408', '409', '410', '425', '429', '451', '499', '304', 'throw']) {
     clock = T0; mail = []; mailMode = 'ok'; const h = makeHost(), b = await proof(await h.as('ava')), was = h.sent(); mailMode = mode;
     expect(await start(b), 503, 'email_unavailable');
     assert.equal(h.tries('ava'), 1, mode); assert.equal(h.sent(), was + 3, mode); assert.deepEqual(h.proofOf(b), {recovery_at: null, recovery_kind: null}, mode); assert.equal(h.row().state, 'cancelled', mode);
@@ -320,9 +321,10 @@ await t('whatever leaves a doubt that something was sent keeps the place in the 
   clock = T0; mail = []; const h = makeHost(), out = [];
   for (let i = 0; i < 5; i++) { mailMode = 'ok'; const b = await proof(await h.as('ava')); mailMode = '500'; out.push((await start(b)).status); clock += 15 * MIN; }
   assert.deepEqual(out, [503, 503, 503, 429, 429]); assert.equal(notices().length, 3);
+  clock = T0; mail = []; mailMode = 'ok'; const g = makeHost(), k = await proof(await g.as('ava')); mailMode = '429'; for (let i = 0; i < 200; i++) await start(k); assert.equal(notices().length, 1);
 });
 await t('a clear refusal gives everything back, unless the request was cancelled or the session ended meanwhile', async () => {
-  for (const mode of ['400', '401', '403', '422', '429']) {
+  for (const mode of ['400', '401', '403', '404', '413', '422']) {
     clock = T0; mail = []; mailMode = 'ok'; const h = makeHost(), b = await proof(await h.as('ava')), before = h.world(); mailMode = mode;
     expect(await start(b), 503, 'email_unavailable'); assert.equal(h.world(), before, mode);
     const at = h.proofOf(b); clock += MIN; expect(await start(b), 503); assert.deepEqual(h.proofOf(b), at, 'the code keeps its age'); mailMode = 'ok'; expect(await start(b), 201);
@@ -545,8 +547,8 @@ await t('the minute job says failed while a second notice is unsent, and logs no
   const tick = async h => (await (await W.default.fetch(new Request(origin + '/api/v1/jobs/tick', {method: 'POST', headers: {Authorization: 'Bearer ' + h.env.FIELD_JOBS_TOKEN}}), h.env, {waitUntil() {}})).json()).jobs.signin;
   const lines = [], old = {}; for (const k of ['log', 'warn', 'error', 'info']) { old[k] = console[k]; console[k] = (...a) => lines.push(a.join(' ')); }
   try {
-    const h = makeHost(), b = await opened(h); await ready(h, b); assert.equal(await tick(h), 'ok'); mailMode = '422'; expect(await complete(b), 200);
-    assert.equal(await tick(h), 'ok', 'that attempt may still be under way'); clock += 10_000; assert.equal(await tick(h), 'ok'); clock += 1; assert.equal(await tick(h), 'failed'); clock += 15 * MIN; assert.equal(await tick(h), 'failed'); assert.equal(notices().length, 3);
+    const h = makeHost(), b = await opened(h); await ready(h, b); assert.equal(await tick(h), 'ok'); mailMode = '403'; expect(await complete(b), 200);
+    assert.equal(await tick(h), 'ok', 'that attempt may still be under way'); clock += 30_000; assert.equal(await tick(h), 'ok'); clock += 1; assert.equal(await tick(h), 'failed'); clock += 15 * MIN; assert.equal(await tick(h), 'failed'); assert.equal(notices().length, 3);
     delete h.env.FIELD_EMAIL_API_KEY; clock += 15 * MIN; assert.equal(await tick(h), 'failed'); h.env.FIELD_EMAIL_API_KEY = 'fake-'.padEnd(20, 'k');
     mailMode = 'ok'; assert.equal(await tick(h), 'ok'); assert.equal(notices().length, 4); assert.equal(await tick(h), 'ok'); assert.equal(h.rows(), 0);
     // Never tried (the reply's own attempt was lost, or email is not configured).
@@ -563,6 +565,66 @@ await t('the retry gap: rows tried just now do not take the places of one that i
   await assert.rejects(W.authCleanup(h.env)); assert.deepEqual(tried(), [...Array(5).fill(T0 - MIN), T0]); assert.equal(notices().length, 1);
   // Six due at once: five, then the sixth.
   clock = T0 + HOUR; await assert.rejects(W.authCleanup(h.env)); assert.equal(tried().filter(x => x === clock).length, 5); await assert.rejects(W.authCleanup(h.env)); assert.equal(tried().filter(x => x === clock).length, 6); assert.equal(notices().length, 7);
+});
+const singles = () => mail.filter(m => !Array.isArray(m.body) && m.url === 'https://api.resend.com/emails' && m.body.subject === 'An Admin contact was replaced');
+const to = m => m.body.to[0];
+// Answers per address: the batch is refused whenever it is asked to refuse, single messages by address.
+const answers = (batch, one = {}) => { onMail = async body => Array.isArray(body) ? batch : body.subject === 'An Admin contact was replaced' ? one[body.to[0]] : undefined; };
+await t('a completion notice refused as a batch goes one by one; one bad address does not silence the others', async () => {
+  const everyone = ['ava@example.com', 'ben@example.com', 'cid@example.com'];
+  for (const status of [400, 422]) {
+    clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; answers(status, {'ben@example.com': status});
+    expect(await complete(b), 200); assert.equal(notices().length, 1); assert.deepEqual(singles().map(to).sort(), everyone); assert.equal(new Set(mail.map(m => m.key)).size, 4, 'own keys');
+    for (const m of singles()) { assert.deepEqual(Object.keys(m.body).sort(), ['from', 'subject', 'text', 'to']); assert.equal(m.body.to.length, 1); assert.deepEqual(m.body, notices()[0].body.find(x => x.to[0] === to(m))); }
+    assert.notEqual(h.row().notice_sent_at, null); assert.equal(h.row().notice_to, '[]');
+    const n = mail.length; await assert.rejects(W.authCleanup(h.env), 'the refused address is reported'); await W.authCleanup(h.env); assert.equal(h.rows(), 0); clock += HOUR; await W.authCleanup(h.env); assert.equal(mail.length, n);
+  }
+  // Every address accepted one by one: nothing to report.
+  clock = T0; mail = []; onMail = null; const g = makeHost(), c = await opened(g); await ready(g, c); answers(422); expect(await complete(c), 200); await W.authCleanup(g.env); assert.equal(g.rows(), 0);
+  // Refused in the job's own run: that run says failed, the next does not.
+  clock = T0; mail = []; onMail = null; const k = makeHost(), d = await opened(k); await ready(k, d); answers(500); expect(await complete(d), 200); answers(422, {'cid@example.com': 400}); clock += 15 * MIN;
+  await assert.rejects(W.authCleanup(k.env)); assert.notEqual(k.row().notice_sent_at, null); await W.authCleanup(k.env); assert.equal(k.rows(), 0);
+  // Two runs at once: one report.
+  clock = T0; mail = []; onMail = null; const z = makeHost(), y = await opened(z); await ready(z, y); answers(422, {'cid@example.com': 422}); expect(await complete(y), 200); z.yield = true;
+  const out = await Promise.allSettled([1, 2, 3].map(() => W.authCleanup(z.env))); assert.equal(out.filter(o => o.status === 'rejected').length, 1);
+  onMail = null;
+});
+await t('only 400 and 422 split the notice; a start is never split', async () => {
+  for (const status of [401, 403, 404, 408, 409, 413, 429, 499, 500]) {
+    clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; answers(status); expect(await complete(b), 200); assert.equal(singles().length, 0, status); assert.equal(h.row().notice_sent_at, null); assert.equal(h.row().notice_single, 0);
+  }
+  clock = T0; mail = []; onMail = null; const h = makeHost(), b = await proof(await h.as('ava')), n = mail.length; answers(422); expect(await start(b), 503); assert.equal(mail.length, n + 1); onMail = null;
+});
+await t('a retry sends only to the addresses still open, with the same keys, and never as a batch again', async () => {
+  for (const doubt of [500, 429, 401, 403, 404, 413, 408, 409]) {
+    clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; answers(422, {'ben@example.com': doubt});
+    expect(await complete(b), 200); const first = singles().find(m => to(m) === 'ben@example.com'); assert.equal(singles().length, 3, 'the others are still sent'); assert.equal(h.row().notice_sent_at, null, doubt); assert.equal(h.row().notice_to, '["ben@example.com"]');
+    clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env)); assert.deepEqual(singles().slice(3).map(to), ['ben@example.com']); assert.equal(notices().length, 1);
+    onMail = null; clock += 15 * MIN; await W.authCleanup(h.env); assert.equal(singles().length, 5); assert.equal(notices().length, 1); assert.equal(singles()[4].key, first.key); assert.deepEqual(singles()[4].body, first.body); await W.authCleanup(h.env); assert.equal(h.rows(), 0);
+  }
+  // A network failure on one counts as doubtful too.
+  clock = T0; mail = []; onMail = null; const h = makeHost(), b = await opened(h); await ready(h, b); mail = [];
+  onMail = async body => { if (Array.isArray(body)) return 422; if (body.to[0] === 'ben@example.com') throw new Error('network'); }; expect(await complete(b), 200); assert.equal(h.row().notice_to, '["ben@example.com"]');
+  // The Worker dies half way: what was done is kept.
+  clock = T0; mail = []; onMail = null; const g = makeHost(), c = await opened(g); await ready(g, c); mail = []; let seen = 0;
+  onMail = async body => { if (Array.isArray(body)) return 422; if (++seen === 2) await new Promise(() => {}); };
+  await complete(c, '246802', {hold: true}); while (seen < 2) await new Promise(r => setImmediate(r));
+  assert.equal(JSON.parse(g.row().notice_to).length, 2); onMail = null; mail = []; clock += 15 * MIN; await W.authCleanup(g.env); assert.equal(singles().length, 2); assert.equal(notices().length, 0); assert.notEqual(g.row().notice_sent_at, null);
+  // Given up after seven days with one still open.
+  clock = T0; mail = []; const k = makeHost(), d = await opened(k); await ready(k, d); answers(422, {'ben@example.com': 500}); expect(await complete(d), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authCleanup(k.env)); assert.equal(k.rows(), 0); onMail = null;
+});
+await t('a run makes a bounded number of calls and starts none late; nobody is starved', async () => {
+  clock = T0; mail = []; const h = makeHost(); for (let i = 0; i < 40; i++) h.person('x' + i, 'admin'); const b = await opened(h); await ready(h, b); mail = []; answers(422); expect(await complete(b), 200);
+  assert.equal(mail.length, 20, 'the batch and 19 messages'); assert.equal(JSON.parse(h.row().notice_to).length, 43 - 19);
+  clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env)); assert.equal(mail.length, 40); clock += 15 * MIN; await W.authCleanup(h.env); assert.equal(new Set(singles().map(to)).size, 43); assert.equal(singles().length, 43);
+  // Several requests share one run's calls; one that got none is not marked as tried.
+  clock = T0; mail = []; onMail = null; const g = makeHost(); for (let i = 0; i < 3; i++) { const k = 'q' + i, id = g.person(k, 'admin', {email: k + '@example.com', phone: '6140000020' + i});
+    g.sql.prepare("INSERT INTO account_recoveries(id,member_id,kind,lost_value,lost_verified_at,lost_mac,remaining_value,remaining_verified_at,new_value,state,created_at,opened_at,completed_at,notice_to) VALUES(?,?,'phone','x',1,'m','y',1,'z','completed',1,?,?,?)").run('q' + i, id, T0, T0, JSON.stringify(Array.from({length: 12}, (_, j) => 'r' + i + '-' + j + '@example.com'))); }
+  answers(422); await assert.rejects(W.authCleanup(g.env)); assert.equal(mail.length, 20); assert.deepEqual(g.sql.prepare('SELECT notice_tried_at IS NULL n FROM account_recoveries ORDER BY id').all().map(r => r.n), [0, 0, 1]);
+  // Slow provider: no new call after 20 seconds; the ones that failed go to the back.
+  clock = T0; mail = []; onMail = null; const k = makeHost(), c = await opened(k); await ready(k, c); mail = [];
+  onMail = async body => { clock += 10_000; return Array.isArray(body) ? 422 : 500; }; expect(await complete(c), 200); assert.equal(mail.length, 2); const one = to(singles()[0]); assert.equal(JSON.parse(k.row().notice_to).at(-1), one);
+  clock += 15 * MIN; mail = []; await assert.rejects(W.authCleanup(k.env)); assert.equal(mail.length, 2); assert.ok(!singles().map(to).includes(one)); onMail = null;
 });
 await t('a sole Admin follows the same rules; only their own addresses are told', async () => {
   for (const lost of ['phone', 'email']) {

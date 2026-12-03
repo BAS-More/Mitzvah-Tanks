@@ -111,6 +111,8 @@ CREATE TABLE `account_recoveries` (
   `receipt` text,
   `notice_to` text NOT NULL DEFAULT '[]',
   `notice_name` text NOT NULL DEFAULT '',
+  `notice_single` integer NOT NULL DEFAULT 0,
+  `notice_refused` integer NOT NULL DEFAULT 0,
   `notice_tried_at` integer,
   `notice_sent_at` integer,
   CONSTRAINT `account_recoveries_kind` CHECK (kind IN ('phone','email')),
