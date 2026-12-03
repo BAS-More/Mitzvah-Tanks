@@ -395,6 +395,7 @@ class CodeTests(unittest.TestCase):
             self.db.executemany("INSERT INTO codes(id,state,created) VALUES(?,'accepted',?)",[('old-%d'%i,t0-3600) for i in range(30)]);self.db.commit()
             self.relay.send_code(code_job(40));self.codes.jobs=[code_job(41)];self.relay.tick_codes()
             if self.db.execute('SELECT unixepoch()').fetchone()[0]==t0:break
+        else:self.fail('the clock second kept changing')
         self.assertEqual(self.local.sent,[]);self.assertEqual(self.codes.calls,[])
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],30)
         self.db.execute('UPDATE codes SET created=created-2');self.db.commit()
@@ -494,9 +495,10 @@ class CodeTests(unittest.TestCase):
         base={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
         for cfg in ({**base,'codeToken':CODE_TOKEN,'enableCodes':True},{**base,'codeToken':CODE_TOKEN},{**base,'sitesToken':'s'*40,'codeToken':CODE_TOKEN,'enableCodes':False}):
             self.private(cfg);self.assertEqual(read_config(self.dir).get('codeToken'),cfg['codeToken'])
+        self.private({**base,'codeToken':'c'*512});self.assertEqual(len(read_config(self.dir)['codeToken']),512)
         self.private(base);self.assertFalse(read_config(self.dir).get('enableCodes',False))
         for change in ({'codeToken':'short','enableCodes':True},{'codeToken':'r'*40},{'codeToken':'w'*40,'sitesToken':'w'*40},
-                       {'codeToken':CONFIG['wahaKey']},{'codeToken':'c'*31},{'codeToken':'c'*40+chr(10)+'X: 1'},{'codeToken':'c'*20+' '+'c'*20},
+                       {'codeToken':CONFIG['wahaKey']},{'codeToken':'c'*31},{'codeToken':'c'*513},{'codeToken':'c'*40+chr(10)+'X: 1'},{'codeToken':'c'*20+' '+'c'*20},
                        {'codeToken':5},{'codeToken':None},{'codeToken':''},{'enableCodes':True},{'enableCodes':'yes','codeToken':CODE_TOKEN},
                        {'enableCodes':1,'codeToken':CODE_TOKEN}):
             self.private({**base,**change})
@@ -892,6 +894,59 @@ class PacingTests(unittest.TestCase):
             self.assertEqual(code,1,how);self.assertIn('Code send',err);self.assertNotIn('482915',err+out);self.assertNotIn('recovered',err)
             self.assertEqual(self.db.execute("SELECT state FROM codes").fetchone()[0],'failed' if how=='refused' else 'unknown')
             self.assertEqual([m['text'] for m in self.main_local.sent],['Synthetic pickup: 09:00'])
+    def test_a_failed_link_check_inside_a_code_batch_ends_it_and_nothing_follows(self):
+        # The batch is started from between(), as in a slow pass. A wrong sender, bad settings or a WAHA error must not be
+        # swallowed as a code-step problem: the caller would go on to read chats and send as the wrong account.
+        for how in ('sender','settings','waha'):
+            self.reset();clock,seen=self.batch();real_local=self.local.request;hit=[]
+            def local(path,data=None,accept='application/json'):
+                if seen['sends']>=2:
+                    if how=='sender' and path=='/api/sessions/default/me':return {'id':OTHER+'@c.us'}
+                    if how=='settings' and path==SESSION_INFO:return {**self.local.info,'config':{**self.local.info['config'],'proxy':'x'}}
+                    if how=='waha' and path==SESSION_INFO:raise OSError()
+                if '/messages' in path:hit.append(path)
+                return real_local(path,data,accept)
+            self.local.request=local
+            with patch('relay.time.monotonic',clock),contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(relay_module.LinkLost,msg=how):self.relay.between()
+            self.assertEqual(seen['sends'],3,how);self.assertEqual(hit,[],how);self.assertEqual(self.local.sent[-1]['text'][:12],'Your Mitzvah')
+            self.assertEqual(len(self.codes.jobs),2,how)
+    def test_a_failed_checkin_alone_does_not_end_a_code_batch(self):
+        clock,seen=self.batch();real=self.remote.request
+        def request(path,data):
+            if data['action']=='heartbeat' and clock.now>1030:raise TimeoutError()
+            return real(path,data)
+        self.remote.request=request
+        with patch('relay.time.monotonic',clock),contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(TimeoutError):self.relay.tick(1700000000)
+        self.assertEqual(seen['sends'],5)
+    def test_recovered_is_not_said_after_an_idle_wake_that_follows_a_refused_send(self):
+        self.codes.jobs=[code_job(0)];err=io.StringIO()
+        real=self.local.request
+        def refuse(path,data=None,accept='application/json'):
+            if path=='/api/sendText':raise HttpFailure(429)
+            return real(path,data,accept)
+        with patch.object(self.local,'request',refuse),contextlib.redirect_stderr(err):self.relay.tick_codes()
+        self.assertIn('Code send refused (HTTP 429)',err.getvalue())
+        with contextlib.redirect_stderr(err):self.relay.tick_codes();self.relay.tick_codes()
+        self.assertNotIn('recovered',err.getvalue())
+        self.codes.jobs=[code_job(1)]
+        with contextlib.redirect_stderr(err):self.relay.tick_codes()
+        self.assertEqual(err.getvalue().count('Code step recovered'),1)
+    def test_a_report_failure_does_not_replace_link_lost(self):
+        clock,seen=self.batch(flip_after=2);real=self.remote.request
+        def request(path,data):
+            return {'recorded':False} if data['action']=='result' else real(path,data)
+        self.remote.request=request
+        with patch('relay.time.monotonic',clock),self.assertRaises(relay_module.LinkLost):self.relay.tick(1700000000)
+    def test_an_interrupted_or_unsent_code_makes_a_one_shot_run_fail(self):
+        self.db.execute("INSERT INTO codes(id,state) VALUES('code-job-0','sending')");self.db.commit()
+        code,out,err=self.main_run(['--once'])
+        self.assertEqual(code,1);self.assertIn('Code send',err)
+        self.reset();self.codes.jobs=[code_job(0)]
+        self.db.execute("INSERT INTO codes(id,state) VALUES('code-job-0','accepted')");self.db.commit()
+        code,out,err=self.main_run(['--once'])
+        self.assertEqual(code,1);self.assertIn('Code not sent',err);self.assertNotIn('482915',err+out)
     def test_status_only_shares_the_error_tuple(self):
         for failure in (sqlite3.OperationalError(),KeyError('x'),HttpFailure(500),OSError()):
             err=io.StringIO();out=io.StringIO()
