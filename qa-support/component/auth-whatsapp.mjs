@@ -80,6 +80,8 @@ await t('phone start is unavailable (same reply, nothing written) unless flag, t
     ['relay token missing',{FIELD_AUTH_RELAY_TOKEN:undefined},h=>h.heartbeat()],
     ['relay token short',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(31)},h=>h.heartbeat()],
     ['relay token longer than the relay can send (513)',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(513)},h=>h.heartbeat()],
+    ['relay token with a non-ASCII character',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(20)+'é'+'s'.repeat(20)},h=>h.heartbeat()],
+    ['relay token with a control character',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(20)+''+'s'.repeat(20)},h=>h.heartbeat()],
     ['relay token with a space',{FIELD_AUTH_RELAY_TOKEN:'s'.repeat(20)+' '+'s'.repeat(20)},h=>h.heartbeat()],
     ['relay token equals auth secret',{FIELD_AUTH_RELAY_TOKEN:SECRET},h=>h.heartbeat()],
     ['relay token equals reminder token',{FIELD_AUTH_RELAY_TOKEN:REMINDER_TOKEN},h=>h.heartbeat()],
@@ -96,7 +98,7 @@ await t('phone start is unavailable (same reply, nothing written) unless flag, t
   }
   assert.equal(fetchCalls,0);
 });
-await t('the token that makes WhatsApp available is exactly one the relay can present: 32 to 512 characters, no whitespace',async()=>{
+await t('the token that makes WhatsApp available is exactly one the relay can present: 32 to 512 printable ASCII characters, no space',async()=>{
   for(const length of [32,512]){
     clock=T0;const token='s'.repeat(length),h=host({FIELD_AUTH_RELAY_TOKEN:token});h.heartbeat();
     assert.equal((await start(h,'0412 345 678')).status,202,String(length));

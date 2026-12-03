@@ -306,6 +306,15 @@ function authKnownSql(q, d) {
     'CASE WHEN ' + q(d.initial ? 1 : 0) + '=1 AND ' + authNoAdminEver + ' AND NOT EXISTS (SELECT 1 FROM account_contacts WHERE kind=' + q(d.contact.kind) + ' AND value=' + q(d.contact.value) + ') AND NOT EXISTS (SELECT 1 FROM account_members WHERE lower(email)=' + q(d.contact.value) + ') THEN 1 ELSE 0 END AS boot';
 }
 
+// The member's own limits for one contact, as a condition on their own recorded requests ('member:' scope): none in the last
+// 60 s, fewer than three in the last ten minutes (the life of a code), and under the hour and day caps.
+function authOwnOk(q, d) {
+  const scope = 'member:' + d.memberMac;
+  const since = ms => "(SELECT COALESCE(SUM(count),0) FROM account_send_counts WHERE scope=" + q(scope) + " AND window='minute' AND bucket>" + q(d.now - ms) + ')';
+  const total = (window, bucket) => '(SELECT COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0))';
+  return since(authResendMs) + '=0 AND ' + since(authCodeMs) + '<' + q(authLiveMax) + ' AND ' + total('hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + total('day', d.dayBucket) + '<' + q(authDayMax);
+}
+
 // One batch (one transaction) holds every limit check and write, so concurrent requests
 // cannot both slip under a limit. The challenge row is inserted only if the rolling 60 s,
 // three-live, per-hour and per-day limits all pass; counters move only if it was inserted,
@@ -328,6 +337,7 @@ function authStartStatements(env, d) {
     '(SELECT count(*) FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL)<' + q(authLiveMax) + ' AND ' +
     count('contact:' + d.contactMac, 'hour', d.hourBucket) + '<' + q(authHourMax) + ' AND ' + count('contact:' + d.contactMac, 'day', d.dayBucket) + '<' + q(authDayMax) +
     (d.addressMac ? ' AND ' + count('addr:' + d.addressMac, 'hour', d.hourBucket) + '<' + q(authAddressHourMax) : '') +
+    (d.memberMac ? ' AND ' + authOwnOk(q, d) : '') +
     ' RETURNING id,member_id,invite_id,deliver';
   const statements = [env.DB.prepare(insert).bind(...params)];
   const bump = (scope, window, bucket, lifetime, onlyDelivered) =>
@@ -336,8 +346,19 @@ function authStartStatements(env, d) {
       .bind(scope, window, bucket, d.now, bucket + lifetime + authHourMs, d.id);
   statements.push(bump('contact:' + d.contactMac, 'hour', d.hourBucket, authHourMs, false), bump('contact:' + d.contactMac, 'day', d.dayBucket, authDayMs, false));
   if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
-  // This member's own requests for this contact, counted whatever the contact is, so the retry time outlives the challenge rows.
-  if (d.memberMac) statements.push(bump('member:' + d.memberMac, 'hour', d.hourBucket, authHourMs, false), bump('member:' + d.memberMac, 'day', d.dayBucket, authDayMs, false));
+  // This member's own request for this contact is recorded whenever their own limits let it through, whether or not the shared
+  // limits then let a challenge be made: what they are told depends on their own requests alone. A 'minute' row per request
+  // (its time is the bucket) serves the 60 second and three-live rules. The hour and day counters follow it, each only if the
+  // statement just before it changed a row (changes()), so they move exactly when the request was recorded.
+  if (d.memberMac) {
+    const own = 'member:' + d.memberMac;
+    const ownParams = [];
+    const oq = value => { ownParams.push(value); return '?'; };
+    statements.push(env.DB.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) SELECT " + [oq(own), "'minute'", oq(d.now), '1', oq(d.now), oq(d.now + authCodeMs)].join(',') + ' WHERE ' + authOwnOk(oq, d)).bind(...ownParams));
+    const marked = (window, bucket, lifetime) => env.DB.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) SELECT ?,?,?,1,?,? WHERE changes()>0 ON CONFLICT(scope,window,bucket) DO UPDATE SET count=count+1,updated_at=excluded.updated_at")
+      .bind(own, window, bucket, d.now, bucket + lifetime + authHourMs);
+    statements.push(marked('hour', d.hourBucket, authHourMs), marked('day', d.dayBucket, authDayMs));
+  }
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
   if (d.job) statements.push(authJobStatement(env, d.job, d.id));
@@ -356,14 +377,17 @@ function authLimitStatement(env, d) {
   const full = (scope, window, bucket, max, until) =>
     'CASE WHEN COALESCE((SELECT count FROM account_send_counts WHERE scope=' + q(scope) + ' AND window=' + q(window) + ' AND bucket=' + q(bucket) + '),0)>=' + q(max) + ' THEN ' + q(until) + ' ELSE 0 END';
   const mine = d.purpose === 'contact' || d.purpose === 'recovery_new';
-  const rows = () => ' FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + (mine ? ' AND session_id IN (SELECT id FROM account_sessions WHERE member_id=' + q(d.memberId) + ')' : '');
+  const rows = () => ' FROM account_challenges WHERE contact_mac=' + q(d.contactMac);
+  const own = () => ' FROM account_send_counts WHERE scope=' + q('member:' + d.memberMac) + " AND window='minute'";
   const used = (window, bucket, max, until) => full((mine ? 'member:' + d.memberMac : 'contact:' + d.contactMac), window, bucket, max, until);
   const hourEnd = d.hourBucket + authHourMs, dayEnd = d.dayBucket + authDayMs;
   // A send stopped by a site limit still starts the 60 seconds.
   const site = end => Math.max(end, d.now + authResendMs);
   const times = [
-    'COALESCE((SELECT max(created_at)+' + q(authResendMs) + rows() + ' AND created_at>' + q(d.now - authResendMs) + '),0)',
-    'COALESCE((SELECT expires_at' + rows() + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)',
+    mine ? 'COALESCE((SELECT max(bucket)+' + q(authResendMs) + own() + ' AND bucket>' + q(d.now - authResendMs) + '),0)'
+      : 'COALESCE((SELECT max(created_at)+' + q(authResendMs) + rows() + ' AND created_at>' + q(d.now - authResendMs) + '),0)',
+    mine ? 'COALESCE((SELECT bucket+' + q(authCodeMs) + own() + ' AND bucket>' + q(d.now - authCodeMs) + ' ORDER BY bucket DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)'
+      : 'COALESCE((SELECT expires_at' + rows() + ' AND expires_at>' + q(d.now) + ' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1 OFFSET ' + q(authLiveMax - 1) + '),0)',
     used('hour', d.hourBucket, authHourMax, hourEnd), used('day', d.dayBucket, authDayMax, dayEnd),
     full('site:all', 'hour', d.hourBucket, authSiteHourMax, site(hourEnd)), full('site:all', 'day', d.dayBucket, authSiteDayMax, site(dayEnd))
   ];
@@ -585,10 +609,10 @@ async function authSignOutEverywhere(request, env) {
 const authHeartbeatFreshS = 60;
 const authClaimTries = 10;
 
-const authRelayTokenShape = /^[^\s]{32,512}$/;
+const authRelayTokenShape = /^[!-~]{32,512}$/;
 export function authRelayReady(env) {
   const token = env?.FIELD_AUTH_RELAY_TOKEN;
-  // The same shape authRelayAuthorized accepts from the relay (32 to 512 characters, no whitespace), so a token
+  // The same shape authRelayAuthorized accepts from the relay (32 to 512 printable ASCII characters, no space), so a token
   // that makes WhatsApp available is always one the relay can present.
   if (typeof token !== 'string' || !authRelayTokenShape.test(token) || !authSecretReady(env)) return false;
   for (const name of Object.keys(env)) {
