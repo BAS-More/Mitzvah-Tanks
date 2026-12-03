@@ -238,7 +238,8 @@ const fieldOffline = (() => {
   function lock(message='Device copy locked.') {
     epoch++;unlocked=null;clearTimeout(lockTimer);
     const cards=document.querySelector('#offline-cards'),form=document.querySelector('#offline-unlock');
-    if(cards)cards.replaceChildren();if(form){form.hidden=false;form.reset();}announce(message);
+    const heldFocus=!!document.activeElement?.closest?.('#offline-cards');
+    if(cards)cards.replaceChildren();if(form){form.hidden=false;form.reset();if(heldFocus)form.elements.login.focus();}announce(message);
     document.querySelectorAll('[data-offline-save]').forEach(f=>f.reset());
   }
   function arm() {clearTimeout(lockTimer);if(unlocked)lockTimer=setTimeout(()=>lock(),5*60*1000);}
@@ -251,13 +252,21 @@ const fieldOffline = (() => {
   function render() {
     if(!unlocked)return;
     const {cards,pending}=unlocked.vault;
-    const button=(op,label,id='')=>'<button type="button" data-offline-op="'+op+'" data-shift="'+text(id)+'">'+text(label)+'</button>';
+    // A button for one card says which card it acts on; the visible words stay at the start of the name.
+    const button=(op,label,id='')=>{const c=cards[id],who=c?' for '+c.tank+(c.date?' on '+c.date:''):'';return '<button type="button" data-offline-op="'+op+'" data-shift="'+text(id)+'"'+(who?' aria-label="'+text(label+who)+'"':'')+'>'+text(label)+'</button>';};
+    // Redrawing removes the button that was pressed (or hides the sign-in form): keep focus on the same card, else the first control.
+    const was=document.activeElement,wasOp=was?.dataset?.offlineOp,wasShift=was?.dataset?.shift;
+    const carryFocus=!!was?.closest?.('#offline-cards,#offline-unlock');
     const rows=Object.values(cards).map(card=>{
       const p=pending[card.id];
       return '<article><h2>'+text(card.tank)+'</h2><p>'+text(card.date)+' · '+text(card.start)+'–'+text(card.end)+' '+text((card.community||defaultCommunity).name)+' time</p><dl>'+[['Pickup',card.pickup],['Destination',card.destination],['Return',card.returnTo],['Last known assignment',card.status+(card.travel?' · '+card.travel:'')],['Last synced',time(card.syncedAt,card.community)]].map(([a,b])=>'<dt>'+text(a)+'</dt><dd>'+text(b)+'</dd>').join('')+'</dl>'+(p?'<p><strong>'+text(p.status==='blocked'?'Needs review':'Queued on this device')+'</strong> · '+text(labels[p.body.action])+'. '+text(p.reason||'Awaiting server confirmation.')+'</p>'+button('discard','Discard pending action',card.id):actions(card).map(op=>button(op,'Queue · '+labels[op],card.id)).join('')+button('remove','Remove card',card.id))+'</article>';
     }).join('');
     document.querySelector('#offline-unlock').hidden=true;
     document.querySelector('#offline-cards').innerHTML=button('sync','Refresh cards and sync queued actions')+button('lock','Lock')+(rows||'<p>No shifts saved on this device.</p>');arm();
+    if(carryFocus){
+      const all=[...document.querySelectorAll('#offline-cards button')];
+      (all.find(b=>b.dataset.offlineOp===wasOp&&b.dataset.shift===wasShift)||all.find(b=>wasShift&&b.dataset.shift===wasShift&&b.dataset.offlineOp!=='remove')||all[0])?.focus();
+    }
   }
   async function commit(session,change) {
     if(session!==unlocked)throw Error('Unlock the device copy again.');
@@ -343,7 +352,7 @@ const fieldOffline = (() => {
   function run(job) {serial=serial.then(job).catch(error=>{if(unlocked)render();announce(error.message||'Could not open the device copy.');});}
   document.addEventListener('submit',event=>{
     const form=event.target;
-    if(form.matches('[data-offline-save]')){event.preventDefault();const buttons=[...form.querySelectorAll('button')],separate=event.submitter?.hasAttribute('data-offline-separate-submit')===true;buttons.forEach(b=>{b.disabled=true;});save(form,separate).catch(error=>{form.querySelector('[data-offline-feedback]').textContent=error.message;if(error.occupied)form.querySelector('[data-offline-separate]').hidden=false;}).finally(()=>{buttons.forEach(b=>{b.disabled=false;});});}
+    if(form.matches('[data-offline-save]')){event.preventDefault();const buttons=[...form.querySelectorAll('button')],separate=event.submitter?.hasAttribute('data-offline-separate-submit')===true;const submitter=event.submitter;buttons.forEach(b=>{b.disabled=true;});save(form,separate).catch(error=>{form.querySelector('[data-offline-feedback]').textContent=error.message;if(error.occupied){const more=form.querySelector('[data-offline-separate]');more.hidden=false;more.querySelector('[name=again]').focus();}}).finally(()=>{buttons.forEach(b=>{b.disabled=false;});if((!document.activeElement||document.activeElement===document.body)&&submitter?.isConnected)submitter.focus();});}
     else if(form.id==='offline-unlock'){event.preventDefault();run(()=>unlock(form));}
   });
   document.addEventListener('click',event=>{

@@ -37,7 +37,7 @@ with server({},members=[member('driver','driver'),member('other','driver')],real
  # Server rule kept: a link without the verified code for an invited contact is refused (401), whoever asks (auth-invites.mjs covers acceptance).
  assert req(None,'/api/invites/redeem','POST',{'token':token,'name':'Nobody'})[0]==401
  assert req('driver','/api/invites/redeem','POST',{'token':token,'name':'Wrong account'})[0]==401
- admin.on('dialog',lambda d:d.accept());row=admin.locator('#invite-history [data-invite-id]').filter(has_text='later@example.invalid');row.get_by_role('button',name='Revoke',exact=True).click();expect(row).to_contain_text(re.compile('revoked',re.I))
+ admin.on('dialog',lambda d:d.accept());row=admin.locator('#invite-history [data-invite-id]').filter(has_text='later@example.invalid');row.locator('[data-invite-revoke]').click();expect(row).to_contain_text(re.compile('revoked',re.I))
  history=req('owner','/api/invites')[1]['invites'];assert {v['status'] for v in history}=={'pending','revoked'},history
 
  # ---- Real sign-in end to end: the invited person has no session until the real code is entered. ----

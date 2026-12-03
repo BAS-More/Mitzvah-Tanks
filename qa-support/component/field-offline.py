@@ -232,6 +232,44 @@ def defect_scenarios(browser):
     ctx.close()
     state['follow']=False
 
+def a11y_scenarios(browser):
+    """Keyboard focus and button names on the offline cards (audit M1, M8). Nothing here changes what is saved, queued or deleted."""
+    state.update(actor=actor,contacts_fail=False,follow=False);shift.update(driverStatus='assigned',version=1);state['posts'].clear()
+    ctx=browser.new_context(viewport={'width':375,'height':740});pg=ctx.new_page();pg.set_default_timeout(20000);pg.on('dialog',lambda d:d.accept());fails=[]
+    def ck(name,ok,detail=''):
+        if not ok:fails.append(name+' -> '+str(detail));print('  RED:',name,detail)
+    ACT="(()=>{const a=document.activeElement;return a===document.body?'body':a.tagName.toLowerCase()+(a.name?'['+a.name+']':'')+' '+(a.getAttribute('aria-label')||a.textContent||'').trim().slice(0,50)+(a.closest('#offline-cards')?' @cards':'')})()"
+    def act():return pg.evaluate(ACT)
+    def focus_is(want):
+        got=act()
+        for _ in range(40):
+            if want in got:return True,got
+            pg.wait_for_timeout(50);got=act()
+        return want in got,got
+    P1,P2='first fictional passphrase','second fictional passphrase'
+    pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1)
+    pg.get_by_role('button',name='Save on this device').click();expect(pg.locator('[data-offline-feedback]')).to_contain_text('Saved on this device')
+    ck('M1 focus stays on the Save button after saving',focus_is('Save on this device')[0],act())
+    pg2=ctx.new_page();pg2.set_default_timeout(20000);pg2.goto(url);pg2.get_by_text('Save a private offline shift card').click();pg2.get_by_label('Device passphrase').fill(P2)
+    pg2.get_by_role('button',name='Save on this device').click();expect(pg2.get_by_role('button',name='Create a separate copy')).to_be_visible()
+    got=pg2.evaluate("document.activeElement.name||document.activeElement.tagName");ck('M1 focus moves to the repeated-passphrase field when it appears',got=='again',got);pg2.close()
+    pg.goto(url+'/offline-shift');pg.get_by_label('Phone number or email').fill(actor['email']);pg.get_by_label('Device passphrase').fill(P1)
+    pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup')
+    ck('M1 focus lands in the cards after unlock',focus_is('@cards')[0],act())
+    names=[b.get_attribute('aria-label') for b in pg.locator('#offline-cards button[data-shift]:not([data-shift=""])').all()]
+    ck('M8 queue and remove buttons name the card',all(n and 'Caulfield Tank' in n and '2026-12-03' in n for n in names) and len(names)>=3,names)
+    pg.get_by_role('button',name=re.compile(r'^Queue · Accept driving shift')).click();expect(pg.locator('#offline-cards')).to_contain_text('Queued on this device')
+    ck('M1 focus stays on the card after queueing',focus_is('Discard pending action')[0],act())
+    ck('M8 discard names the card',pg.get_by_role('button',name=re.compile(r'^Discard pending action for Caulfield Tank')).count()==1)
+    pg.get_by_role('button',name=re.compile(r'^Discard pending action')).click();expect(pg.locator('#offline-cards')).not_to_contain_text('Queued on this device')
+    ck('M1 focus stays on the card after discarding',focus_is('@cards')[0] and 'body' not in act(),act())
+    pg.get_by_role('button',name=re.compile(r'^Remove card for Caulfield Tank')).click();expect(pg.locator('#offline-cards')).to_contain_text('No shifts saved')
+    ck('M1 focus stays in the cards after removing the card',focus_is('@cards')[0],act())
+    pg.screenshot(path=os.path.join(os.environ['MT_SHOTS'],'a11y-5-offline-cards.png')) if os.environ.get('MT_SHOTS') else None
+    pg.get_by_role('button',name='Lock',exact=True).click()
+    got=pg.evaluate("document.activeElement.name||document.activeElement.tagName");ck('M1 focus goes to the sign-in field after Lock',got=='login',got)
+    ctx.close();assert not fails,'offline accessibility checks failed: '+'; '.join(fails)
+
 server=ThreadingHTTPServer(('127.0.0.1',0),Handler);Thread(target=server.serve_forever,daemon=True).start()
 url=f'http://127.0.0.1:{server.server_port}'
 try:
@@ -248,5 +286,8 @@ try:
         state['actor']=dict(actor,status='revoked');ctx.set_offline(False);unlock();expect(p.locator('#offline-message')).to_contain_text('Unsent actions remain encrypted');expect(p.locator('body')).not_to_contain_text('Private pickup');p.get_by_label('Phone number or email').fill('0412 345 678');p.get_by_label('Device passphrase').fill('fictional test passphrase');p.get_by_role('button',name='Erase this account’s device copy').click();expect(p.locator('#offline-message')).to_contain_text('Device copy erased')
         left=p.evaluate('''async()=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));const all=db.transaction('vaults').objectStore('vaults').getAllKeys();return new Promise(ok=>all.onsuccess=()=>ok(all.result.length));}''');assert left==0,'erasing by one contact leaves no record under the other';unlock(login=actor['email']);expect(p.locator('#offline-message')).to_contain_text('No saved cards');defect_scenarios(browser);browser.close()
         print('PASS offline shell, opt-in encrypted storage, locked reload, private fields, conflict, same-account replay after lost acknowledgement, account switch/revocation lock and local removal.')
+    with sync_playwright() as pw2:
+        browser2=pw2.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox','--disable-dev-shm-usage']);a11y_scenarios(browser2);browser2.close()
+        print('PASS offline focus and button names (keyboard)')
 finally:
     server.shutdown();server.server_close()

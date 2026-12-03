@@ -1,9 +1,9 @@
 const fs=require('node:fs'), assert=require('node:assert/strict'), {JSDOM}=require('jsdom');
 const dir=(process.env.MT_APP_ROOT || process.cwd()) + '/';
 const html=fs.readFileSync(dir+'app/account.html','utf8').replace('/*__ACCOUNT_SIGN_IN__*/',fs.existsSync(dir+'app/account-sign-in.js')?fs.readFileSync(dir+'app/account-sign-in.js','utf8'):'').replace('/*__ACCOUNT_INVITES__*/',fs.readFileSync(dir+'app/account-invites.js','utf8')).replace('/*__MOBILE_INSTALL__*/','function mobileInstallButton(){return ""}').replace('/*__ACCOUNT_POSITIONS__*/','function positionSettingsRoute(){return false}function forgetAccountPositions(){}function adminSectionNav(){return ""}').replace(/loadSession\(\);\s*<\/script>/,'</script>');
+// A window closed while a page request is still in flight rejects later with a missing document. Let pending work settle, then close.
+const shut=async w=>{await new Promise(r=>setTimeout(r,30));w.close()};
 const interactive=(w,type,target)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));const pause=()=>new Promise(r=>setTimeout(r,10));
-// A window closed while its option check was still in flight rejects with a missing document; that is the test's doing, not the page's.
-process.on('unhandledRejection',err=>{if(!/reading 'getElementById'/.test(String(err)))throw err});
 (async()=>{
 const dom=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'});const w=dom.window;
 const options=[{id:'driver',name:'Driver',baseRole:'driver'},{id:'cust-1',name:'Stock lead',baseRole:'organiser'}], records=[],calls=[];
@@ -19,7 +19,7 @@ await w.inviteCreateLinks(w.document.querySelector('#invite-create'));assert.equ
 const domRows=w.document.querySelectorAll('[data-invite-id]');let copy;Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async x=>copy=x}});
 await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-copy]'));assert.equal(copy,'https://example.test/join#invite='+'b'.repeat(43));let draft='';w.open=url=>draft=url;
 await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-whatsapp]'));assert.match(decodeURIComponent(draft),/second@example.invalid/);assert.doesNotMatch(decodeURIComponent(draft),/first@example.invalid/);
-w.confirm=()=>true;await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-revoke]'));assert.equal(records[0].status,'revoked');assert.equal(w.document.querySelectorAll('[data-invite-share]').length,0);assert.equal(w.document.querySelectorAll('[data-invite-copy]').length,1);w.close();
+w.confirm=()=>true;await w.inviteHistoryAction(domRows[0].querySelector('[data-invite-revoke]'));assert.equal(records[0].status,'revoked');assert.equal(w.document.querySelectorAll('[data-invite-share]').length,0);assert.equal(w.document.querySelectorAll('[data-invite-copy]').length,1);await shut(w);
 const t='a'.repeat(43),join=new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'});const j=join.window;
 j.accountInviteJoin(null);assert.equal(j.location.hash,'#invite='+t);assert.equal(j.sessionStorage.getItem('mitzvah-pending-member-invite'),t);
 assert.doesNotMatch(j.document.body.textContent,/chatgpt/i);assert.equal(j.document.querySelectorAll('a[href*="signin-with"]').length,0);
@@ -52,16 +52,16 @@ await j.accountInviteJoin({name:'other@example.invalid',email:'other@example.inv
  assert.ok(seenK.includes('/api/invites/preview'),'preview is read after the code');
  assert.match(k.document.querySelector('main').textContent,/Stock lead/);const nf=k.document.querySelector('#invite-redeem');assert.equal(nf.elements.name.value,'Invited Name');assert.ok(nf.querySelector('[data-signin-switch]'),'a way to use a different account is on this form');
  k.fetch=async()=>Response.json({error:'unauthenticated'},{status:401});await k.inviteRedeem(nf);await pause();
- assert.ok(k.document.querySelector('#signin-start'),'sign-in is shown again');assert.match(k.document.querySelector('#signin-status').textContent,/sign-in ended/i);k.close();}
+ assert.ok(k.document.querySelector('#signin-start'),'sign-in is shown again');assert.match(k.document.querySelector('#signin-status').textContent,/sign-in ended/i);await shut(k);}
 // Item 3: an explicit #invite beats a contact link left in this tab; ordinary sign-in forgets it; the link page has a way out.
 const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
 {const seed=u=>new JSDOM(html,{url:u,runScripts:'dangerously',beforeParse(win){win.sessionStorage.setItem(linkKey,linkTok)}}).window;
  const m=seed('https://example.test/join#invite='+t);const calls2=[];m.fetch=async(path,o)=>{calls2.push([path,JSON.parse(o.body)]);return Response.json({sent:true},{status:202})};
  await m.accountInviteJoin(null);const f2=m.document.querySelector('#signin-start');f2.elements.contact.value='0412 345 678';await m.accountSignInStart(f2);
- assert.deepEqual(calls2.filter(c=>c[0]!=='/api/auth/options'),[['/api/auth/start',{contact:'0412 345 678',inviteToken:t}]],'the invitation, not the stale contact link, is used');assert.equal(m.sessionStorage.getItem(linkKey),null,'the stale link is forgotten');m.close();
- const o=seed('https://example.test/');o.accountSignInRender();assert.equal(o.sessionStorage.getItem(linkKey),null,'ordinary sign-in forgets a stale link');o.close();
+ assert.deepEqual(calls2.filter(c=>c[0]!=='/api/auth/options'),[['/api/auth/start',{contact:'0412 345 678',inviteToken:t}]],'the invitation, not the stale contact link, is used');assert.equal(m.sessionStorage.getItem(linkKey),null,'the stale link is forgotten');await shut(m);
+ const o=seed('https://example.test/');o.accountSignInRender();assert.equal(o.sessionStorage.getItem(linkKey),null,'ordinary sign-in forgets a stale link');await shut(o);
  const l=seed('https://example.test/join');assert.equal(l.accountSignInLinkPage(),true);assert.ok(l.document.querySelector('[data-signin-usual]'),'the link page has a way out');
- l.document.querySelector('[data-signin-usual]').click();assert.equal(l.sessionStorage.getItem(linkKey),null,'the way out forgets the link');l.close();}
+ l.document.querySelector('[data-signin-usual]').click();assert.equal(l.sessionStorage.getItem(linkKey),null,'the way out forgets the link');await shut(l);}
 // Item 7: phone and email invitations; never the word null; the contacts are shown.
 {const a=new JSDOM(html,{url:'https://example.test/home/admin#invite-people',runScripts:'dangerously'}).window;const recs=[],posted=[];
  a.fetch=async(path,o)=>{if(path==='/api/account/positions')return Response.json({positions:[{id:'driver',name:'Driver',baseRole:'driver'},{id:'admin',name:'Admin',baseRole:'admin'}]});
@@ -77,15 +77,15 @@ const linkTok='L'.repeat(43), linkKey='mitzvah-pending-contact-link';
  const shown=a.document.querySelector('#invite-history').textContent;assert.doesNotMatch(shown,/null|undefined/);assert.match(shown,/\+61412345678/);
  assert.equal(a.document.querySelectorAll('[data-invite-email]').length,0,'no email draft for a phone-only invitation');
  let wa='';a.open=u=>wa=u;await a.inviteHistoryAction(a.document.querySelector('[data-invite-whatsapp]'));assert.match(wa,/^https:\/\/wa\.me\/61412345678\?text=/);assert.doesNotMatch(decodeURIComponent(wa),/null/);assert.match(decodeURIComponent(wa),/\+61412345678/);
- assert.match(a.accountInviteError({message:'both_contacts_required'}),/both/);assert.match(a.accountInviteError({message:'invalid_phone'}),/phone/);a.close();}
+ assert.match(a.accountInviteError({message:'both_contacts_required'}),/both/);assert.match(a.accountInviteError({message:'invalid_phone'}),/phone/);await shut(a);}
 // Item 5: a 401 from the preview is not always an ended session. A member who is still signed in is told so and can switch account.
 {const mk=()=>new JSDOM(html,{url:'https://example.test/join#invite='+t,runScripts:'dangerously'}).window;
  const fetcher=live=>async path=>path==='/api/invites/preview'?Response.json({error:'unauthenticated'},{status:401}):live?Response.json({account:{id:'m',status:'active',role:'driver',name:'Dana Driver',email:'dana@example.invalid'}}):Response.json({error:'unauthenticated'},{status:401});
  const a=mk();a.fetch=fetcher(true);await a.accountInviteJoin({name:'Dana Driver',email:'dana@example.invalid'});await pause();
  const text=a.document.querySelector('main').textContent;assert.match(text,/You are signed in as Dana Driver/);assert.match(text,/another person, or needs its own code/);assert.doesNotMatch(text,/sign-in ended/i);
  assert.ok(a.document.querySelector('[data-signin-switch]'),'a way to use a different account');assert.equal(a.document.querySelector('#signin-start'),null,'still signed in: no sign-in form');
- assert.equal(a.sessionStorage.getItem('mitzvah-pending-member-invite'),t,'the invitation stays in this tab');assert.doesNotMatch(text,/known|unknown|not found/i);await pause();a.close();
+ assert.equal(a.sessionStorage.getItem('mitzvah-pending-member-invite'),t,'the invitation stays in this tab');assert.doesNotMatch(text,/known|unknown|not found/i);await shut(a);
  const z=mk();z.fetch=fetcher(false);await z.accountInviteJoin({name:'Dana',email:'dana@example.invalid'});await pause();
- assert.ok(z.document.querySelector('#signin-start'),'a session that really ended gets the sign-in screen');assert.match(z.document.querySelector('#signin-status').textContent,/sign-in ended/i);await pause();await pause();z.close();}
-j.close();console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
+ assert.ok(z.document.querySelector('#signin-start'),'a session that really ended gets the sign-in screen');assert.match(z.document.querySelector('#signin-status').textContent,/sign-in ended/i);await shut(z);}
+await shut(j);console.log('Invite frontend passed: multiple recipients, custom position/base role, optional names, duplicate prevention, per-address sharing, per-token links, revoke, sign-in token survival and wrong-account flow.')
 })().catch(e=>{console.error(e);process.exitCode=1});
