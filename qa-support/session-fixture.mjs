@@ -34,13 +34,25 @@ export async function sessionCookie(db, memberId, {createdAt = Date.now(), lastU
   return sessionCookieName + '=' + token;
 }
 
-// One session per member for a whole suite: the usual case needs no more than that.
+// One session per member for a whole suite: the usual case needs no more than that. The pending promise is cached at once,
+// so overlapping callers share one session; a failed creation is forgotten, so a later call can try again.
 const cache = new WeakMap();
-export async function memberCookie(db, memberId) {
+export function memberCookie(db, memberId) {
   let byMember = cache.get(db);
   if (!byMember) cache.set(db, byMember = new Map());
-  if (!byMember.has(memberId)) byMember.set(memberId, await sessionCookie(db, memberId));
+  if (!byMember.has(memberId)) {
+    const pending = sessionCookie(db, memberId).catch(error => { if (byMember.get(memberId) === pending) byMember.delete(memberId); throw error; });
+    byMember.set(memberId, pending);
+  }
   return byMember.get(memberId);
+}
+
+// The Cookie request header with only the session cookie replaced by `session` ("name=value"), or removed when `session` is null.
+// Every other cookie (the sign-in challenge, anything else) is kept. Returns '' when nothing is left.
+export function replaceSessionCookie(header, session) {
+  const kept = String(header || '').split(/;\s*/).filter(c => c && !c.startsWith(sessionCookieName + '='));
+  if (session) kept.push(session);
+  return kept.join('; ');
 }
 
 // Request headers for a signed-in member, merged over `extra`.

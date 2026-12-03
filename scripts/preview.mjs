@@ -152,8 +152,10 @@ if (realSignIn) {
 const previewAdminId = '00000000-0000-4000-8000-000000000001';
 const previewCookies = new Map();
 let previewSession = async () => null;
+let withSession = header => header;
 if (localAdmin) {
-  const { seedMember, sessionCookie } = await import('../qa-support/session-fixture.mjs');
+  const { seedMember, sessionCookie, replaceSessionCookie } = await import('../qa-support/session-fixture.mjs');
+  withSession = replaceSessionCookie;
   seedMember(sqlite, { id: previewAdminId, subject: 'local-preview-admin', name: 'Local preview admin', email: 'owner@example.invalid', role: 'admin' });
   for (const member of JSON.parse(process.env.MT_PREVIEW_MEMBERS || '[]')) seedMember(sqlite, member);
   previewSession = async id => {
@@ -197,7 +199,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (asked !== null || (!realSignIn && !/(^|;\s*)__Host-mt_session=/.test(headers.get('cookie') || ''))) {
         const cookie = asked === '' ? null : await previewSession(asked ?? previewAdminId);
-        if (cookie) headers.set('cookie', cookie); else headers.delete('cookie');
+        // Only the session cookie is replaced or removed: the sign-in challenge (and any other cookie) still reaches the Worker.
+        const merged = withSession(headers.get('cookie'), cookie);
+        if (merged) headers.set('cookie', merged); else headers.delete('cookie');
       }
     }
 

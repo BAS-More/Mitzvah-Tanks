@@ -192,7 +192,9 @@ await t('claim returns {id,phone,code} once, erases the sealed values, and the c
   assert.equal(r.json.job.id,before.id);assert.equal(r.json.job.phone,'61412345678');assert.match(r.json.job.code,/^[0-9]{6}$/);
   const after=jobs(h)[0];
   assert.equal(after.status,'claimed');assert.equal(after.sealed_phone,null);assert.equal(after.sealed_code,null);assert.equal(after.claimed_at,clock);
-  assert.ok(!JSON.stringify(h.sql.prepare('SELECT * FROM account_code_jobs').all()).includes(r.json.job.code));
+  // The payload fields themselves, not the whole serialised row: the retained claim time can contain the six digits by chance.
+  const stored=h.sql.prepare('SELECT * FROM account_code_jobs').get();for(const col of ['sealed_phone','sealed_code'])assert.equal(stored[col],null,col+' erased');
+  assert.ok(!stored.status.includes(r.json.job.code)&&!(stored.sealed_phone??'').includes(r.json.job.code)&&!(stored.sealed_code??'').includes(r.json.job.code));
   assert.deepEqual((await claim(h)).json,{job:null},'second claim finds nothing');
   const v=await post(h,'verify',{code:r.json.job.code},cookie);assert.equal(v.status,200);assert.deepEqual(v.json,{signedIn:true});
 });

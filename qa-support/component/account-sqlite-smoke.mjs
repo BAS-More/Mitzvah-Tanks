@@ -3,8 +3,9 @@ import {seedMember,sessionCookie} from '../session-fixture.mjs';
 const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys = ON;');for(const f of readdirSync('drizzle').filter(x=>x.endsWith('.sql')).sort())db.exec(read('drizzle/'+f,'utf8'));
 const ctx=vm.createContext({crypto:webcrypto,Request,Response,URL,TextDecoder,TextEncoder,Date,ArrayBuffer,File,btoa,atob});
 vm.runInContext(['auth','api','members','positions'].map(n=>read('worker/'+n+'.mjs','utf8')).join('\n').replace(/export (async )?function/g,'$1function'),ctx);
-const env={DB:{prepare(sql){const q=db.prepare(sql);return{bind(...args){return{async first(){return q.get(...args)||null},async all(){return{results:q.all(...args)}},async run(){return q.run(...args)}}}}}}};
-env.DB.batch=items=>Promise.all(items.map(x=>x.all())); // each statement runs synchronously, so the batch is not interleaved
+const env={DB:{prepare(sql){const q=db.prepare(sql);return{bind(...args){return{execute(){return{results:q.all(...args)}},async first(){return q.get(...args)||null},async all(){return this.execute()},async run(){return q.run(...args)}}}}}}};
+// Like D1: the statements run in order in one transaction, all or none. Synchronous, so batches never interleave.
+env.DB.batch=async items=>{db.exec('BEGIN');try{const out=items.map(x=>x.execute());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}};
 // People are real rows with real sessions; a key with no row has no session. Identity is the session cookie alone.
 const ids={},cookies={};
 async function person(key,role,status='active'){ids[key]=randomUUID();seedMember(db,{id:ids[key],subject:'subject-'+key,name:key,email:key+'@example.invalid',role,status});cookies[key]=await sessionCookie(db,ids[key]);return ids[key]}
@@ -40,6 +41,11 @@ if(remaining.subject==='subject-b'){const first=(await call('initial'))[1].accou
 const [survivor,gone]=remaining.subject==='subject-b'?['b','initial']:['initial','b'];
 equal(await call(gone),401);equal(await call(gone,'members'),401);equal(await call(survivor),200);
 const env2={...env,DB:{prepare(){throw Error('D1 unavailable')}}};const fail=await ctx.accountRequest(new Request('https://test/api/account/session',{headers:{cookie:cookies.b}}),env2);assert.equal(fail.status,503);
+// The batch adapter is atomic like D1's: a failing statement rolls back the statements before it, and it can be used again.
+{const was=db.prepare('SELECT name FROM account_members WHERE id=?').get(ids.b).name;
+ await assert.rejects(env.DB.batch([env.DB.prepare('UPDATE account_members SET name=? WHERE id=?').bind('changed',ids.b),env.DB.prepare('INSERT INTO account_members(id,subject,name,email,status,role) SELECT id,subject,name,email,status,role FROM account_members WHERE id=?').bind(ids.b)])); // duplicate key
+ assert.equal(db.prepare('SELECT name FROM account_members WHERE id=?').get(ids.b).name,was,'the earlier update was rolled back');
+ const ok=await env.DB.batch([env.DB.prepare('UPDATE account_members SET name=? WHERE id=?').bind(was,ids.b)]);assert.equal(ok.length,1)}
 console.log('Passed identity by session only, role gates, stale changes, last-admin, revoked member refused at once, private response, D1 failure.');
 const admin='newfirst';await person(admin,'admin');
 const bundle=await call(admin,'positions');equal(bundle,200);assert.equal(bundle[1].features.length,39);assert.deepEqual(bundle[1].positions.map(x=>x.id),['admin','organiser','driver','bochur']);

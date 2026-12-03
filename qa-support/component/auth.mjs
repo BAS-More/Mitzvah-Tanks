@@ -467,7 +467,11 @@ await t('oai-authenticated-* headers are ignored by /api/auth/*',async()=>{
   const b=new WBrowser(h);assert.equal((await b.post('start',{contact:'nobody@example.com'},oai)).status,202);assert.equal(sent.length,0,'the header did not make anyone known');
   assert.equal((await b.post('verify',{code:'123456'},oai)).status,401);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);
   // a real session plus a header naming someone else: the session decides
-  const s=await signIn(h,'bob@example.com');await s.b.post('sign-out-everywhere',{},oai);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m2'"),0);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m1'"),0);
+  // Alice signs in first, so a sign-out that deleted every session instead of Bob's would be seen.
+  const alice=await signIn(h,'alice@example.com');
+  const s=await signIn(h,'bob@example.com');assert.equal((await s.b.post('sign-out-everywhere',{},oai)).status,200);
+  assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m2'"),0);assert.equal(await W.authSession(s.b.request(),h.env),null,'Bob is signed out');
+  assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m1'"),1,'Alice keeps her session');assert.equal((await W.authSession(alice.b.request(),h.env))?.memberId,'m1','and it still works');
 });
 await t('email settings missing: every email entry says try later (503) alike, phone entry is unaffected, nothing is stored',async()=>{
   clock=T0;sent.length=0;seen.length=0;for(const extra of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_FROM:undefined},{FIELD_EMAIL_API_KEY:'',FIELD_EMAIL_FROM:''}]){

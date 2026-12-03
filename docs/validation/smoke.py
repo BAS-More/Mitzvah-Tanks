@@ -36,14 +36,23 @@ def preview(root, members=()):
         process.wait(timeout=10)
 
 
-def emailed_code(origin, address):
-    """The six-digit code the preview's captured email provider got for this address."""
-    for _ in range(60):
+def emailed_code(origin, address, deadline=15, poll_timeout=2):
+    """The six-digit code the preview's captured email provider got for this address.
+    Each poll is bounded by `poll_timeout` and the whole wait by `deadline` seconds, so a preview that accepts a connection
+    and never answers fails the run instead of hanging it."""
+    end = time.monotonic() + deadline
+    silent = False
+    while time.monotonic() < end:
         try:
-            with urllib.request.urlopen(origin + "/__preview/mail?to=" + urllib.parse.quote(address)) as reply:
+            with urllib.request.urlopen(origin + "/__preview/mail?to=" + urllib.parse.quote(address), timeout=poll_timeout) as reply:
                 return json.loads(reply.read())["code"]
         except urllib.error.HTTPError:
-            time.sleep(0.1)
+            silent = False  # answered: no mail yet
+        except OSError:  # a timeout, a refused or reset connection
+            silent = True
+        time.sleep(0.1)
+    if silent:
+        raise AssertionError("the preview mail endpoint was unresponsive while waiting for a code for " + address)
     raise AssertionError("no code was emailed to " + address)
 
 

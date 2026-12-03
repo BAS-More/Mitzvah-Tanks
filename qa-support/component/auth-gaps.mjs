@@ -6,7 +6,7 @@ import {readFileSync as read, readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID, createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {seedMember, seedContact, sessionCookie, sessionCookieName} from '../session-fixture.mjs';
+import {seedMember, seedContact, sessionCookie, sessionCookieName, memberCookie, replaceSessionCookie} from '../session-fixture.mjs';
 
 const W = await import('../../dist/server/index.js');
 const migrations = readdirSync('drizzle').filter(x => x.endsWith('.sql')).sort();
@@ -199,8 +199,9 @@ await t('cleanup removes an idle session even when its total time remains, and a
 });
 
 // ===== 3. email cleanup =====
-const ch = (h, id, expires, extra = {}) => h.sql.prepare('INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at,used_at,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-  .run(id, 'signin', 'email', 'x', h.ids.driver, 'b', 'c', expires - 600000, expires, extra.used ?? null, extra.verified ?? null);
+// A sign-in challenge of the driver, or with `invite` an invite challenge (no member) for that invitation id.
+const ch = (h, id, expires, extra = {}) => h.sql.prepare('INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,invite_id,browser_mac,code_mac,created_at,expires_at,used_at,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+  .run(id, extra.invite ? 'invite' : 'signin', 'email', 'x', extra.invite ? null : h.ids.driver, extra.invite ?? null, 'b', 'c', expires - 600000, expires, extra.used ?? null, extra.verified ?? null);
 const job = (h, id, cid, expires, status = 'queued') => h.sql.prepare('INSERT INTO account_code_jobs(id,challenge_id,sealed_phone,sealed_code,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?)')
   .run(id, cid, status === 'queued' ? 'p' : null, status === 'queued' ? 'k' : null, status, T0 - 1000, expires);
 const ids = (h, table) => h.sql.prepare('SELECT id FROM ' + table + ' ORDER BY id').all().map(r => r.id);
@@ -259,12 +260,17 @@ await t('a job that outlives its expired challenge goes with it, even with forei
 });
 await t('a challenge that can still be redeemed is never removed: verified but not used (an invite waiting for its name), used but not expired, or expiring in a millisecond', async () => {
   const h = makeHost();
-  ch(h, 'verified-live', T0 + 5 * MIN, {verified: T0 - MIN}); ch(h, 'used-live', T0 + 5 * MIN, {used: T0 - MIN}); ch(h, 'both-live', T0 + 5 * MIN, {used: T0 - MIN, verified: T0 - MIN});
+  // The one that matters most is an invite proof waiting for its redemption: verified, unused, with an invitation and no member.
+  h.sql.prepare("INSERT INTO crew_invites(id,token_hash,email,name,role,position_id,status,created_by,created_at,expires_at) VALUES('i-wait',?,'wait@example.invalid','Wait','driver','driver','pending',?,?,?)")
+    .run('w'.repeat(64), h.ids.admin, new Date(T0).toISOString(), new Date(T0 + DAY).toISOString());
+  ch(h, 'verified-live', T0 + 5 * MIN, {verified: T0 - MIN, invite: 'i-wait'}); ch(h, 'used-live', T0 + 5 * MIN, {used: T0 - MIN}); ch(h, 'both-live', T0 + 5 * MIN, {used: T0 - MIN, verified: T0 - MIN});
   ch(h, 'edge-live', T0 + 1); ch(h, 'verified-dead', T0, {verified: T0 - MIN});
   job(h, 'j-verified', 'verified-live', T0 + 5 * MIN, 'queued');
   await W.authCleanup(h.env);
   assert.deepEqual(ids(h, 'account_challenges'), ['both-live', 'edge-live', 'used-live', 'verified-live']);
   assert.deepEqual(ids(h, 'account_code_jobs'), ['j-verified']);
+  const kept = h.sql.prepare("SELECT purpose,invite_id,member_id,used_at FROM account_challenges WHERE id='verified-live'").get();
+  assert.deepEqual({...kept}, {purpose: 'invite', invite_id: 'i-wait', member_id: null, used_at: null}, 'the survivor is the invite proof');
 });
 await t('cleanup touches no member, contact, invite or position, even expired or never-verified ones', async () => {
   const h = makeHost(); h.person('gone', 'driver', 'revoked'); h.person('waiting', 'driver', 'pending');
@@ -277,5 +283,24 @@ await t('cleanup touches no member, contact, invite or position, even expired or
   await W.authCleanup(h.env);
   assert.equal(snap(), before);
   assert.deepEqual([h.n('SELECT count(*) n FROM account_challenges'), h.n('SELECT count(*) n FROM account_sessions')], [0, 0], 'while the dead rows did go');
+});
+// ===== 4. the shared fixture =====
+await t('memberCookie gives overlapping callers one session, and a failed creation can be retried', async () => {
+  const h = makeHost(), count = id => h.n('SELECT count(*) n FROM account_sessions WHERE member_id=?', id);
+  const cookies = await Promise.all([memberCookie(h.sql, h.ids.driver), memberCookie(h.sql, h.ids.driver), memberCookie(h.sql, h.ids.driver)]);
+  assert.equal(new Set(cookies).size, 1, 'one cookie'); assert.equal(count(h.ids.driver), 1, 'one stored session');
+  assert.equal(await memberCookie(h.sql, h.ids.driver), cookies[0], 'later calls reuse it');
+  const late = randomUUID(); await assert.rejects(memberCookie(h.sql, late), 'no such member: creation fails');
+  seedMember(h.sql, {id: late, subject: 'sub-late', name: 'late', email: 'late@example.invalid'});
+  assert.match(await memberCookie(h.sql, late), /^__Host-mt_session=/, 'the failure was not cached'); assert.equal(count(late), 1);
+});
+await t('the preview fixture swaps only the session cookie: the sign-in challenge and any other cookie are kept', async () => {
+  const mine = sessionCookieName + '=MINE', theirs = sessionCookieName + '=THEIRS', challenge = '__Host-mt_challenge=id.secret';
+  assert.equal(replaceSessionCookie(challenge + '; ' + theirs + '; other=1', mine), challenge + '; other=1; ' + mine, 'a fixture member replaces the session and keeps the rest');
+  assert.equal(replaceSessionCookie(theirs, mine), mine);
+  assert.equal(replaceSessionCookie(challenge + '; ' + theirs, null), challenge, 'an empty member removes the session and keeps the challenge');
+  assert.equal(replaceSessionCookie(theirs, null), '', 'nothing left: no header');
+  assert.equal(replaceSessionCookie(null, mine), mine); assert.equal(replaceSessionCookie(challenge, mine), challenge + '; ' + mine);
+  assert.equal(replaceSessionCookie('x' + sessionCookieName + '=1; ' + challenge, null), 'x' + sessionCookieName + '=1; ' + challenge, 'a cookie that only ends in the name is not the session');
 });
 console.log('Passed', passed, 'sign-in gap groups.');
