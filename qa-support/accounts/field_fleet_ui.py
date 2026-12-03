@@ -60,6 +60,18 @@ def walk(origin, req):
         submit(form(bochur,'acceptCrew'))
         expect(bochur.get_by_text('Example mendel · riding · accepted')).to_be_visible()
         org.reload()
+        summary(org,'Edit shift');edit=form(org,'editShift')
+        expect(edit.get_by_label('Pickup location')).to_have_value('Caulfield Park')
+        edit.get_by_label('Pickup time').fill('09:30');edit.get_by_label('Destination').fill('Elsternwick');submit(edit)
+        expect(org.get_by_text('Example mendel · riding · assigned')).to_be_visible()
+        expect(org.locator('.account-data').get_by_text('assigned',exact=True)).to_be_visible()
+        assert driver.locator('form[data-field-action="editShift"]').count()==0
+        driver.reload();expect(driver.get_by_text('2026-12-03 · 09:30–14:00')).to_be_visible()
+        driver.get_by_role('button',name='Accept driving shift').click()
+        expect(driver.locator('.account-data').get_by_text('accepted',exact=True)).to_be_visible()
+        bochur.reload();summary(bochur,'Accept crew assignment');submit(form(bochur,'acceptCrew'))
+        expect(bochur.get_by_text('Example mendel · riding · accepted')).to_be_visible()
+        org.reload()
         summary(org,'Stock, partners and driver cover')
         summary(org,'Driver cover')
         offer=org.locator('[data-fleet-action="addDriverOffer"]')
@@ -85,7 +97,7 @@ def walk(origin, req):
         expect(org.locator('.account-data').get_by_text('Example eli',exact=True)).to_be_visible()
         assert not errors,errors
         browser.close()
-    print('PASS browser: Fleet → tank → shift; signed-in driver/bochur acceptance, field stock count, standby replacement inbox and accepted reassignment; zero uncaught page errors')
+    print('PASS browser: Fleet → tank → shift; signed-in driver/bochur acceptance, shift edit and re-acceptance, field stock count, standby replacement inbox and accepted reassignment; zero uncaught page errors')
 
 
 if __name__=='__main__':
