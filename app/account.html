@@ -85,7 +85,7 @@ function memberRows(){
     const action={pending:'Approve access',active:'Save position',revoked:'Restore access'}[m.status];
     return '<div class="member" data-member-id="'+e(m.id)+'" data-version="'+e(m.version)+'"><div><strong>'+e(label)+'</strong><small>'+e(m.email)+'</small><span class="status">'+e({pending:'Pending approval',active:'Active',revoked:'Revoked'}[m.status]||m.status)+'</span></div>'+
       '<select aria-label="Position for '+e(label)+'"><option value=""'+(!selected?' selected':'')+'>Choose position</option>'+options+'</select><div class="actions">'+
-      '<button class="primary" data-save-member>'+e(action)+'</button>'+(m.status==='revoked'?'':'<button class="danger" data-revoke-member>Revoke access</button>')+'</div></div>';
+      '<button class="primary" data-save-member>'+e(action)+'</button>'+(m.status==='active'&&m.id!==account.id?'<button data-replace-contact>Replace contact</button>':'')+(m.status==='revoked'?'':'<button class="danger" data-revoke-member>Revoke access</button>')+'</div></div>';
   }).join(''):'<p>No members match this view.</p>';
   for(const row of node.querySelectorAll('[data-member-id]')){
     const draft=unsaved.find(x=>x.id===row.dataset.memberId&&x.version===row.dataset.version),select=row.querySelector('select');
@@ -128,6 +128,7 @@ function renderHome(){
   const canonical='/home/'+r;
   if(location.pathname!==canonical){location.replace(canonical+location.hash);return}
   if(r==='admin'&&/^#visit=[A-Za-z0-9_-]+$/.test(location.hash)){location.replace('/practice'+location.hash);return}
+  if(accountSignInMissing){accountSignInRenderMissing();return}
   signout(true);main.className=r;
   if(r==='admin'&&positionSettingsRoute()){showAccountPositions();return}
   if(r==='admin'&&location.hash==='#invite-people'){accountInviteAdmin();return}

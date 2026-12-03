@@ -256,6 +256,7 @@ function getAccountJoinToken() {
 
 async function accountInviteJoin(user) {
   if (!/^\/join\/?$/.test(location.pathname)) return;
+  if (accountSignInLinkPage()) return;
   const revision=++joinRendering;
   main.className='';
   signout(!!user);
