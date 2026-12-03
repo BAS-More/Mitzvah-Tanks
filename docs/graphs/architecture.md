@@ -42,9 +42,9 @@ flowchart TD
 
 The [local integration](../validation/field-waha-e2e.py) uses both application Workers and the production Python relay. The WAHA device API is synthetic. Production recovery requires a matched D1/R2 snapshot, archived encryption key, linked-session volume and matching private journal. Restore into isolation, verify original bytes and role access, and resume one relay after checking the paired identity. [Data recovery](../community-operations.md) · [Pilot and host inputs](../validation/WHATSAPP-PILOT.md)
 
-### Phone and email sign-in (branch feat/phone-email-sign-in)
+### Phone and email sign-in
 
-Sign-in sets a session cookie (`__Host-mt_session`) after a six-digit code. The code goes by email or WhatsApp. `worker/auth.mjs` holds the contacts, codes, sessions and `/api/auth/*` routes. On each request, `accountIdentity` in `worker/members.mjs` reads the session and checks that the member is still active. Identity no longer comes from a platform header. `REIMBURSEMENT_MEMBERS` is now keyed by member id, and an entry with an old key gives practice mode without an error. Server and screens are on the local branch `feat/phone-email-sign-in`, not pushed, not in main and not deployed. The accessibility fixes and the relay clean-up are on that branch. Replacing a lost Admin contact is in the server only: no page starts or shows it yet. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. [Auth module](../../worker/auth.mjs) · [Members](../../worker/members.mjs)
+Sign-in sets a session cookie (`__Host-mt_session`) after a six-digit code. The code goes by email or WhatsApp. `worker/auth.mjs` holds the contacts, codes, sessions and `/api/auth/*` routes. On each request, `accountIdentity` in `worker/members.mjs` reads the session and checks that the member is still active. Identity no longer comes from a platform header. `REIMBURSEMENT_MEMBERS` is now keyed by member id, and an entry with an old key gives practice mode without an error. Server and screens are built and not deployed. They include replacing a lost Admin contact, with screens on My account, the Admin home and the member list. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. [Auth module](../../worker/auth.mjs) · [Members](../../worker/members.mjs)
 
 ## Historical version-33 runtime
 
