@@ -19,6 +19,7 @@ async function readAccountPositions(){
   const seq=++accountPositionRead;
   const data=await api('positions',{limit:accountSignInTimeoutMs});
   if(!currentAdmin()||seq!==accountPositionRead)return false;
+  if(!Array.isArray(data.positions)||!Array.isArray(data.features))throw new Error('unreadable');
   accountPositions=data.positions;accountFeatures=data.features;
   return true;
 }
@@ -95,10 +96,12 @@ async function saveAccountPosition(form){
   if(creating)payload.baseRole=fields.baseRole.value;
   else payload.version=Number(form.dataset.version); // the version this form was drawn from: the list may have been read again since
   // The message line is not part of the form, so it survives the repaint and its text change is announced.
-  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper();
+  const save=form.querySelector('[type="submit"]'),feedback=document.getElementById('position-feedback'),back=focusKeeper(),who=account.id;
+  let held=[];
   feedback.textContent='';save.disabled=true;
   try{
-    const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload)});
+    const result=await api('positions'+(creating?'':'/'+encodeURIComponent(original.id)),{method:creating?'POST':'PATCH',body:JSON.stringify(payload),limit:accountSignInTimeoutMs});
+    if(!result.position)throw new Error('unreadable');
     if(!form.isConnected||!currentAdmin())return;
     accountPositionSelection=result.position.id;
     // Use the acknowledged record immediately, even if a later refresh is unavailable.
@@ -106,11 +109,18 @@ async function saveAccountPosition(form){
     paintPositionSettings();
     feedback.textContent='Position saved.';back(document.querySelector('#position-form [type="submit"]'));
   }catch(err){
-    if(!form.isConnected)return;
+    const unknown=accountSignInUnknown(err.status,err.message);
+    if(!form.isConnected){
+      // Another position was opened meanwhile: say what became of this one, without touching that form.
+      if(feedback.isConnected&&account?.id===who&&currentAdmin())feedback.textContent=unknown?'It is not known whether '+payload.name+' was saved. Open it again to check.':payload.name+' could not be saved. Open it again to try once more.';
+      return;
+    }
+    if(unknown){feedback.textContent='It is not known whether the position was saved. Your edits are still here. Open Settings in a new tab to check before you save again.';return}
     if(err.message==='check_required'){feedback.textContent='The extra check was not completed. Nothing changed. Your edits are still here.';return}
     if(err.status===401||err.status===403){loadSession();return}
     if(err.message==='stale_version'){
       // The list may arrive after another position was opened: then that form and what is typed in it stay.
+      held=[...form.elements].filter(el=>!el.disabled);for(const el of held)el.disabled=true; // nothing can be typed that the latest settings would replace
       const here=()=>form.isConnected&&accountPositionSelection===original?.id;
       try{if(await readAccountPositions()&&here()){paintPositionSettings();feedback.textContent='Another Admin changed this position. The latest settings are shown.';back(document.querySelector('#position-form [type="submit"]'))}}catch{if(here())feedback.textContent='This position has changed. Reopen Settings before saving again.'}
     }else{
@@ -118,7 +128,7 @@ async function saveAccountPosition(form){
       feedback.textContent=messages[err.message]||'The position could not be saved. Check its name and permissions, then try again.';
     }
   }finally{
-    save.disabled=false;
+    save.disabled=false;for(const el of held)el.disabled=false;
     // Disabling the focused Save button dropped focus; the repaint path above already moved it to the message.
     if(save.isConnected)back(save);
   }

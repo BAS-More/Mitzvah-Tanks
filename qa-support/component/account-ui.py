@@ -589,6 +589,9 @@ with sync_playwright() as pw:
   admin={'id':'a1','subject':'member:a1','status':'active','role':'admin','version':1,'email':'admin@example.invalid','name':'Admin Person','positionId':'admin','positionName':'Admin'}
   cx=b.new_context(service_workers='block',base_url=base);pg=cx.new_page();pg.set_default_timeout(3000);errs=[]
   pg.on('pageerror',lambda err:errs.append(str(err)));pg.clock.install(time=datetime(2026,12,3,12,0,0))
+  # window.__bad=[path pattern, error name, method]: the answer arrives, its body stalls (AbortError) or is cut (TypeError)
+  cx.add_init_script("""(()=>{const f=window.fetch.bind(window);window.fetch=async(u,o)=>{const r=await f(u,o),b=window.__bad;
+   if(b&&new RegExp(b[0]).test(String(u))&&(o?.method||'GET')===b[2]){r.json=async()=>{throw b[1]==='TypeError'?new TypeError('cut'):new DOMException('stalled',b[1])};r.clone=()=>r}return r}})()""")
   def handle(r):
    uri=r.request.url[len(base):];method=r.request.method
    if fulfill_shared_account_request(r,uri):return
@@ -599,11 +602,19 @@ with sync_playwright() as pw:
     if st['start']:held.append(r) if st['start'].pop(0)=='hold' else None;return
     r.fulfill(status=202,json={'sent':True});return
    if uri=='/api/auth/check/start':r.abort();return
+   if uri=='/api/auth/check/verify':r.fulfill(json={'checked':True});return
+   if uri=='/api/auth/verify':r.fulfill(json={'signedIn':True});return
+   if uri=='/api/account/members/p2/contact':r.fulfill(status=st.get('replace',201),json={'token':'R'*43} if st.get('replace',201)==201 else {'error':'account_store_unavailable'});return
    if uri=='/api/account/contacts' and method=='GET':r.fulfill(json={'contacts':[{'kind':'phone','value':'61412345678','verified':True}],'checkedAt':None,'checkRecent':False});return
-   if uri=='/api/account/contacts':r.fulfill(status=202,json={'sent':True});return
-   if uri=='/api/account/contacts/verify':r.fulfill(status=403,json={'error':'check_required'});return
+   if uri=='/api/account/contacts':
+    if st.get('contactHold'):st['contactHold']=False;held.append(r);return
+    r.fulfill(status=202,json={'sent':True});return
+   if uri=='/api/account/contacts/verify':
+    if st.get('verifyHold'):held.append(r);return
+    r.fulfill(status=403,json={'error':'check_required'});return
    if uri=='/api/account/positions':r.fulfill(json={'features':[],'positions':[]});return
-   if uri=='/api/account/members':r.fulfill(json={'members':[dict(admin)]});return
+   if uri=='/api/account/members' and method=='PATCH':r.fulfill(status=st.get('patch',200),json={'member':{}});return
+   if uri=='/api/account/members':r.fulfill(json={'members':[dict(admin),{'id':'p2','status':'active','role':'driver','positionId':'driver','version':1,'email':'r@example.org','name':'Rachel'}]});return
    r.fulfill(body=html if uri.startswith('/home/') or uri=='/' else '',content_type='text/html')
   cx.route(base+'/**',handle)
   fails=[]
@@ -641,6 +652,78 @@ with sync_playwright() as pw:
    const done=accountSignInCheckPrompt(),d=document.getElementById('check-dialog'),form=d.querySelector('form');form.elements.code.value='654321';form.requestSubmit();
    await Promise.resolve();d.querySelector('[data-check-cancel]').click();answer({ok:true,status:200,json:async()=>({checked:true})});const value=await done;window.fetch=f;return value}""")
   ck('a late check answer does not undo Cancel',late is False,late)
+  # ---- answers whose body stalls or is cut ----
+  def says(sel,text,name):
+   try:expect(pg.locator(sel)).to_contain_text(text,timeout=2500)
+   except AssertionError:ck(name,False,pg.locator(sel).first.text_content() if pg.locator(sel).count() else 'missing')
+  def bad(path=None,how='',method='GET'):pg.evaluate('b=>{window.__bad=b}',[path,how,method] if path else None)
+  def my_account():
+   st['session']=True;pg.goto(base+'/');expect(pg.get_by_role('heading',name='Admin home')).to_be_visible();pg.get_by_text('My account').click();expect(pg.locator('[data-contact-form]')).to_be_visible()
+  def ask_contact():
+   cf=pg.locator('[data-contact-form]');cf.get_by_label('Add or replace a contact').select_option('email');cf.get_by_label('Phone number or email').fill('admin@example.invalid');cf.get_by_role('button',name='Save contact').click()
+  code_step=pg.get_by_label('6-digit code sent to the new contact')
+  pg.on('dialog',lambda d:d.accept())
+  for how in('AbortError','TypeError'):
+   st['session']=None;pg.goto(base+'/');expect(pg.locator('#signin-start')).to_be_visible();bad('/auth/start$',how,'POST')
+   pg.get_by_label('Phone number or email').fill('0412 345 678');pg.get_by_role('button',name='Send code').click();says('#signin-status','not known whether a code was sent',how+' start')
+   bad();pg.goto(base+'/');pg.get_by_label('Phone number or email').fill('0412 345 678');pg.get_by_role('button',name='Send code').click();expect(pg.get_by_label('6-digit code')).to_be_visible();bad('/auth/verify$',how,'POST')
+   pg.get_by_label('6-digit code').fill('123456');pg.get_by_role('button',name='Sign in',exact=True).click();says('#signin-status','not known whether you were signed in',how+' verify')
+   ck(how+' verify: focus goes back to the code',pg.evaluate("document.activeElement.name")=='code')
+   my_account();bad('/contacts$',how,'POST');ask_contact();says('[data-contact-status]','not known whether a code was sent',how+' contact');bad()
+   # a session read that cannot be read is a failed read: the link and the dialog stay, and nobody is signed out
+   for answer in('cut','no account'):
+    my_account();pg.evaluate("accountSignInReplaceDialog('p2','Rachel')")
+    if answer=='cut':bad('/account/session$',how)
+    else:pg.route('**/api/account/session',lambda r:r.fulfill(json={}))
+    pg.evaluate('loadSession()');turn()
+    try:expect(pg.get_by_role('heading',name='Workspace unavailable')).to_be_attached(timeout=2500)
+    except AssertionError:pass
+    ck(how+' '+answer+' session read keeps the dialog',pg.locator('#replace-dialog').count()==1 and pg.locator('#signin-start').count()==0,pg.locator('h1').text_content())
+    pg.unroute('**/api/account/session')
+   my_account();bad('/account/(members|positions)$',how);pg.locator('[data-reload-members]').dispatch_event('click');says('#members','could not be loaded',how+' members')
+   ck(how+' lists stay lists',pg.evaluate('Array.isArray(members)&&Array.isArray(accountPositions)&&Array.isArray(accountFeatures)'))
+   my_account();row=pg.locator('[data-member-id="p2"]');expect(row).to_be_visible();bad('/account/members$',how,'PATCH');row.locator('[data-revoke-member]').click();says('#account-notice','not known whether the access of Rachel was changed',how+' member access')
+   my_account();pg.locator('[data-member-id="p2"] [data-replace-contact]').click();bad('/members/p2/contact$',how,'POST');pg.locator('#replace-form [name=value]').fill('0400 000 001');pg.get_by_role('button',name='Create link').click()
+   says('[data-replace-status]','not known whether the link was created',how+' replace')
+   my_account();bad('/check/verify$',how,'POST');pg.evaluate("void accountSignInCheckPrompt()");pg.locator('#check-form [name=code]').fill('654321');pg.locator('#check-form').get_by_role('button',name='Confirm').click();says('#check-status','not known whether the code was accepted',how+' check')
+   bad()
+  # a session read that hangs is a failed read: the one-time link stays, the vault is not locked, nobody is signed out
+  def reading(how):
+   my_account();pg.evaluate("accountSignInReplaceDialog('p2','Rachel');window.__locks=0;{const f=fieldOfflineLock;fieldOfflineLock=()=>{window.__locks++;f()}};0")
+   pg.locator('#replace-form [name=value]').fill('0400 000 001');pg.get_by_role('button',name='Create link').click();expect(pg.get_by_label('One-time link')).to_be_visible();held.clear()
+   pg.route('**/api/account/session',lambda r:held.append(r));pg.evaluate("void "+how);waiting();pg.clock.run_for(31000)
+   try:expect(pg.get_by_role('heading',name='Workspace unavailable')).to_be_attached(timeout=2500)
+   except AssertionError:ck('a hung session read ends as a failed read',False,pg.locator('h1').text_content())
+   ck('hung session read ('+how+'): link and vault kept, not signed out',pg.locator('#replace-dialog').count()==1 and pg.get_by_label('One-time link').count()==1 and pg.evaluate('window.__locks')==0 and pg.locator('#signin-start').count()==0,pg.evaluate('window.__locks'))
+   pg.unroute('**/api/account/session');held.clear()
+  reading('loadSession()');pg.evaluate('loadSession()');expect(pg.locator('h1')).to_have_text('Admin home');ck('the same person again: the link and the vault stay',pg.locator('#replace-dialog').count()==1 and pg.evaluate('window.__locks')==0)
+  reading('recheckAccess()');pg.route('**/api/account/session',lambda r:r.fulfill(json={'account':dict(admin,id='other',subject='other')}));pg.evaluate('loadSession()');turn();expect(pg.locator('#replace-dialog')).to_have_count(0)
+  ck('someone else after a failed read: the vault is locked and the link is gone',pg.evaluate('window.__locks')==1,pg.evaluate('window.__locks'));pg.unroute('**/api/account/session')
+  my_account();pg.evaluate("window.__locks=0;{const f=fieldOfflineLock;fieldOfflineLock=()=>{window.__locks++;f()}};0");st['session']=None;pg.evaluate('loadSession()');expect(pg.locator('#signin-start')).to_be_visible();ck('a 401 does lock the vault',pg.evaluate('window.__locks')==1)
+  my_account();pg.route('**/api/account/session',lambda r:held.append(r));held.clear();pg.evaluate("window.__s='';void accountInviteSessionState().then(x=>{window.__s=x.state})");waiting();pg.clock.run_for(31000)
+  try:pg.wait_for_function("window.__s",timeout=2500)
+  except Exception:pass
+  ck('hung invitation session check is unknown',pg.evaluate('window.__s')=='unknown',pg.evaluate('window.__s'));pg.unroute('**/api/account/session');held.clear()
+  st['patch']=500;my_account();pg.locator('[data-member-id="p2"] [data-revoke-member]').click();says('#account-notice','not known whether',' a 500 on member access');st['patch']=200
+  st['replace']=503;my_account();pg.locator('[data-member-id="p2"] [data-replace-contact]').click();pg.locator('#replace-form [name=value]').fill('0400 000 001');pg.get_by_role('button',name='Create link').click();says('[data-replace-status]','not known whether the link was created','503 replace');st['replace']=201
+  # a browser without AbortSignal.timeout has the same limit
+  st['session']=None;pg.goto(base+'/');pg.evaluate('AbortSignal.timeout=undefined');held.clear();st['start']=['hold'];pg.get_by_label('Phone number or email').fill('0412 345 678');pg.get_by_role('button',name='Send code').click();waiting();pg.clock.fast_forward(31000)
+  says('#signin-status','did not answer in time','no AbortSignal.timeout');held.clear()
+  # a resend answered after the step was left does not stop the next step's countdown
+  my_account();ask_contact();expect(code_step).to_be_visible();pg.clock.run_for(61000);st['contactHold']=True;pg.get_by_role('button',name='Send code again').click();waiting()
+  pg.locator('[data-contact-cancel]').click();expect(pg.locator('[data-contact-form]')).to_be_visible();ask_contact();expect(code_step).to_be_visible()
+  with pg.expect_response('**/api/account/contacts'):held.pop().fulfill(status=202,json={'sent':True})
+  turn();pg.clock.run_for(61000);ck('the new step counts down to the end',pg.locator('[data-contact-resend]').is_enabled(),pg.locator('[data-contact-note]').text_content())
+  # an answer for someone else does nothing
+  my_account();ask_contact();st['verifyHold']=True;code_step.fill('777777');pg.get_by_role('button',name='Verify contact').click();waiting();pg.evaluate("account={...account,id:'someone-else'};0")
+  with pg.expect_response('**/api/account/contacts/verify'):held.pop().fulfill(json={'verified':True,'signedOut':True})
+  turn();ck('another person is not signed out by it',pg.locator('#signin-start').count()==0);st['verifyHold']=False
+  # the list of contacts: a failed refresh keeps what is being typed, and an older answer never replaces a newer one
+  my_account();pg.locator('[data-contact-form] [name=value]').fill('half')
+  pg.evaluate("async()=>{const f=accountSignInReadContacts;accountSignInReadContacts=async()=>{throw new Error('x')};await accountSignInFillContacts(false,true);accountSignInReadContacts=f}")
+  ck('a failed refresh keeps the form',pg.locator('[data-contact-form] [name=value]').count()==1 and pg.locator('[data-contact-form] [name=value]').input_value()=='half')
+  shown=pg.evaluate("async()=>{const q=[],f=accountSignInReadContacts;accountSignInReadContacts=()=>new Promise(r=>q.push(r));const c=v=>[{kind:'phone',value:v,verified:true}];const a=accountSignInFillContacts(),b=accountSignInFillContacts(false,true);q[1](c('61400000002'));await b;q[0](c('61400000001'));await a;accountSignInReadContacts=f;return document.querySelector('[data-account-contacts]').textContent}")
+  ck('the newest list is shown','61400000002' in shown and '61400000001' not in shown,shown)
   # the same for the repayment details prompt, which runs on another page with a shared dialog
   source=open(os.path.join(os.environ.get('MT_APP_ROOT',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..')),'app','reimbursement-profile.js'),encoding='utf-8').read()
   q=cx.new_page();q.set_content('<dialog id="dlg"><div class="modalBody"></div></dialog>')
@@ -649,6 +732,27 @@ with sync_playwright() as pw:
    const done=rbCheckPrompt(),d=document.getElementById('dlg');d.querySelector('form').elements.code.value='654321';d.querySelector('form').requestSubmit();
    await Promise.resolve();d.querySelector('[data-rb-check-cancel]').click();answer({ok:true,status:200,json:async()=>({})});return await done}""")
   ck('a late answer does not undo Cancel of the repayment check',late is False,late)
+  texts=q.evaluate("""async()=>{const out=[],wait=()=>new Promise(r=>setTimeout(r,20));window.__signals=[];
+   window.fetch=async(u,o)=>{window.__signals.push(!!o.signal);if(String(u).endsWith('/verify'))throw new DOMException('x','TimeoutError');throw new TypeError('x')};
+   rbCheckPrompt();const form=document.getElementById('rb-check'),status=form.querySelector('[data-rb-check-status]');await wait();out.push(status.textContent);
+   form.elements.code.value='123456';form.requestSubmit();await wait();out.push(status.textContent);return [...out,String(window.__signals)]}""")
+  ck('the repayment check says what is not known, with a limit','a code was sent' in texts[0] and 'not known' in texts[0] and 'code was accepted' in texts[1] and 'false' not in texts[2],texts)
+  # every request for repayment details has the limit; a save that got no clear answer says it is not known
+  out=q.evaluate("""async()=>{window.S={people:[{id:'me'}]};window.personId='me';window.persist=()=>{};window.opMethodName=m=>m;window.toast=t=>{window.__toast=t};
+   const out={signals:[]},cut=e=>({ok:true,status:200,clone(){return this},json:async()=>{throw e}});let reply;
+   window.fetch=async(u,o)=>{out.signals.push(!!o?.signal);return reply()};
+   rbProfileModes.set('me','linked');
+   const form=document.createElement('form');form.innerHTML='<input name=rbMethod value=cash><input name=rbVersion value=r1>';
+   const said=async p=>{try{await p;return 'no error'}catch(e){return e.message}};
+   const bad={stalled:()=>cut(new DOMException('x','AbortError')),cut:()=>cut(new TypeError('x')),lost:()=>{throw new TypeError('x')},timeout:()=>{throw new DOMException('x','TimeoutError')},500:()=>new Response('{}',{status:500}),empty:()=>Response.json({})};
+   for(const k of Object.keys(bad)){reply=bad[k];out['save '+k]=await said(rbSaveProfile(form,'me'));
+    if(k!=='500'&&k!=='empty')out['load '+k]=await said(rbLoadProfile('me'));
+    window.__toast='';await rbOpenPaymentDetails({who:'a',reimbursement:{profileRef:'r'}});out['open '+k]=window.__toast}
+   reply=()=>new Response('{}',{status:409});out.conflict=await said(rbSaveProfile(form,'me'));
+   const t=AbortSignal.timeout;AbortSignal.timeout=undefined;reply=bad.lost;await said(rbLoadProfile('me'));AbortSignal.timeout=t;
+   return out}""")
+  ck('every repayment request has a limit',all(out.pop('signals')))
+  for k,v in out.items():ck('repayment '+k,('not known whether your repayment details were saved' if k.startswith('save') else 'Could not load' if k.startswith(('load','open')) else 'profile changed') in v,v)
   ck('no script errors',not errs,errs);cx.close()
   return fails
  for w,h in((375,740),):

@@ -80,6 +80,29 @@ with sync_playwright() as pw:
  expect(p.locator('#position-feedback')).to_have_text('Positions could not be loaded.');expect(p.locator('#positions-content').get_by_role('button',name='Try again')).to_be_visible()
  expect(p.locator('#positions-content')).not_to_contain_text('could not be loaded')
  p.unroute('**/api/account/positions');p.get_by_role('button',name='Try again').click();expect(p.get_by_label('Position to edit')).to_be_visible();expect(p.locator('#position-feedback')).to_have_text('')
+ # a save whose outcome is not known, with the same form and after another position was opened
+ p.unroute('**/api/account/positions/*');kept=[];p.route('**/api/account/positions/*',lambda r:kept.append(r))
+ def saving():
+  p.get_by_role('button',name='Save position').click()
+  for _ in range(100):
+   if kept:break
+   p.wait_for_timeout(20)
+ p.get_by_label('Position to edit').select_option('other-id');saving();kept.pop().fulfill(status=503,json={'error':'account_store_unavailable'})
+ expect(p.locator('#position-feedback')).to_contain_text('not known whether the position was saved')
+ for code,want in((500,'not known whether Other Crew was saved'),(400,'Other Crew could not be saved')):
+  p.get_by_label('Position to edit').select_option('other-id');saving();p.get_by_label('Position to edit').select_option('driver');kept.pop().fulfill(status=code,json={'error':'x'})
+  expect(p.locator('#position-feedback')).to_contain_text(want)
+ # a save that gets no answer ends at the shared limit
+ p.evaluate("()=>{const t=AbortSignal.timeout.bind(AbortSignal);window.__t=t;AbortSignal.timeout=ms=>{window.__ms=ms;return t(300)}}")
+ p.get_by_label('Position to edit').select_option('other-id');saving();expect(p.locator('#position-feedback')).to_contain_text('not known whether the position was saved');assert p.evaluate('window.__ms')==30000
+ kept.clear();p.evaluate('()=>{AbortSignal.timeout=window.__t}')
+ # while the latest settings are read nothing can be typed; if they cannot be read the form works again
+ lists.clear();p.route('**/api/account/positions',lambda r:lists.append(r));p.get_by_label('Position to edit').select_option('other-id');saving();kept.pop().fulfill(status=409,json={'error':'stale_version'})
+ for _ in range(100):
+  if lists:break
+  p.wait_for_timeout(20)
+ expect(p.get_by_label('Position name',exact=True)).to_be_disabled();lists.pop().fulfill(status=503,json={'error':'x'})
+ expect(p.locator('#position-feedback')).to_contain_text('Reopen Settings');expect(p.get_by_label('Position name',exact=True)).to_be_enabled()
  assert not errors,errors
  print('PASS Admin-only Phones link, position creation with tank+scoped grants, edit version, assignment/readback, mobile layout')
  b.close()

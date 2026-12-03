@@ -20,10 +20,11 @@ function accountInviteForgetAdmin() {
 
 async function accountInviteApi(path = '', options = {}) {
   const response = await accountSignInFetch('/api/invites' + path, {
+    limit: accountSignInTimeoutMs,
     credentials: 'same-origin', cache: 'no-store',
     headers: options.body ? {'Content-Type':'application/json'} : {}, ...options
   });
-  const result = await response.json().catch(() => ({}));
+  const result = await response.json().catch(err => { if (response.ok) throw err; return {}; }); // an answer cut short is a failed request
   if (!response.ok) {
     const err = new Error(result.error || 'request_failed');
     err.status = response.status;
@@ -32,7 +33,9 @@ async function accountInviteApi(path = '', options = {}) {
   return result;
 }
 
-function accountInviteError(err) {
+// `what` is given after a write: what is said to be not known when no clear answer came.
+function accountInviteError(err, what = '') {
+  if (what && accountSignInUnknown(err.status, err.message)) return 'It is not known whether ' + what;
   const messages = {
     unauthenticated: 'Sign in to continue.',
     forbidden: 'Admin access is required.',
@@ -73,9 +76,9 @@ function inviteJoinNotice(lead, title, html, actions) {
   document.getElementById('invite-notice').focus({preventScroll:true});
 }
 
-// Whether the person is still signed in. Only a 401 or a reply with no account means the session ended; a network failure or a server error says nothing.
+// Whether the person is still signed in. Only a 401 means the session ended; a network failure, a server error or an unreadable answer says nothing.
 async function accountInviteSessionState() {
-  try { const result=await api('session'); return result.account?{state:'in',account:result.account}:{state:'ended'}; }
+  try { const result=await api('session',{limit:accountSignInTimeoutMs}); return result.account?{state:'in',account:result.account}:{state:'unknown'}; }
   catch(err) { return {state:err.status===401?'ended':'unknown'}; }
 }
 
@@ -174,6 +177,7 @@ async function accountInviteAdmin(refresh = false) {
   try {
     const [positionResult,inviteResult]=await Promise.all([api('positions'),accountInviteApi()]);
     if (revision!==inviteAdminRevision || !isInviteAdminPage()) return;
+    if (!Array.isArray(positionResult.positions) || !Array.isArray(inviteResult.invites)) throw new Error('unreadable');
     // A refresh leaves the recipient fields alone unless the positions they offer have changed.
     const redraw=!inviteRows.length || JSON.stringify(positionResult.positions)!==JSON.stringify(invitePositionOptions);
     invitePositionOptions=positionResult.positions;
@@ -216,14 +220,13 @@ async function inviteCreateLinks(form) {
   }
   if (inviteRows.some(r=>r.error)) {inviteRenderRows();return;}
   inviteBusy=true;
-  const revision=inviteAdminRevision;
   const sender=account.id;
   const batch=inviteRows.slice();
   for (const el of form.elements) el.disabled=true;
   let created=0,warned=[];
   try {
     for (const row of batch) {
-      if (!isInviteAdminPage() || sender!==account.id || revision!==inviteAdminRevision) break;
+      if (!isInviteAdminPage() || sender!==account.id || !inviteRows.includes(row)) break;
       try {
         const position=invitePositionOptions.find(p=>p.id===row.positionId);
         if (!position) throw new Error('invalid_position');
@@ -231,6 +234,7 @@ async function inviteCreateLinks(form) {
         if (row.email) payload.email=row.email;
         if (row.phone) payload.phone=row.phone;
         const result=await accountInviteApi('',{method:'POST',body:JSON.stringify(payload)});
+        if (!result.invite || typeof result.token!=='string') throw new Error('unreadable');
         if (account?.role!=='admin' || account?.status!=='active' || sender!==account.id) break;
         const invite={...result.invite,name:result.invite.name || row.name};
         const url=new URL('/join',location.origin);
@@ -241,13 +245,14 @@ async function inviteCreateLinks(form) {
         if (result.warning==='whatsapp_unreachable') warned.push(invite.name || inviteContacts(invite) || 'one recipient');
         created++;
       } catch(err) {
-        row.error=accountInviteError(err);
-        if (err.status===401||err.status===403) break; // a cancelled extra check also ends the batch; nothing else changes
+        row.error=accountInviteError(err,'this invitation was created. Refresh the invitation history: if it is there, revoke it and create another.');
+        if (!err.status||err.status===401||err.status===403) break; // a cancelled extra check also ends the batch; nothing else changes
       }
     }
   } finally {
-    inviteBusy=false;
-    if (revision===inviteAdminRevision && isInviteAdminPage() && account.id===sender) {
+    if (account?.id===sender) inviteBusy=false;
+    if (isInviteAdminPage() && account.id===sender && document.getElementById('invite-create')) {
+      form=document.getElementById('invite-create'); // the page may have been drawn again meanwhile
       if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
       inviteRenderRows(); inviteRenderHistory();
       for (const el of form.elements) el.disabled=false;
@@ -263,6 +268,7 @@ async function inviteHistoryAction(button) {
   const item=inviteHistory.find(x=>x.id===row?.dataset.inviteId);
   if (!item || item.status!=='pending') return;
   if (button.hasAttribute('data-invite-revoke')) {
+    if (inviteBusy) {inviteStatus('Wait until the invitation links are created.');return;}
     if (!window.confirm('Revoke the invitation for '+(inviteContacts(item)||'this person')+'?')) return;
     const back=focusKeeper();
     button.disabled=true;
@@ -272,7 +278,7 @@ async function inviteHistoryAction(button) {
       await accountInviteAdmin(true);
       inviteStatus('Invitation revoked.');
       back(document.querySelector('[data-reload-invites]'));
-    } catch(err) {inviteStatus(accountInviteError(err));button.disabled=false;back(button);}
+    } catch(err) {inviteStatus(accountInviteError(err,'the invitation was revoked. Refresh the invitation history to check.'));button.disabled=false;back(button);}
     return;
   }
   const url=accountInviteUrls.get(item.id);
@@ -420,7 +426,7 @@ async function inviteRedeem(form) {
       if (!form.isConnected) return;
       if (session.state==='ended') {accountInviteJoin(null,'Your sign-in ended before setup was finished. Sign in again to finish.');return;}
       inviteStatus(session.state==='in'?'This invitation could not be finished with the account you are signed in to. Use a different account to sign in with the phone number or email it was sent to.':'We could not finish setup just now. Check your connection and try again.');
-    } else inviteStatus(accountInviteError(err));
+    } else inviteStatus(accountInviteError(err,'setup was finished. Check your connection, then reload the page to check.'));
     button.disabled=false;
     back(button);
   }
