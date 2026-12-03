@@ -299,7 +299,7 @@ function authStartStatements(env, d) {
   const insert = 'WITH k AS (SELECT ' + known + ') INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,invite_id,browser_mac,code_mac,created_at,expires_at,deliver) SELECT ' +
     [q(d.id), q(d.purpose), q(d.contact.kind), q(d.contactMac)].join(',') + ',k.member_id,k.invite_id,' + [q(d.browserMac), q(d.codeMac), q(d.now), q(d.now + authCodeMs)].join(',') +
     ',CASE WHEN (k.member_id IS NOT NULL OR k.invite_id IS NOT NULL OR k.boot=1) AND ' +
-    (email ? q(d.emailReady ? 1 : 0) + '=1 AND ' : '') + count('site:all', 'hour', d.hourBucket) + '<' + q(authSiteHourMax) +
+    count('site:all', 'hour', d.hourBucket) + '<' + q(authSiteHourMax) +
     ' AND ' + count('site:all', 'day', d.dayBucket) + '<' + q(authSiteDayMax) +
     (email ? ' AND ' + count('site:email', 'day', d.dayBucket) + '<' + q(authSiteEmailDayMax) : '') + ' THEN 1 ELSE 0 END FROM k WHERE ' +
     'NOT EXISTS (SELECT 1 FROM account_challenges WHERE contact_mac=' + q(d.contactMac) + ' AND created_at>' + q(d.now - authResendMs) + ') AND ' +
@@ -327,8 +327,9 @@ async function authStart(request, env, ctx) {
   if (inviteToken !== undefined && inviteToken !== null && (typeof inviteToken !== 'string' || inviteToken.length > 200)) return json({error: 'invalid_request'}, 400);
   const contact = authContact(rawContact);
   if (!contact) return json({error: 'invalid_contact'}, 400);
-  // With the email settings missing the start still answers 202 and nothing is sent: the settings,
-  // not the contact, decide that, so it tells nothing about membership.
+  // Settings, not the contact, decide this answer, so it tells nothing about membership. It comes
+  // before any lookup or write.
+  if (contact.kind === 'email' && !authEmailReady(env)) return json({error: 'email_unavailable'}, 503);
   const initialAdmin = authInitialAdmin(env);
   const now = Date.now();
   const id = crypto.randomUUID(), secret = authRandomToken(), code = authRandomCode();
@@ -336,7 +337,7 @@ async function authStart(request, env, ctx) {
   const address = authAddressKey(request);
   const statements = authStartStatements(env, {
     id, now, contact, purpose: invited ? 'invite' : 'signin',
-    emailReady: authEmailReady(env), initial: !invited && contact.kind === 'email' && initialAdmin === contact.value,
+    initial: !invited && contact.kind === 'email' && initialAdmin === contact.value,
     tokenHash: invited ? await authSha256Hex(inviteToken) : null,
     contactMac: await authMac(env, 'contact', contact.kind + ':' + contact.value),
     browserMac: await authMac(env, 'browser', secret),

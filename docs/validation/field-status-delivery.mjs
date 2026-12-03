@@ -27,10 +27,12 @@ try {
   assert.equal((await dispatch('incorrect')).status, 403);
   const dispatchResponse = await dispatch(jobsToken);
   assert.equal(dispatchResponse.status, 200);
-  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok'});
+  assert.deepEqual((await dispatchResponse.json()).jobs, {reminders:'ok', messaging:'ok', archive:'ok', signin:'ok'});
   const failedJobs = await dispatch(jobsToken, {...jobsEnv, DB:{prepare(){throw Error('test DB unavailable');}}});
   assert.equal(failedJobs.status, 503);
-  assert.equal((await failedJobs.json()).jobs.reminders, 'failed');
+  const failedBody = (await failedJobs.json()).jobs;
+  assert.equal(failedBody.reminders, 'failed');
+  assert.equal(failedBody.signin, 'failed');
   let scheduledRun;
   await worker.scheduled({}, jobsEnv, {waitUntil(job){scheduledRun = job;}});
   assert.ok(scheduledRun instanceof Promise);
@@ -167,7 +169,7 @@ try {
   assert.ok((await (await call(route,'men')).json()).help.acknowledgedAt);
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM field_wa_incoming WHERE message_id=?').get(ack.id).n,1);
   assert.equal((await relay({action:'claim'})).job,null);
-  await call(route,'men',{...report,eventId:'unknown-handoff-event'});await fieldWhatsAppTick(env);
+  const handoff=await call(route,'men',{...report,eventId:'unknown-handoff-event'});assert.equal(handoff.status,200,'help POST: '+handoff.status+' '+await handoff.clone().text());await fieldWhatsAppTick(env);
   const ambiguous=(await relay({action:'claim'})).job;
   assert.equal(ambiguous?.kind,'help');
   assert.notEqual(ambiguous.jobId,job.jobId);

@@ -467,17 +467,16 @@ await t('oai-authenticated-* headers are ignored by /api/auth/*',async()=>{
   // a real session plus a header naming someone else: the session decides
   const s=await signIn(h,'bob@example.com');await s.b.post('sign-out-everywhere',{},oai);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m2'"),0);assert.equal(h.n("SELECT count(*) n FROM account_sessions WHERE member_id='m1'"),0);
 });
-await t('email settings missing: the reply is the same 202, nothing is sent, stored as delivered, counted or logged',async()=>{
-  clock=T0;for(const extra of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_FROM:undefined},{FIELD_EMAIL_API_KEY:'',FIELD_EMAIL_FROM:''}]){
-    sent.length=0;seen.length=0;const h=wHost(extra),ok=wHost();
-    const known=await new WBrowser(h).start('alice@example.com'),unknown=await new WBrowser(h).start('nobody@example.com');
-    assert.equal(known.status,202);assert.deepEqual(known.json,{sent:true});assert.equal(shape(known),shape(unknown));
-    assert.equal(shape(known),shape(await new WBrowser(ok).start('alice@example.com')),'same as a working site');
-    assert.equal(sent.length,1,'only the working site sent');sent.length=0;
-    assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),0);assert.equal(h.n("SELECT count(*) n FROM account_send_counts WHERE scope LIKE 'site:%'"),0);
+await t('email settings missing: every email entry says try later (503) alike, phone entry is unaffected, nothing is stored',async()=>{
+  clock=T0;sent.length=0;seen.length=0;for(const extra of [{FIELD_EMAIL_API_KEY:undefined},{FIELD_EMAIL_FROM:undefined},{FIELD_EMAIL_API_KEY:'',FIELD_EMAIL_FROM:''}]){
+    const h=wHost(extra);const known=await new WBrowser(h).start('alice@example.com'),unknown=await new WBrowser(h).start('nobody@example.com'),initial=await new WBrowser(wHost({...extra,FIELD_INITIAL_ADMIN_EMAIL:'owner@example.com'})).start('owner@example.com');
+    assert.equal(known.status,503);assert.deepEqual(known.json,{error:'email_unavailable'});assert.equal(shape(known),shape(unknown));assert.equal(shape(known),shape(initial));
+    assert.deepEqual(known.work,[],'decided before any database work');assert.equal(known.setCookies.length,0);
+    assert.equal(h.n('SELECT count(*) n FROM account_challenges'),0);assert.equal(h.n('SELECT count(*) n FROM account_send_counts'),0);assert.equal(sent.length,0);
     assert.equal((await new WBrowser(h).start('0412 345 678')).status,202);
-    assert.ok(!seen.join('\n').includes('alice'),'nothing logged');
+    assert.equal((await new WBrowser(h).start('alice@example.com',{inviteToken:'I'.repeat(43)})).status,503);
   }
+  assert.ok(!seen.join('\n').includes('alice'),'nothing logged');
 });
 await t('invite challenge: verify returns {verified:true} with no session; wrong token, wrong contact and expiry look the same',async()=>{
   clock=T0;sent.length=0;const h=wHost();const token='I'.repeat(43),token2='M'.repeat(43),token3='N'.repeat(43);
