@@ -4,6 +4,8 @@ import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import vm from 'node:vm';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
 
 const migrations=readdirSync('drizzle').filter(x=>x.endsWith('.sql')).sort();
 const W=await import('../../dist/server/index.js');
@@ -272,6 +274,66 @@ await t('a heartbeat through the relay makes phone start available, and 60 s lat
   await relay(h,REMINDER_TOKEN,{action:'heartbeat',state:'paired',engine:'GOWS',codes:true});
   assert.equal((await start(h,'0412 345 678')).status,202);
   clock+=60_000;nextMinute();assert.equal((await start(h,'0422 222 222')).status,503);
+});
+
+// ---------------------------------------------------------------- machine Worker (dist/wa-relay)
+// The relay talks to a separate bundle that now carries auth.mjs. Env it needs: DB, FIELD_WA_RELAY_ORIGIN,
+// FIELD_WA_RELAY_TOKEN (+ the reminder switches), FIELD_AUTH_SECRET, FIELD_AUTH_RELAY_TOKEN, FIELD_AUTH_ENABLE_WHATSAPP.
+await import(pathToFileURL(resolve('scripts/build-wa-relay.mjs')));
+const M=(await import(pathToFileURL(resolve('dist/wa-relay/index.mjs')))).default;
+const ORIGIN='https://relay.invalid';
+const mfetch=(h,path,{method='POST',token,body,headers={}}={})=>M.fetch(new Request(ORIGIN+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...headers},body:method==='GET'?undefined:JSON.stringify(body??{})}),{...h.env,FIELD_WA_RELAY_ORIGIN:ORIGIN});
+const mrelay=async(h,token,body)=>{const r=await mfetch(h,'/api/linked-device/relay',{token,body});const text=await r.text();let json=null;try{json=JSON.parse(text)}catch{}return{status:r.status,text,json}};
+await t('machine Worker: no sign-in, session, invite or account route is reachable, only the relay path',async()=>{
+  clock=T0;const h=host();h.heartbeat();await startOk(h,'0412 345 678');
+  const rows=()=>JSON.stringify(['account_challenges','account_sessions','account_code_jobs','account_contacts','account_send_counts','crew_invites'].map(x=>h.n('SELECT count(*) n FROM '+x)));
+  const before=rows();h.log.length=0;
+  for(const path of ['/api/auth/start','/api/auth/verify','/api/auth/options','/api/auth/sign-out','/api/auth/sign-out-everywhere','/api/auth','/api/invites','/api/invites/x','/api/account','/api/account/positions','/api/field/whatsapp','/join','/','/api/linked-device/relay/x','/api/linked-device'])
+    for(const token of [undefined,CODE_TOKEN,REMINDER_TOKEN])for(const method of ['POST','GET']){
+      const r=await mfetch(h,path,{method,token,body:{contact:'0412 345 678',code:'123456'},headers:{Cookie:'__Host-mt_session='+'a'.repeat(43)}});
+      assert.equal(r.status,404,method+' '+path);
+    }
+  assert.equal(rows(),before);assert.equal(h.log.length,0,'not even a database read');
+  assert.equal((await mfetch(h,'/api/linked-device/relay',{token:CODE_TOKEN,headers:{Origin:ORIGIN},body:{action:'claim-code'}})).status,403,'browser-origin requests are refused');
+  // a request for another origin never reaches the Worker code
+  const wrongOrigin=await M.fetch(new Request('https://mitzvah.test/api/linked-device/relay',{method:'POST',headers:{Authorization:'Bearer '+CODE_TOKEN},body:'{"action":"claim-code"}'}),{...h.env,FIELD_WA_RELAY_ORIGIN:ORIGIN});assert.equal(wrongOrigin.status,404);
+});
+await t('machine Worker: claim-code works with its own token; reminder token cannot claim codes',async()=>{
+  clock=T0;const h=host();h.heartbeat();await startOk(h,'0412 345 678');
+  assert.equal((await mrelay(h,REMINDER_TOKEN,{action:'claim-code'})).status,403);
+  const ok=await mrelay(h,CODE_TOKEN,{action:'claim-code'});assert.equal(ok.status,200);assert.equal(ok.json.job.phone,'61412345678');
+  assert.deepEqual((await mrelay(h,CODE_TOKEN,{action:'claim-code'})).json,{job:null});
+});
+await t('machine Worker: with FIELD_AUTH_SECRET missing claim-code fails closed while reminders still work',async()=>{
+  clock=T0;const h=host();h.heartbeat();await startOk(h,'0412 345 678');
+  h.env.FIELD_AUTH_SECRET=undefined;
+  for(const token of [CODE_TOKEN,REMINDER_TOKEN]){const r=await mrelay(h,token,{action:'claim-code'});assert.equal(r.status,403);assert.equal(r.json.job,undefined)}
+  assert.equal(jobs(h)[0].status,'queued');
+  const hb=await mrelay(h,REMINDER_TOKEN,{action:'heartbeat',state:'paired',engine:'GOWS'});assert.equal(hb.status,200);
+  assert.equal((await mrelay(h,REMINDER_TOKEN,{action:'events',events:[]})).status,200);
+  assert.deepEqual((await mrelay(h,REMINDER_TOKEN,{action:'claim'})).json,{job:null},'reminder claim unchanged');
+});
+await t('claim-code refusals cannot be used to guess the token: wrong token, bad config and disabled feature answer alike, and no time is supplied by the relay',async()=>{
+  clock=T0;const h=host();h.heartbeat();
+  const wrong=await claim(h,'x'.repeat(CODE_TOKEN.length));
+  const nearly=await claim(h,CODE_TOKEN.slice(0,-1)+'!');
+  const flagOffWrong=(h.env.FIELD_AUTH_ENABLE_WHATSAPP=undefined,await claim(h,'y'.repeat(40)));
+  h.env.FIELD_AUTH_ENABLE_WHATSAPP='true';
+  const badConfig=host({FIELD_AUTH_RELAY_TOKEN:'z'.repeat(31)});const badCfg=await claim(badConfig,'z'.repeat(31));
+  const noToken=await relay(h,'',{action:'claim-code'});
+  for(const r of [wrong,nearly,flagOffWrong,badCfg,noToken]){assert.equal(r.status,403);assert.equal(r.text,wrong.text)}
+  // the only 200 for claim-code is the correct token, whether or not the feature is on (the token is checked first)
+  h.env.FIELD_AUTH_ENABLE_WHATSAPP=undefined;assert.equal((await claim(h,CODE_TOKEN)).status,200);
+  // comparison is by SHA-256 of both sides, then a full-length compare
+  assert.match(read('worker/auth.mjs','utf8'),/authSha256Hex\(env\.FIELD_AUTH_RELAY_TOKEN\), authSha256Hex\(provided\[1\]\)[\s\S]{0,80}authEqual\(left, right\)/);
+  // freshness is judged on the Worker's clock: the relay cannot send a time, and an old row ages out
+  clock=T0;const f=host();
+  for(const bad of [{seen_at:Math.floor(T0/1000)+9999},{seenAt:1},{now:1}])assert.equal((await relay(f,REMINDER_TOKEN,{action:'heartbeat',state:'paired',engine:'GOWS',codes:true,...bad})).status,400);
+  await relay(f,REMINDER_TOKEN,{action:'heartbeat',state:'paired',engine:'GOWS',codes:true});
+  assert.equal(f.n('SELECT seen_at n FROM field_wa_heartbeat'),Math.floor(clock/1000));
+  assert.deepEqual((await post(f,'options',{})).json,{whatsapp:true});
+  clock+=59_000;assert.deepEqual((await post(f,'options',{})).json,{whatsapp:true});
+  clock+=1_000;assert.deepEqual((await post(f,'options',{})).json,{whatsapp:false});
 });
 
 // ---------------------------------------------------------------- hygiene

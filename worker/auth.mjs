@@ -206,8 +206,8 @@ export async function authSendEmail(env, to, code, challengeId) {
   }
 }
 
-// Delivery of one code. Email is sent here; phone (WhatsApp) delivery arrives in a later task,
-// so for a phone nothing is sent and the code is neither stored nor logged. Failures are
+// Delivery of one code. Email is sent here. A phone code is queued for the relay inside the start
+// batch (authJobStatement), so nothing is sent here and the code is neither stored nor logged. Failures are
 // swallowed on purpose: an error message could carry the key or the code.
 export async function authDeliver(env, contact, code, challengeId) {
   try {

@@ -205,7 +205,9 @@ function wHost(extra={}){
     return{bind:(...a)=>stmt(q,a),first:async()=>{await tick();log.push(q);return sql.prepare(q).get(...v)??null},all:async()=>{await tick();return run()},run:async()=>{await tick();return run()},execute:run};
   };
   const DB={prepare:q=>stmt(q),async batch(items){if(host.yield)await new Promise(r=>setImmediate(r));sql.exec('BEGIN');try{const r=items.map(i=>i.execute());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}};
-  const env={DB,FIELD_AUTH_SECRET:['test','secret'].join('-')+'-'.padEnd(40,'s'),FIELD_EMAIL_API_KEY:['re','fake'].join('_')+'-'.padEnd(24,'k'),FIELD_EMAIL_FROM:'Mitzvah Tank <signin@example.invalid>',...extra};
+  // Phone entry needs WhatsApp on: switch, code token, and a fresh paired heartbeat that reports codes.
+  sql.exec("INSERT INTO field_wa_heartbeat(singleton,state,engine,seen_at,codes) VALUES(1,'paired','GOWS',99999999999,1)");
+  const env={DB,FIELD_AUTH_ENABLE_WHATSAPP:'true',FIELD_AUTH_RELAY_TOKEN:['relay','code','token'].join('-')+'-'.padEnd(40,'q'),FIELD_AUTH_SECRET:['test','secret'].join('-')+'-'.padEnd(40,'s'),FIELD_EMAIL_API_KEY:['re','fake'].join('_')+'-'.padEnd(24,'k'),FIELD_EMAIL_FROM:'Mitzvah Tank <signin@example.invalid>',...extra};
   const member=(id,status='active',role='driver')=>sql.prepare('INSERT INTO account_members(id,subject,name,email,status,role) VALUES(?,?,?,?,?,?)').run(id,'member:'+id,id,'',status,status==='active'?role:null);
   const contact=(id,kind,value,verified=true)=>sql.prepare('INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at) VALUES(?,?,?,?,?)').run(id,kind,value,verified?T0:null,T0);
   member('m1');contact('m1','email','alice@example.com');contact('m1','phone','61412345678');
@@ -493,7 +495,7 @@ await t('invite challenge: verify returns {verified:true} with no session; wrong
   assert.equal(shape(await new WBrowser(h).start('stranger@example.com',{inviteToken:token2})),mine);
   assert.equal(shape(await new WBrowser(h).start('other@example.com',{inviteToken:'K'.repeat(43)})),mine);
   assert.equal(sent.length,2);
-  // a phone invite matches by phone; phone delivery arrives in Task 7
+  // a phone invite matches by phone; its code is queued for the relay, not emailed
   const ph=await new WBrowser(h).start('0499 999 999',{inviteToken:token});assert.equal(ph.status,202);assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE invite_id='inv1' AND contact_kind='phone'"),1);assert.equal(sent.length,2);
   // expired invite: same reply, nothing sent
   clock=T0+2*HOUR;assert.equal(shape(await new WBrowser(h).start('third@example.com',{inviteToken:token3})),mine);assert.equal(sent.length,2);
