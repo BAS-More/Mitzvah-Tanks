@@ -303,7 +303,7 @@ def defect_scenarios(browser):
         pg.goto(url);pg.get_by_text('Save a private offline shift card').click();pg.get_by_label('Device passphrase').fill(P1);pg.evaluate(BREAK,['put',name])
         pg.get_by_role('button',name='Save on this device').click();feedback=pg.locator('[data-offline-feedback]');expect(feedback).to_have_text(re.compile(r'\S'));note=feedback.inner_text()
         assert want in note and 'another tab' not in note,note;assert raw(pg)==before
-        save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);before=raw(pg);pg.evaluate(BREAK,['put',name])
+        save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);expect(pg.locator('#offline-message')).to_contain_text('Server refresh complete',timeout=20000);before=raw(pg);pg.evaluate(BREAK,['put',name])
         pg.get_by_role('button',name='Queue · Accept driving shift').click();message=pg.locator('#offline-message');expect(message).to_contain_text(want);assert 'another tab' not in message.inner_text();assert raw(pg)==before
         open_copy(pg,A,E2,P1);pg.evaluate(BREAK,['delete',name]);pg.get_by_role('button',name='Erase this account’s device copy').click()
         expect(message).to_contain_text(want);assert 'another tab' not in message.inner_text();assert raw(pg)==before
@@ -318,6 +318,11 @@ def defect_scenarios(browser):
         ctx.close()
     ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1);pg.evaluate(LOCKTX);pg.get_by_role('button',name='Erase this account’s device copy').click()
     message=pg.locator('#offline-message');expect(message).to_have_text('Device copy locked.');pg.wait_for_timeout(300);expect(message).to_have_text('Device copy locked.');assert raw(pg)==before;ctx.close()
+    # The same for the write made by unlock itself (no longer active) and for the one made by a refresh.
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1);state['session']=401;pg.evaluate(LOCKTX);pg.get_by_role('button',name='Unlock this device copy').click()
+    message=pg.locator('#offline-message');expect(message).to_have_text('Device copy locked.',timeout=20000);pg.wait_for_timeout(300);expect(message).to_have_text('Device copy locked.');state['session']=None;assert raw(pg)==before;ctx.close()
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);unlock_as(pg,A,E2,P1);message=pg.locator('#offline-message');expect(message).to_contain_text('Server refresh complete',timeout=20000);before=raw(pg);pg.evaluate(LOCKTX)
+    pg.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(message).to_have_text('Device copy locked.');pg.wait_for_timeout(300);expect(message).to_have_text('Device copy locked.');expect(pg.locator('#offline-cards')).to_be_empty();assert raw(pg)==before;ctx.close()
     # H6. Only a 401 or another account that can be read sets "reconnect first". Anything unclear leaves the copy as it was.
     for how in ('cut','empty',429,403,503):
         ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1);state['session']=how;pg.get_by_role('button',name='Unlock this device copy').click()
@@ -328,6 +333,10 @@ def defect_scenarios(browser):
         if how=='cut':
             state['session']=429;pg.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(pg.locator('#offline-message')).to_contain_text('Workspace unavailable');state['session']=None;assert raw(pg)==before
         ctx.close()
+    # a body that stalls (AbortError) is no connection: the copy opens as offline
+    ctx,pg=new_page();save_as(pg,A,[E2],P1);before=raw(pg);open_copy(pg,A,E2,P1)
+    pg.evaluate("()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(String(u).includes('/api/'))r.json=async()=>{throw new DOMException('stalled','AbortError')};return r}}")
+    pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-cards')).to_contain_text('Private pickup',timeout=20000);assert raw(pg)==before;ctx.close()
     ctx,pg=new_page();save_as(pg,A,[E2],P1);open_copy(pg,A,E2,P1);state['session']=401;pg.get_by_role('button',name='Unlock this device copy').click();expect(pg.locator('#offline-message')).to_contain_text('Sign in to the original active account');state['session']=None
     assert open_vault(pg,E2,P1)['requireActive'] is True;ctx.close()
     # J. The newest copy of each card wins, whichever vault holds it: E1 is newer for one card and older for another.
