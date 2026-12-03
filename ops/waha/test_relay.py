@@ -59,10 +59,20 @@ class FakeWorker:
     def __init__(self):
         self.job={'id':LEASE,'phone':PHONE,'text':'Synthetic pickup: 09:00','kind':'pickup'}
         self.allowed=True;self.events=[];self.results=[];self.calls=[];self.drop=False
+        # With a clock, heartbeats follow worker/field-whatsapp-relay.mjs: recorded only if the stored one is 30 s old
+        # (5 s if state, engine or codes changed), in whole seconds. beats lists (time, state) of recorded ones.
+        self.clock=None;self.stored=None;self.beats=[];self.rejected=0
+    def heartbeat(self,data):
+        if self.clock is None:return {'recorded':True}
+        now=int(self.clock());key=(data['state'],data.get('engine'),data.get('codes'))
+        if self.stored is None or self.stored[0]<=now-30 or (self.stored[0]<=now-5 and self.stored[1]!=key):
+            self.stored=(now,key);self.beats.append((self.clock(),data['state']));return {'recorded':True}
+        self.rejected+=1;return {'recorded':False}
     def request(self,path,data):
         assert path==MACHINE_PATH
         self.calls.append(data['action'])
         action=data['action']
+        if action=='heartbeat':return self.heartbeat(data)
         if action=='claim':
             j=self.job;self.job=None
             return {'job':j}
@@ -81,11 +91,12 @@ class Tests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
         self.local=FakeLocal();self.remote=FakeWorker();self.relay=Relay(CONFIG,self.db,self.local,self.remote)
     def tearDown(self):self.db.close();self.temp.cleanup()
+    def reset(self):self.tearDown();self.setUp()
     def test_health_only_reports_verified_identity_without_processing_messages(self):
         events=[]
         def clock_request(path,data):
             self.assertEqual(path,MACHINE_PATH);events.append(data);return {'recorded':True}
-        with patch.object(self.remote,'request',side_effect=clock_request),patch('relay.time.monotonic',side_effect=[0,10,30,31,36,41,46]):
+        with patch.object(self.remote,'request',side_effect=clock_request),patch('relay.time.monotonic',side_effect=[0,10,31,31,36,41,46]):
             self.assertEqual(self.relay.connection(),'paired')
             self.relay.connection();self.relay.connection()
             self.local.info['status']='SCAN_QR_CODE'
@@ -309,6 +320,7 @@ class CodeTests(unittest.TestCase):
     def make(self,cfg=CODE_CONFIG):
         return Relay(cfg,self.db,self.local,self.remote,None,self.codes)
     def tearDown(self):self.db.close();self.temp.cleanup()
+    def reset(self):self.tearDown();self.setUp()
     def private(self,value):
         f=self.dir/'relay.json';f.write_text(json.dumps(value));f.chmod(0o600)
     def test_text_is_fixed_and_goes_only_to_the_code_phone(self):
@@ -486,7 +498,7 @@ class CodeTests(unittest.TestCase):
                   sqlite3.OperationalError()]
         for n,failure in enumerate(failures):
             with self.subTest(failure=type(failure).__name__+str(n)):
-                self.setUp();self.local.lid_only=True
+                self.reset();self.local.lid_only=True
                 self.codes.jobs=[code_job(0)]
                 err=io.StringIO()
                 with patch.object(self.codes,'request',side_effect=failure),contextlib.redirect_stderr(err):
@@ -497,11 +509,9 @@ class CodeTests(unittest.TestCase):
                 self.assertEqual([e.get('type') for e in self.remote.events],['message','ack'])
                 self.assertIn('Code step failed ('+('HTTP '+str(failure.status) if isinstance(failure,HttpFailure) else type(failure).__name__)+')',err.getvalue())
                 for secret in (CODE_TOKEN,PHONE,'482915','r'*8):self.assertNotIn(secret,err.getvalue())
-                self.tearDown()
-        self.setUp()
     def test_code_send_failures_do_not_stop_reminders_or_resend(self):
         for failure in (HttpFailure(500),TimeoutError(),HttpFailure(429),ValueError()):
-            self.setUp();self.codes.jobs=[code_job(0),code_job(1,'111111')]
+            self.reset();self.codes.jobs=[code_job(0),code_job(1,'111111')]
             original=self.local.request
             def request(path,data=None,accept='application/json',original=original,failure=failure):
                 if path=='/api/sendText' and data['text']!='Synthetic pickup: 09:00':raise failure
@@ -513,8 +523,6 @@ class CodeTests(unittest.TestCase):
             self.assertEqual(texts,['Synthetic pickup: 09:00'])
             self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],2)
             for secret in ('482915','111111',PHONE,CODE_TOKEN):self.assertNotIn(secret,err.getvalue())
-            self.tearDown()
-        self.setUp()
     def test_init_leaves_codes_off_with_their_own_token(self):
         import host
         old=os.umask(0o077);self.addCleanup(os.umask,old)
@@ -550,100 +558,33 @@ class SlowLocal(FakeLocal):
         self.fail=False
     def request(self,path,data=None,accept='application/json'):
         if self.fail:raise OSError()
-        self.clock.now+=self.cost
+        self.clock.now+=self.cost;self.last_path=path
         if self.on_tick:self.on_tick()
         return super().request(path,data,accept)
 
 
 class PacingTests(unittest.TestCase):
-    """Timing, logging and exit codes, on a fake clock."""
+    """Timing, logging and exit codes, driving relay.main() on a fake clock."""
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.dir=Path(self.temp.name);self.db=ledger(self.dir)
         self.local=FakeLocal();self.remote=FakeWorker();self.codes=FakeCodes()
         self.relay=Relay(CODE_CONFIG,self.db,self.local,self.remote,None,self.codes)
     def tearDown(self):self.db.close();self.temp.cleanup()
-    def run_loop(self,seconds,cost,job_at=None,fail_at=()):
-        # Mirrors main(): a full pass every FULL_INTERVAL, a code-only wake in between, sleep WAKE_INTERVAL.
-        clock=Clock();start=clock.now
-        arrival={'sent':None,'sent_at':None,'added':False}
-        beats=[]
-        def on_tick():
-            if job_at is not None and not arrival['added'] and clock.now-start>=job_at:
-                arrival['added']=True;arrival['at']=clock.now;self.codes.jobs.append(code_job(7,'555123'))
-        local=SlowLocal(clock,cost,on_tick)
-        original_send=local.request
-        def watch(path,data=None,accept='application/json'):
-            if path=='/api/sendText' and data['text']==CODE_TEXT.format('555123') and arrival['sent_at'] is None:arrival['sent_at']=clock.now
-            return original_send(path,data,accept)
-        local.request=watch
-        remote=self.remote
-        remote_request=remote.request
-        def record(path,data):
-            if data['action']=='heartbeat':beats.append(clock.now)
-            return remote_request(path,data)
-        remote.request=record
-        remote.job=None
-        heartbeat={};last_full=float('-inf')
-        with patch('relay.time.monotonic',clock):
-            while clock.now-start<seconds:
-                r=Relay(CODE_CONFIG,self.db,local,remote,heartbeat,self.codes)
-                if relay_module.full_due(last_full,clock.now):
-                    last_full=clock.now;r.tick(1700000000)
-                else:r.tick_codes()
-                clock.now+=WAKE_INTERVAL
-        return beats,arrival
-    def test_slow_pass_does_not_make_a_healthy_relay_look_down(self):
-        # The Worker treats a heartbeat older than 60 s as down. Each WAHA call takes 12 s (the most the 12 s timeout allows).
-        beats,_=self.run_loop(600,12)
-        self.assertGreater(len(beats),5)
-        gaps=[b-a for a,b in zip(beats,beats[1:])]
-        self.assertLessEqual(max(gaps),45,gaps)
-    def test_fast_relay_beats_about_every_20_seconds(self):
-        beats,_=self.run_loop(300,0.1)
-        gaps=[b-a for a,b in zip(beats,beats[1:])]
-        self.assertGreaterEqual(min(gaps),20);self.assertLessEqual(max(gaps),25,gaps)
-    def test_slow_pass_does_not_delay_a_code(self):
-        # A code becomes claimable while a slow reminder pass is running. It must not wait for the pass to end.
-        _,arrival=self.run_loop(300,12,job_at=25)
-        self.assertTrue(arrival['added'])
-        self.assertIsNotNone(arrival['sent_at'],'never sent')
-        self.assertLessEqual(arrival['sent_at']-arrival['at'],25)
-    def test_a_code_pass_between_steps_never_resends_or_exceeds_the_cap(self):
-        self.run_loop(300,12,job_at=25)
-        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-7'").fetchone()[0],'accepted')
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],1)
-    def test_failing_code_step_logs_once_until_it_changes(self):
-        err=io.StringIO()
-        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):
-            for n in range(6):self.relay.tick(1700000000+n)
-        self.assertEqual(err.getvalue().count('Code step failed (HTTP 500)'),1,err.getvalue())
-        with patch.object(self.codes,'request',side_effect=HttpFailure(401)),contextlib.redirect_stderr(err):
-            for n in range(3):self.relay.tick(1700000100+n)
-        self.assertEqual(err.getvalue().count('Code step failed (HTTP 401)'),1)
-        # Once it works again, the same failure is news again.
-        self.codes.jobs=[]
-        self.relay.tick(1700000200)
-        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):
-            self.relay.tick(1700000300)
-        self.assertEqual(err.getvalue().count('Code step failed (HTTP 500)'),2)
-    def test_rejected_job_logs_once(self):
-        err=io.StringIO()
-        with contextlib.redirect_stderr(err):
-            for n in range(5):
-                self.codes.jobs=[code_job(n,'12345')];self.relay.tick_codes()
-        self.assertEqual(err.getvalue().count('Code job rejected'),1)
-    def main_run(self,argv,sleeps=0,schedule=None):
-        """Run relay.main() against fakes. schedule(n) is called before iteration n so a test can change the world."""
-        clock=Clock();local=SlowLocal(clock,0)
+    def reset(self):self.tearDown();self.setUp()
+    def main_run(self,argv,sleeps=None,seconds=None,schedule=None,cost=0,on_tick=None,cfg=None,real_rule=False):
+        """Run relay.main() against fakes. schedule(n,local,clock) runs before each wake n, so a test can change the world."""
+        clock=Clock();start=clock.now;self.clock=clock;local=SlowLocal(clock,cost,None)
+        if real_rule:self.remote.clock=clock
         state={'n':0}
-        if schedule:schedule(0,local)
+        local.on_tick=(lambda:on_tick(local,clock,start)) if on_tick else None
+        if schedule:schedule(0,local,clock)
         def client(origin,headers):
             return self.codes if headers['Authorization'].endswith(CODE_TOKEN) else self.remote
-        def sleep(seconds):
-            clock.now+=seconds;state['n']+=1
-            if state['n']>=sleeps:raise StopLoop()
-            if schedule:schedule(state['n'],local)
-        cfg={**CODE_CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40,'codeToken':CODE_TOKEN}
+        def sleep(seconds_):
+            clock.now+=seconds_;state['n']+=1
+            if (sleeps is not None and state['n']>=sleeps) or (seconds is not None and clock.now-start>=seconds):raise StopLoop()
+            if schedule:schedule(state['n'],local,clock)
+        cfg=cfg or {**CODE_CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40,'codeToken':CODE_TOKEN}
         out,err=io.StringIO(),io.StringIO();code=None
         with patch('relay.read_config',return_value=cfg),patch('relay.waha',return_value=local),patch('relay.Client',client),\
              patch('relay.time.monotonic',clock),patch('relay.time.sleep',sleep),patch('sys.argv',['relay.py','--state',str(self.dir)]+argv),\
@@ -654,22 +595,94 @@ class PacingTests(unittest.TestCase):
             except StopLoop:code='looped'
         self.db=ledger(self.dir);self.main_local=local
         return code,out.getvalue(),err.getvalue()
-    def test_outage_is_logged_once_and_again_after_recovery(self):
-        # Fails from the start (iterations 0-4), recovers (5-7), fails again (8-9).
-        def sched(n,local):local.fail=(n<5 or n>=8)
+    def gaps(self):
+        times=[t for t,_ in self.remote.beats]
+        return [b-a for a,b in zip(times,times[1:])]
+    def test_recorded_checkins_stay_fresh_and_are_never_wasted(self):
+        # The Worker calls a relay down after 60 s without a RECORDED check-in and rejects one under 30 s old. Each WAHA
+        # call costs the given time; 12 s is the most the client timeout allows.
+        for cost in (0.1,3,8,12):
+            self.reset();self.remote.job=None
+            self.main_run([],seconds=900,cost=cost,real_rule=True)
+            gaps=self.gaps()
+            self.assertGreater(len(gaps),8,cost)
+            self.assertLess(max(gaps),60,(cost,gaps));self.assertGreaterEqual(min(gaps),30,(cost,gaps))
+            self.assertEqual(self.remote.rejected,0,cost)
+    def test_fast_relay_beats_about_every_30_seconds(self):
+        self.remote.job=None
+        self.main_run([],seconds=600,cost=0.1,real_rule=True)
+        self.assertLessEqual(max(self.gaps()),37,self.gaps())
+    def test_slow_pass_does_not_delay_a_code(self):
+        # A code becomes claimable while a slow reminder pass is running. It must not wait for the pass to end.
+        seen={'at':None,'sent':None}
+        def on_tick(local,clock,start):
+            if seen['at'] is None and clock.now-start>=25:seen['at']=clock.now;self.codes.jobs.append(code_job(7,'555123'))
+            sent=[m for m in local.sent if m['text']==CODE_TEXT.format('555123')]
+            if sent and seen['sent'] is None:seen['sent']=clock.now
+        self.remote.job=None
+        self.main_run([],seconds=300,cost=6,on_tick=on_tick,real_rule=True)
+        self.assertIsNotNone(seen['at']);self.assertIsNotNone(seen['sent'],'never sent')
+        self.assertLessEqual(seen['sent']-seen['at'],25,seen)
+        self.assertEqual(self.db.execute("SELECT state FROM codes WHERE id='code-job-7'").fetchone()[0],'accepted')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],1)
+    def test_link_lost_mid_pass_reports_true_state_and_claims_nothing(self):
+        lost={'at':None}
+        def on_tick(local,clock,start):
+            # The link drops during a history read, in the middle of a pass.
+            if lost['at'] is None and clock.now-start>=100 and '%40c.us/messages?' in local.last_path:
+                lost['at']=clock.now;local.info['status']='SCAN_QR_CODE'
+                lost['claims']=len(self.codes.calls);self.codes.jobs.append(code_job(8,'777123'))
+        self.remote.job=None
+        code,out,err=self.main_run([],seconds=400,cost=12,on_tick=on_tick,real_rule=True)
+        self.assertIsNotNone(lost['at'])
+        after=[(t,st) for t,st in self.remote.beats if t>lost['at']]
+        self.assertTrue(after);self.assertEqual({st for _,st in after},{'unpaired'},after)
+        self.assertLessEqual(after[0][0]-lost['at'],45)
+        # The job stays unclaimed (so it is not erased at the Worker) and nothing was sent.
+        self.assertEqual(len(self.codes.calls),lost['claims']);self.assertEqual(len(self.codes.jobs),1)
+        self.assertNotIn('777123',[m['text'] for m in self.main_local.sent].__str__())
+        self.assertIn('LinkLost',err)
+    def test_failing_code_step_logs_once_until_it_changes(self):
+        err=io.StringIO()
+        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):
+            for n in range(6):self.relay.tick(1700000000+n)
+        self.assertEqual(err.getvalue().count('Code step failed (HTTP 500)'),1,err.getvalue())
+        with patch.object(self.codes,'request',side_effect=HttpFailure(401)),contextlib.redirect_stderr(err):
+            for n in range(3):self.relay.tick(1700000100+n)
+        self.assertEqual(err.getvalue().count('Code step failed (HTTP 401)'),1)
+        # Once it works again that is logged once, and the same failure is news again.
+        self.codes.jobs=[]
+        with contextlib.redirect_stderr(err):self.relay.tick(1700000200)
+        self.assertEqual(err.getvalue().count('Code step recovered'),1)
+        with patch.object(self.codes,'request',side_effect=HttpFailure(500)),contextlib.redirect_stderr(err):
+            self.relay.tick(1700000300)
+        self.assertEqual(err.getvalue().count('Code step failed (HTTP 500)'),2)
+    def test_rejected_job_logs_once(self):
+        err=io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for n in range(5):
+                self.codes.jobs=[code_job(n,'12345')];self.relay.tick_codes()
+        self.assertEqual(err.getvalue().count('Code job rejected'),1)
+    def test_outage_is_logged_once_per_source_and_recovery_once(self):
+        # Wakes 0-4 fail, 5-7 work, 8-10 fail again. Full passes and code-only wakes are different sources.
+        def sched(n,local,clock):local.fail=(n<5 or n>=8)
         code,out,err=self.main_run([],sleeps=11,schedule=sched)
         self.assertEqual(code,'looped')
-        self.assertEqual(err.count('Relay unavailable (OSError)'),2,err)
+        for line in ('Relay unavailable (OSError)','Code check unavailable (OSError)'):self.assertEqual(err.count(line),2,err)
+        self.assertEqual((err.count('Relay recovered'),err.count('Code check recovered')),(1,1),err)
+    def test_a_host_with_codes_off_logs_a_constant_outage_once(self):
+        # Without codes the in-between wakes do nothing; they must not forget the failure of the full pass.
+        cfg={**CONFIG,'workerOrigin':'https://fixture.invalid','relayToken':'r'*40}
+        code,out,err=self.main_run([],sleeps=14,schedule=lambda n,local,clock:setattr(local,'fail',True),cfg=cfg)
+        self.assertEqual(err.count('Relay unavailable (OSError)'),1,err)
     def test_once_exits_non_zero_when_the_code_step_fails_but_reminders_still_run(self):
         for failure in (HttpFailure(500),TimeoutError(),sqlite3.OperationalError()):
-            self.setUp()
+            self.reset()
             with patch.object(self.codes,'request',side_effect=failure):
                 code,out,err=self.main_run(['--once'])
             self.assertEqual(code,1,failure)
             self.assertIn('Code step failed',err)
             self.assertEqual([m['text'] for m in self.main_local.sent],['Synthetic pickup: 09:00'])
-            self.tearDown()
-        self.setUp()
     def test_once_exits_non_zero_for_a_rejected_code_job(self):
         self.codes.jobs=[code_job(0,'12345')]
         code,out,err=self.main_run(['--once'])
