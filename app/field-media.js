@@ -17,12 +17,24 @@ async function fmClient(url,method='GET',body,headers) {
   return value;
 }
 // The licence original is fetched through the same guard (a plain link cannot answer check_required), then saved as a file.
+// Keep the name the server gave the original (for example field-licence-<id>.jpg). Without one, use the id and an extension for the type.
+function fmFileName(response,fallback) {
+  const header=response.headers.get('Content-Disposition')||'';
+  let name='';
+  const star=/filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if(star){try{name=decodeURIComponent(star[1].trim())}catch{}}
+  if(!name){const plain=/filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(header);if(plain)name=(plain[1]??plain[2]).trim().replace(/\\(.)/g,'$1')}
+  name=name.replace(/[\u0000-\u001f\u007f]/g,'').split(/[\\/]/).pop().trim();
+  if(name&&name!=='.'&&name!=='..')return name;
+  const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','video/mp4':'mp4','video/quicktime':'mov','video/3gpp':'3gp'}[(response.headers.get('Content-Type')||'').split(';')[0].trim()];
+  return fallback+(ext?'.'+ext:'');
+}
 async function fmDownload(link,panel) {
   try{
     const response=await fmSend(link.getAttribute('href'),{credentials:'same-origin',cache:'no-store'});
     if(!response.ok){const value=await response.json().catch(()=>({}));throw Error(value.error==='check_required'?'The extra check was not completed. Nothing changed.':value.error||'Download failed ('+response.status+')');}
     const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');
-    a.href=url;a.download=link.dataset.mediaDownload||'original';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+    a.href=url;a.download=fmFileName(response,link.dataset.mediaDownload||'original');document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
   }catch(err){fmMessage(panel,err.message.replace(/_/g,' '));}
 }
 async function fmClientHash(buffer) {

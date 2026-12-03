@@ -37,7 +37,7 @@ with server({},members=[member('driver','driver'),member('other','driver')],real
  # Server rule kept: a link without the verified code for an invited contact is refused (401), whoever asks (auth-invites.mjs covers acceptance).
  assert req(None,'/api/invites/redeem','POST',{'token':token,'name':'Nobody'})[0]==401
  assert req('driver','/api/invites/redeem','POST',{'token':token,'name':'Wrong account'})[0]==401
- admin.on('dialog',lambda d:d.accept());row=admin.locator('#invite-history [data-invite-id]').filter(has_text='later@example.invalid');row.get_by_role('button',name='Revoke',exact=True).click();expect(row).to_contain_text(re.compile('revoked',re.I))
+ admin.on('dialog',lambda d:d.accept());row=admin.locator('#invite-history [data-invite-id]').filter(has_text='later@example.invalid');row.locator('[data-invite-revoke]').click();expect(row).to_contain_text(re.compile('revoked',re.I))
  history=req('owner','/api/invites')[1]['invites'];assert {v['status'] for v in history}=={'pending','revoked'},history
 
  # ---- Real sign-in end to end: the invited person has no session until the real code is entered. ----
@@ -69,7 +69,7 @@ with server({},members=[member('driver','driver'),member('other','driver')],real
   if dropped[0]:route.continue_()
   else:dropped[0]=1;route.abort()
  ip.route('**/api/invites/preview',drop_once);ip.goto(origin+'/join#invite='+token)
- expect(ip.locator('#invite-status')).to_contain_text('could not be completed');ip.get_by_role('button',name='Try again').click()
+ expect(ip.locator('#invite-notice')).to_contain_text('could not be completed');ip.get_by_role('button',name='Try again').click()
  expect(ip.locator('h1')).to_have_text('Driver home')
  # The accepted link is spent for everyone else: another browser signs in with the invited address and gets no code.
  other,op=plain();op.goto(link);before=mail_count(origin,'bochur@example.invalid');ask(op,'bochur@example.invalid')
