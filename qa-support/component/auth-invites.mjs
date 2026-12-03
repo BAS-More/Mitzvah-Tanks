@@ -531,7 +531,7 @@ await t('check, own-contact and link sends move every counter and stop at every 
       assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) {
         // The shared counters do not move. A signed-in own-contact request is still recorded as the member's own (their answers depend on their own requests alone).
         const shared = c => Object.fromEntries(Object.entries(c).filter(([k]) => !k.startsWith('member ')));
-        assert.deepEqual(shared(f.counts()), shared(before), label); assert.equal(Object.keys(f.counts()).some(k => k.startsWith('member ')), name === 'contact', label);
+        assert.deepEqual(shared(f.counts()), shared(before), label); assert.equal(Object.keys(f.counts()).some(k => k.startsWith('member ')), name === 'contact' && which !== 'addr', label + ': a send the address limit refused does not use up the member own allowance');
       }
     }
     // site caps: the challenge and its per-contact counters exist, but nothing is delivered or counted site-wide
@@ -602,7 +602,7 @@ await t('own-contact answers (status, body, retry time) are the same whoever els
       if (i) clock += spacing;
       if (others) await new Browser(h).call('/api/auth/start', {contact: value}); // the holder, or a stranger, asks just before
       await W.authCleanup(h.env); h.sql.exec('UPDATE account_sessions SET checked_at=' + clock);
-      const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text]); // status and body, which carries the retry time
+      const r = await b.call('/api/account/contacts', {kind: 'email', value}); out.push([r.status, r.text, r.cookies.map(c => c.replace(/=[^;]*/, '=*'))]); // status, body (with the retry time) and the shape of Set-Cookie
     }
     return out;
   };
