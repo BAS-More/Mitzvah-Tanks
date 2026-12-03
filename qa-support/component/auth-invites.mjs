@@ -528,7 +528,7 @@ await t('check, own-contact and link sends move every counter and stop at every 
       f = await fresh(); f.fill(f[which], window, n); const before = f.counts(), r = await f.start(ip);
       // A new contact's own counts may be another person's doing: only this member's own codes can be told (tested below).
       if (!through && !(name === 'contact' && which === 'scope')) capped(r, end(window)); else { expect(r, 202); assert.equal(r.text, ok.text, label); assert.equal(r.cookies.length, ok.cookies.length); }
-      assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) {
+      assert.equal(f.out(), through, label + ' ' + which + ' ' + window + ' ' + n); if (through && name === 'contact') assert.deepEqual(Object.keys(f.counts()).filter(k => k.startsWith('member ')).sort(), ['member day', 'member hour', 'member minute'], label + ' ' + which + ': the request that fills a limit is recorded as the member own'); assert.equal(f.h.n('SELECT count(*) n FROM account_challenges'), through); if (!through) {
         // The shared counters do not move. A signed-in own-contact request is still recorded as the member's own (their answers depend on their own requests alone).
         const shared = c => Object.fromEntries(Object.entries(c).filter(([k]) => !k.startsWith('member ')));
         assert.deepEqual(shared(f.counts()), shared(before), label); assert.equal(Object.keys(f.counts()).some(k => k.startsWith('member ')), name === 'contact' && which !== 'addr', label + ': a send the address limit refused does not use up the member own allowance');

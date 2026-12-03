@@ -349,7 +349,6 @@ function authStartStatements(env, d) {
       (onlyDelivered ? ' AND deliver=1' : '') + ') ON CONFLICT(scope,window,bucket) DO UPDATE SET count=count+1,updated_at=excluded.updated_at')
       .bind(scope, window, bucket, d.now, bucket + lifetime + authHourMs, d.id);
   statements.push(bump('contact:' + d.contactMac, 'hour', d.hourBucket, authHourMs, false), bump('contact:' + d.contactMac, 'day', d.dayBucket, authDayMs, false));
-  if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
   // This member's own request for this contact is recorded whenever their own limits let it through, whether or not the shared
   // limits then let a challenge be made: what they are told depends on their own requests alone. A 'minute' row per request
   // (its time is the bucket) serves the 60 second and three-live rules. The hour and day counters follow it, each only if the
@@ -363,6 +362,8 @@ function authStartStatements(env, d) {
       .bind(own, window, bucket, d.now, bucket + lifetime + authHourMs);
     statements.push(marked('hour', d.hourBucket, authHourMs), marked('day', d.dayBucket, authDayMs));
   }
+  // After the member's own rows: their check of the address limit must see the count the challenge insert saw.
+  if (d.addressMac) statements.push(bump('addr:' + d.addressMac, 'hour', d.hourBucket, authHourMs, false));
   statements.push(bump('site:all', 'hour', d.hourBucket, authHourMs, true), bump('site:all', 'day', d.dayBucket, authDayMs, true));
   if (email) statements.push(bump('site:email', 'day', d.dayBucket, authDayMs, true));
   if (d.job) statements.push(authJobStatement(env, d.job, d.id));
