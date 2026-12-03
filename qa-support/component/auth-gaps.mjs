@@ -20,10 +20,10 @@ function makeHost({foreignKeys = true} = {}) {
   sql.exec('PRAGMA foreign_keys=' + (foreignKeys ? 'ON' : 'OFF'));
   for (const f of migrations) sql.exec(read('drizzle/' + f, 'utf8'));
   const objects = new Map();
-  const h = {sql, objects, n: (q, ...a) => sql.prepare(q).get(...a)?.n};
+  const h = {sql, objects, log: [], n: (q, ...a) => sql.prepare(q).get(...a)?.n};
   const stmt = (q, v = []) => {
-    const run = () => ({results: sql.prepare(q).all(...v), success: true, meta: {}});
-    return {bind: (...a) => stmt(q, a), execute: run, all: async () => run(), run: async () => run(), first: async () => sql.prepare(q).get(...v) ?? null};
+    const run = () => (h.log.push(q), {results: sql.prepare(q).all(...v), success: true, meta: {}});
+    return {bind: (...a) => stmt(q, a), execute: run, all: async () => run(), run: async () => run(), first: async () => (h.log.push(q), sql.prepare(q).get(...v) ?? null)};
   };
   h.DB = {prepare: q => stmt(q), async batch(items) {
     sql.exec('BEGIN');
@@ -143,14 +143,17 @@ await t('a valid session of a lower member is not raised by forged headers namin
 await t('last_used_at moves at most hourly, only for the session used, and never changes how long the session lasts in total', async () => {
   const h = makeHost(), a = await h.session('driver'), twin = await h.session('driver'), other = await h.session('other'), adminS = await h.session('admin');
   const before = {twin: h.row(twin.id), other: h.row(other.id), admin: h.row(adminS.id)};
-  clock = T0 + HOUR - 1;
+  const updates = () => h.log.filter(q => /^UPDATE account_sessions/.test(q)).length;
+  clock = T0 + HOUR - 1; h.log.length = 0;
   assert.equal((await session(h, a.cookie)).memberId, h.ids.driver);
+  assert.equal(updates(), 0, 'under an hour: no UPDATE statement is even sent');
   assert.equal(h.row(a.id).last_used_at, T0, 'under an hour: not written');
-  clock = T0 + HOUR;
+  clock = T0 + HOUR; h.log.length = 0;
   assert.equal((await session(h, a.cookie)).memberId, h.ids.driver);
+  assert.equal(updates(), 1, 'at an hour: exactly one UPDATE');
   assert.equal(h.row(a.id).last_used_at, T0 + HOUR, 'at an hour: refreshed to now');
   assert.equal(h.row(a.id).expires_at, T0 + 90 * DAY, 'refresh never extends the 90-day end');
-  clock = T0 + 2 * HOUR - 1; await session(h, a.cookie);
+  clock = T0 + 2 * HOUR - 1; h.log.length = 0; await session(h, a.cookie); assert.equal(updates(), 0);
   assert.equal(h.row(a.id).last_used_at, T0 + HOUR, 'the hour counts from the last refresh, not from creation');
   clock = T0 + 2 * HOUR; await session(h, a.cookie);
   assert.equal(h.row(a.id).last_used_at, T0 + 2 * HOUR);
@@ -208,6 +211,43 @@ await t("a code job's own expiry is exact: removed at its expiry millisecond eve
   await W.authCleanup(h.env);
   assert.deepEqual(ids(h, 'account_code_jobs'), ['j-after'], 'at and before the expiry removed, one ms after kept');
   assert.deepEqual(ids(h, 'account_challenges'), ['live1', 'live2', 'live3'], 'their live challenges stay');
+});
+await t('job cleanup depends on expiry only, whatever the status: live claimed and expired jobs stay, dead ones of every status go', async () => {
+  const h = makeHost(); let n = 0;
+  for (const status of ['queued', 'claimed', 'expired']) for (const [tag, expires] of [['live', T0 + HOUR], ['dead', T0 - 1]]) {
+    const c = 'c' + (++n); ch(h, c, T0 + DAY); job(h, 'j-' + status + '-' + tag, c, expires, status);
+  }
+  await W.authCleanup(h.env);
+  assert.deepEqual(ids(h, 'account_code_jobs'), ['j-claimed-live', 'j-expired-live', 'j-queued-live']);
+});
+await t('cleanup issues its deletes in the documented order and caps each pass: own-expiry jobs, then jobs of the expired challenges, then those challenges, one set', async () => {
+  const h = makeHost({foreignKeys: false}), n = 1500;   // keys off, so the schema cascade cannot stand in for the statements
+  h.sql.exec('BEGIN');
+  const insC = h.sql.prepare("INSERT INTO account_challenges(id,purpose,contact_kind,contact_mac,member_id,browser_mac,code_mac,created_at,expires_at) VALUES(?,'signin','email','x',?,'b','c',1,?)");
+  const insJ = h.sql.prepare("INSERT INTO account_code_jobs(id,challenge_id,sealed_phone,sealed_code,status,created_at,expires_at) VALUES(?,?,'p','k','queued',1,?)");
+  for (let i = 0; i < n; i++) { insC.run('dead' + i, h.ids.driver, T0 - 1 - i); insJ.run('jd' + i, 'dead' + i, T0 + HOUR); }                // expired challenge, live job
+  for (let i = 0; i < n; i++) { insC.run('live' + i, h.ids.driver, T0 + HOUR); insJ.run('jl' + i, 'live' + i, T0 - 1); }                        // live challenge, expired job
+  h.sql.exec('COMMIT');
+  const jobs = () => h.n('SELECT count(*) n FROM account_code_jobs'), chs = () => h.n('SELECT count(*) n FROM account_challenges');
+  const orphans = () => h.n('SELECT count(*) n FROM account_code_jobs j WHERE NOT EXISTS (SELECT 1 FROM account_challenges c WHERE c.id=j.challenge_id)');
+  const withoutJob = () => h.n("SELECT count(*) n FROM account_challenges c WHERE c.id LIKE 'dead%' AND NOT EXISTS (SELECT 1 FROM account_code_jobs j WHERE j.challenge_id=c.id)");
+  h.log.length = 0; await W.authCleanup(h.env);
+  const order = h.log.map(q => /^DELETE FROM (account_code_jobs|account_challenges)/.exec(q)?.[0] + (/challenge_id IN/.test(q) ? ':by-challenge' : '')).filter(x => !x.startsWith('undefined'));
+  assert.deepEqual(order, ['DELETE FROM account_code_jobs', 'DELETE FROM account_code_jobs:by-challenge', 'DELETE FROM account_challenges'], 'jobs of the expired challenges go before those challenges');
+  assert.equal(jobs(), 2 * n - 1000 - 1000, 'pass 1 removes at most 1000 own-expiry jobs and the jobs of at most 1000 expired challenges');
+  assert.equal(chs(), 2 * n - 1000, 'pass 1 removes at most 1000 challenges');
+  assert.equal(orphans(), 0, 'no job left without its challenge');
+  assert.equal(withoutJob(), 0, 'every challenge left has its job: the job set and the challenge set were the same 1000');
+  await W.authCleanup(h.env);
+  assert.equal(orphans(), 0); assert.equal(withoutJob(), 0);
+  assert.equal(chs(), n, 'only the live challenges remain'); assert.equal(h.n("SELECT count(*) n FROM account_challenges WHERE id LIKE 'dead%'"), 0);
+  assert.equal(jobs(), 0, 'and no job of either kind');
+});
+await t('send counters: a closed window goes, an open one stays (and keeps limiting), at the exact millisecond', async () => {
+  const h = makeHost(), cnt = (scope, expires) => h.sql.prepare("INSERT INTO account_send_counts(scope,window,bucket,count,updated_at,expires_at) VALUES(?,'hour',1,3,1,?)").run(scope, expires);
+  cnt('dead', T0 - 1); cnt('edge', T0); cnt('live', T0 + 1); cnt('later', T0 + DAY);
+  await W.authCleanup(h.env);
+  assert.deepEqual(h.sql.prepare('SELECT scope FROM account_send_counts ORDER BY scope').all().map(r => r.scope), ['later', 'live']);
 });
 await t('a job that outlives its expired challenge goes with it, even with foreign keys off', async () => {
   const h = makeHost({foreignKeys: false}); ch(h, 'dead', T0 - 1); ch(h, 'dead-edge', T0); ch(h, 'live', T0 + 1);
