@@ -61,10 +61,11 @@ class FakeWorker:
         self.allowed=True;self.events=[];self.results=[];self.calls=[];self.drop=False
         # With a clock, heartbeats follow worker/field-whatsapp-relay.mjs: recorded only if the stored one is 30 s old
         # (5 s if state, engine or codes changed), in whole seconds. beats lists (time, state) of recorded ones.
-        self.clock=None;self.stored=None;self.beats=[];self.rejected=0
+        self.clock=None;self.stored=None;self.beats=[];self.rejected=0;self.skew=lambda n:0
     def heartbeat(self,data):
         if self.clock is None:return {'recorded':True}
-        now=int(self.clock());key=(data['state'],data.get('engine'),data.get('codes'))
+        self.arrivals=getattr(self,'arrivals',0)+1
+        now=int(self.clock()+self.skew(self.arrivals));key=(data['state'],data.get('engine'),data.get('codes'))
         if self.stored is None or self.stored[0]<=now-30 or (self.stored[0]<=now-5 and self.stored[1]!=key):
             self.stored=(now,key);self.beats.append((self.clock(),data['state']));return {'recorded':True}
         self.rejected+=1;return {'recorded':False}
@@ -548,7 +549,7 @@ class StopLoop(BaseException):
 
 class Clock:
     """Fake monotonic clock. Local WAHA calls advance it, so a slow WAHA is a slow pass."""
-    def __init__(self):self.now=1000.0
+    def __init__(self,start=1000.0):self.now=start
     def __call__(self):return self.now
 
 
@@ -571,9 +572,9 @@ class PacingTests(unittest.TestCase):
         self.relay=Relay(CODE_CONFIG,self.db,self.local,self.remote,None,self.codes)
     def tearDown(self):self.db.close();self.temp.cleanup()
     def reset(self):self.tearDown();self.setUp()
-    def main_run(self,argv,sleeps=None,seconds=None,schedule=None,cost=0,on_tick=None,cfg=None,real_rule=False):
+    def main_run(self,argv,sleeps=None,seconds=None,schedule=None,cost=0,on_tick=None,cfg=None,real_rule=False,start=1000.0):
         """Run relay.main() against fakes. schedule(n,local,clock) runs before each wake n, so a test can change the world."""
-        clock=Clock();start=clock.now;self.clock=clock;local=SlowLocal(clock,cost,None)
+        clock=Clock(start);self.clock=clock;local=SlowLocal(clock,cost,None)
         if real_rule:self.remote.clock=clock
         state={'n':0}
         local.on_tick=(lambda:on_tick(local,clock,start)) if on_tick else None
@@ -608,6 +609,11 @@ class PacingTests(unittest.TestCase):
             self.assertGreater(len(gaps),8,cost)
             self.assertLess(max(gaps),60,(cost,gaps));self.assertGreaterEqual(min(gaps),30,(cost,gaps))
             self.assertEqual(self.remote.rejected,0,cost)
+    def test_checkins_survive_arrival_jitter(self):
+        # The Worker counts whole seconds on its own clock. A request that arrives a little early must not be refused.
+        self.remote.job=None;self.remote.skew=lambda n:-0.3 if n%2 else 0
+        self.main_run([],seconds=900,cost=0.1,real_rule=True,start=1000.1)
+        self.assertEqual(self.remote.rejected,0);self.assertLess(max(self.gaps()),60)
     def test_fast_relay_beats_about_every_30_seconds(self):
         self.remote.job=None
         self.main_run([],seconds=600,cost=0.1,real_rule=True)

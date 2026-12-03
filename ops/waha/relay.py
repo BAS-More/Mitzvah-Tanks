@@ -224,20 +224,15 @@ class Relay:
         if result.get('recorded') is True:self.heartbeat['last']=key
         elif result.get('recorded') is False:self.heartbeat.pop('last',None)  # the Worker held a newer one: retry soon
         else:raise ValueError('Worker did not acknowledge heartbeat')
-    def verify(self):
-        # connection(), timing it: between() starts the next one early enough for its check-in to land on time.
-        start=time.monotonic()
-        try:return self.connection()
-        finally:self.heartbeat['cost']=time.monotonic()-start
     def between(self):
         # A slow WAHA must not make a healthy relay look down or hold up a sign-in code. Slow steps call this between
-        # their requests. When a check-in is due (counting the time the check itself takes) or a code look is due, verify
+        # their requests. When a check-in or a code look is due, verify
         # the link again: the check-in then reports the true state, and no code is claimed unless it is still paired.
         now=time.monotonic()
-        beat_due='attempt' in self.heartbeat and now-self.heartbeat['attempt']+self.heartbeat.get('cost',0)>=HEARTBEAT_INTERVAL+HEARTBEAT_GUARD
+        beat_due='attempt' in self.heartbeat and now-self.heartbeat['attempt']>=HEARTBEAT_INTERVAL+HEARTBEAT_GUARD
         code_due=self.cfg.get('enableCodes') is True and now-self.heartbeat.get('code_at',float('-inf'))>=WAKE_INTERVAL
         if not (beat_due or code_due):return
-        if self.verify()!='paired':raise LinkLost()
+        if self.connection()!='paired':raise LinkLost()
         if code_due:self.code_step()
     def connection(self):
         # This path reads only the private session and its own identity. It never claims jobs or reads chats.
@@ -465,14 +460,14 @@ class Relay:
     def tick_codes(self):
         if self.cfg.get('enableCodes') is not True:return 'off'
         self.settle_codes()
-        if self.verify()!='paired':return 'unavailable'
+        if self.connection()!='paired':return 'unavailable'
         self.code_pass()
         return 'ready'
     def tick(self,now=None):
         # Any previous interrupted call has an unknown external result.
         with self.db:self.db.execute("UPDATE jobs SET state='unknown' WHERE state='sending'")
         self.report()
-        state=self.verify()
+        state=self.connection()
         if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
         if self.cfg.get('enableCodes') is True:
             # Codes go first so they never wait behind reminders, history reads or receipts.
