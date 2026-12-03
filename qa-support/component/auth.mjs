@@ -729,6 +729,9 @@ await t('first Admin: only while no Admin has ever existed (active, demoted, rev
   clock=T0;sent.length=0;let h=wHost(OWNER);seedAdmin(h,'adm');
   const known=shape(await new WBrowser(h).start('owner@example.com')),unknown=shape(await new WBrowser(h).start('nobody@example.com'));
   assert.equal(known,unknown);assert.equal(sent.length,0,'not known any more: nothing sent');assert.equal(h.n('SELECT count(*) n FROM account_challenges WHERE deliver=1'),0);
+  // a code already sent to the initial email is dead the moment an Admin exists (checked again at claim time)
+  clock=T0;sent.length=0;h=wHost(OWNER);{const late=new WBrowser(h);await late.start('owner@example.com');const lateCode=codeOf(sent[0]);seedAdmin(h,'late-adm');
+    assert.equal((await late.verify(lateCode)).status,401);assert.equal(admins(h),1);assert.equal(h.n('SELECT count(*) n FROM account_members WHERE owner_bootstrap=1'),0);assert.equal(h.n('SELECT count(*) n FROM account_sessions'),0);assert.equal(h.n("SELECT count(*) n FROM account_contacts WHERE value='owner@example.com'"),0)}
   // a bootstrapped owner who was later revoked still counts, and cannot come back by the same door
   sent.length=0;h=wHost(OWNER);let o=await claimOwner(h);assert.equal((await o.b.verify(o.code)).status,200);
   const ownerId=h.sql.prepare('SELECT id FROM account_members WHERE owner_bootstrap=1').get().id;
