@@ -324,7 +324,9 @@ await t('whatever leaves a doubt that something was sent keeps the place in the 
 await t('a clear refusal gives everything back, unless the request was cancelled or the session ended meanwhile', async () => {
   for (const mode of ['400', '401', '403', '422', '429']) {
     clock = T0; mail = []; mailMode = 'ok'; const h = makeHost(), b = await proof(await h.as('ava')), before = h.world(); mailMode = mode;
-    expect(await start(b), 503, 'email_unavailable'); assert.equal(h.world(), before, mode); mailMode = 'ok'; expect(await start(b), 201);
+    expect(await start(b), 503, 'email_unavailable'); assert.equal(h.world(), before, mode);
+    const at = h.proofOf(b); clock += MIN; expect(await start(b), 503); assert.deepEqual(h.proofOf(b), at, 'the code keeps its age'); mailMode = 'ok'; expect(await start(b), 201);
+    assert.equal(new Set(notices().map(m => m.key)).size, notices().length, 'another request, another key');
   }
   const ends = {
     cancel: async (h, b) => expect(await b.twin().call(R + '/cancel', {}), 200),
@@ -527,6 +529,13 @@ await t('the second notice goes to everyone told at the start and everyone due a
   // A refused completion leaves the list as it was.
   clock = T0; h = makeHost(); b = await opened(h); const list = h.row().notice_to; assert.deepEqual(JSON.parse(list).sort(), everyone); h.person('new', 'admin'); await ready(h, b); expect(await complete(b, '000001'), 401); assert.equal(h.row().notice_to, list);
 });
+await t('the second notice is counted once, for the request it is about, and the lost address gets the text without a name', async () => {
+  const h = makeHost(), b = await opened(h, 'email'), other = await opened(h, 'phone', 'ben'), n = () => h.n("SELECT count n FROM account_send_counts WHERE scope='site:email' AND bucket=?", Math.floor(DUE / DAY) * DAY) || 0;
+  await ready(h, b, 'email'); let was = n();
+  h.before = {match: /SET state='completed'/, run: () => h.sql.prepare('UPDATE account_sessions SET recovery_at=NULL WHERE id=?').run(b.sessionId)}; expect(await complete(b), 403, 'recovery_code_required'); assert.equal(n(), was, 'a refused completion counts nothing');
+  clock += 2 * MIN; h.sql.prepare("UPDATE account_sessions SET recovery_at=?,recovery_kind='phone' WHERE id=?").run(clock, b.sessionId); mail = []; expect(await complete(b), 200); assert.equal(n(), was + 3); assert.equal(h.rows(), 2);
+  for (const m of notices()[0].body) (m.to[0] === 'ava@example.com' ? assert.doesNotMatch : assert.match)(m.text, / ava /);
+});
 await t('an idempotency key is never used with another body', async () => {
   const h = makeHost(), b = await opened(h); await ready(h, b); mail = []; mailMode = '500'; expect(await complete(b), 200);
   h.env.FIELD_EMAIL_FROM = 'y <y@example.invalid>'; clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env)); h.env.FIELD_EMAIL_FROM = 'x <x@example.invalid>'; clock += 15 * MIN; await assert.rejects(W.authCleanup(h.env));
@@ -541,7 +550,8 @@ await t('the minute job says failed while a second notice is unsent, and logs no
     delete h.env.FIELD_EMAIL_API_KEY; clock += 15 * MIN; assert.equal(await tick(h), 'failed'); h.env.FIELD_EMAIL_API_KEY = 'fake-'.padEnd(20, 'k');
     mailMode = 'ok'; assert.equal(await tick(h), 'ok'); assert.equal(notices().length, 4); assert.equal(await tick(h), 'ok'); assert.equal(h.rows(), 0);
     // Never tried (the reply's own attempt was lost, or email is not configured).
-    clock = T0; const g = makeHost(), c = await opened(g); await ready(g, c); delete g.env.FIELD_EMAIL_API_KEY; expect(await complete(c), 200); assert.equal(await tick(g), 'failed'); g.env.FIELD_EMAIL_API_KEY = 'fake-'.padEnd(20, 'k'); assert.equal(await tick(g), 'ok');
+    clock = T0; const g = makeHost(), c = await opened(g); await ready(g, c); delete g.env.FIELD_EMAIL_API_KEY; expect(await complete(c), 200); assert.equal(await tick(g), 'failed'); g.env.FIELD_EMAIL_API_KEY = 'fake-'.padEnd(20, 'k'); mail = []; assert.equal(await tick(g), 'ok'); assert.equal(notices().length, 1);
+    clock += HOUR; g.before = {match: /FROM account_recoveries WHERE state='completed' AND notice_sent_at IS NULL AND \(/, run: () => { throw new Error('gone'); }}; assert.equal(await tick(g), 'failed'); assert.equal(await tick(g), 'ok');
   } finally { Object.assign(console, old); }
   assert.doesNotMatch(lines.join(), /@|614|recover/i);
 });
