@@ -584,6 +584,10 @@ await t('a completion notice refused as a batch goes one by one; one bad address
   // Refused in the job's own run: that run says failed, the next does not.
   clock = T0; mail = []; onMail = null; const k = makeHost(), d = await opened(k); await ready(k, d); answers(500); expect(await complete(d), 200); answers(422, {'cid@example.com': 400}); clock += 15 * MIN;
   await assert.rejects(W.authCleanup(k.env)); assert.notEqual(k.row().notice_sent_at, null); await W.authCleanup(k.env); assert.equal(k.rows(), 0);
+  // No run for a week: the refused address is still reported, as the record goes.
+  clock = T0; mail = []; onMail = null; const u = makeHost(), v = await opened(u); await ready(u, v); answers(422, {'cid@example.com': 422}); expect(await complete(v), 200); clock = DUE + 7 * DAY; await assert.rejects(W.authCleanup(u.env)); await W.authCleanup(u.env); assert.equal(u.rows(), 0);
+  // A failing delete is reported.
+  u.before = {match: /DELETE FROM account_recoveries/, run: () => { throw new Error('gone'); }}; await assert.rejects(W.authCleanup(u.env)); await W.authCleanup(u.env);
   // Two runs at once: one report.
   clock = T0; mail = []; onMail = null; const z = makeHost(), y = await opened(z); await ready(z, y); answers(422, {'cid@example.com': 422}); expect(await complete(y), 200); z.yield = true;
   const out = await Promise.allSettled([1, 2, 3].map(() => W.authCleanup(z.env))); assert.equal(out.filter(o => o.status === 'rejected').length, 1);
