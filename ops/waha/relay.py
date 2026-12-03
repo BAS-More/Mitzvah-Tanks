@@ -63,6 +63,13 @@ class HttpFailure(Exception):
         super().__init__('HTTP '+str(status))
 
 
+RELAY_ERRORS=(OSError,ValueError,HttpFailure,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error)
+
+
+def failure_name(err):
+    return 'HTTP '+str(err.status) if isinstance(err,HttpFailure) else type(err).__name__
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
@@ -423,7 +430,10 @@ class Relay:
         if state!='paired':return 'waiting-for-pairing' if state=='unpaired' else 'unavailable'
         if self.cfg.get('enableCodes') is True:
             # Codes go first so they never wait behind reminders, history reads or receipts.
-            self.settle_codes();self.code_pass()
+            try:self.settle_codes();self.code_pass()
+            except RELAY_ERRORS as err:
+                # A failing code step must never stop reminders, events or receipts. Class name only: no code, phone or token.
+                print('Code step failed ('+failure_name(err)+')',file=sys.stderr,flush=True)
         self.collect(int(time.time()) if now is None else now)
         self.flush()
         self.receipts()
@@ -461,9 +471,9 @@ def main():
                 if full or cfg.get('enableCodes'):
                     result=r.tick() if full else r.tick_codes()
                     if a.once:print(result,flush=True)
-            except (OSError,ValueError,HttpFailure,KeyError,TypeError,AttributeError,http.client.HTTPException,sqlite3.Error) as err:
+            except RELAY_ERRORS as err:
                 # No raw receipt, URL, credential, message, recipient or QR enters logs.
-                cls='HTTP '+str(err.status) if isinstance(err,HttpFailure) else type(err).__name__
+                cls=failure_name(err)
                 print('Relay unavailable ('+cls+')',file=sys.stderr,flush=True)
                 if a.once:raise SystemExit(1)
             if a.once:break

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -456,6 +457,40 @@ class CodeTests(unittest.TestCase):
         cfg=read_config(self.dir)
         self.assertEqual(worker_headers(cfg,'codeToken'),{'Authorization':'Bearer '+CODE_TOKEN,'OAI-Sites-Authorization':'Bearer '+'s'*40})
         self.assertEqual(worker_headers(cfg)['Authorization'],'Bearer '+'r'*40)
+    def test_failing_code_claim_never_stops_reminders_events_or_receipts(self):
+        failures=[HttpFailure(500),HttpFailure(401),HttpFailure(404),TimeoutError(),json.JSONDecodeError('bad','x',0),OSError(),
+                  sqlite3.OperationalError()]
+        for n,failure in enumerate(failures):
+            with self.subTest(failure=type(failure).__name__+str(n)):
+                self.setUp();self.local.lid_only=True
+                self.codes.jobs=[code_job(0)]
+                err=io.StringIO()
+                with patch.object(self.codes,'request',side_effect=failure),contextlib.redirect_stderr(err):
+                    self.relay.tick(1700000000)
+                    self.local.messages=[{'id':'msg1','from':'555@lid','fromMe':False,'timestamp':1700000010,'body':'ACK','replyTo':{'id':'ABCD'}}]
+                    self.relay.tick(1700000015);self.relay.tick(1700000030)
+                self.assertEqual([m['text'] for m in self.local.sent],['Synthetic pickup: 09:00'])
+                self.assertEqual([e.get('type') for e in self.remote.events],['message','ack'])
+                self.assertIn('Code step failed ('+('HTTP '+str(failure.status) if isinstance(failure,HttpFailure) else type(failure).__name__)+')',err.getvalue())
+                for secret in (CODE_TOKEN,PHONE,'482915','r'*8):self.assertNotIn(secret,err.getvalue())
+                self.tearDown()
+        self.setUp()
+    def test_code_send_failures_do_not_stop_reminders_or_resend(self):
+        for failure in (HttpFailure(500),TimeoutError(),HttpFailure(429),ValueError()):
+            self.setUp();self.codes.jobs=[code_job(0),code_job(1,'111111')]
+            original=self.local.request
+            def request(path,data=None,accept='application/json',original=original,failure=failure):
+                if path=='/api/sendText' and data['text']!='Synthetic pickup: 09:00':raise failure
+                return original(path,data,accept)
+            err=io.StringIO()
+            with patch.object(self.local,'request',side_effect=request),contextlib.redirect_stderr(err):
+                self.relay.tick(1700000000);self.relay.tick(1700000015)
+            texts=[m['text'] for m in self.local.sent]
+            self.assertEqual(texts,['Synthetic pickup: 09:00'])
+            self.assertEqual(self.db.execute('SELECT COUNT(*) FROM codes').fetchone()[0],2)
+            for secret in ('482915','111111',PHONE,CODE_TOKEN):self.assertNotIn(secret,err.getvalue())
+            self.tearDown()
+        self.setUp()
     def test_init_leaves_codes_off_with_their_own_token(self):
         import host
         old=os.umask(0o077);self.addCleanup(os.umask,old)
