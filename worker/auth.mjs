@@ -116,7 +116,7 @@ export async function authOpen(env, sealed) {
 
 // ---- Code challenges and sessions -------------------------------------------------
 // Routes: POST /api/auth/start | verify | sign-out | sign-out-everywhere. Identity here
-// comes only from the session cookie, never from an oai-authenticated-* header.
+// comes only from the session cookie, never from a platform identity header.
 const authSessionCookie = '__Host-mt_session';
 const authChallengeCookie = '__Host-mt_challenge';
 const authCookieFlags = '; Path=/; Secure; HttpOnly; SameSite=Lax';

@@ -2,18 +2,21 @@
 from playwright.sync_api import sync_playwright, expect
 from pathlib import Path
 from zipfile import ZipFile
-import json, os, subprocess
+import json, os, subprocess, sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from session_fixture import cookie_headers
 app = Path(os.environ.get('MT_APP_ROOT', Path(__file__).resolve().parents[2]))
 server = subprocess.Popen(['node', str(Path(__file__).with_name('field-custody-pilot-server.mjs'))], cwd=app, stdout=subprocess.PIPE, text=True)
 try:
-    origin = server.stdout.readline().strip()
+    hello = json.loads(server.stdout.readline())
+    origin, cookies = hello['origin'], hello['cookies']
     assert origin.startswith('http://127.0.0.1:')
     with sync_playwright() as pw:
         b = pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'), args=['--disable-dev-shm-usage'])
         errors = []
 
         def view(person, role, shift):
-            ctx = b.new_context(extra_http_headers={'oai-authenticated-user-id': person, 'oai-authenticated-user-full-name': person, 'oai-authenticated-user-email': person + '@example.invalid'}, accept_downloads=True)
+            ctx = b.new_context(extra_http_headers=cookie_headers(cookies[person]), accept_downloads=True)
             ctx.route('**/*', lambda r: r.continue_() if r.request.url.startswith(origin + '/') else r.abort())
             page = ctx.new_page()
             page.on('pageerror', lambda e: errors.append(str(e)))

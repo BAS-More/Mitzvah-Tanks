@@ -1,10 +1,11 @@
-// Integration-test host. Only two fixed fixture identities and two ephemeral loopback TLS ports.
+// Integration-test host. Only fixed fixture members, each with a real session, and two ephemeral loopback TLS ports.
 import https from 'node:https';
 import {readFileSync, existsSync, unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import staff from '../../dist/server/index.js';
 import relay from '../../dist/wa-relay/index.mjs';
+import {memberCookie} from '../session-fixture.mjs';
 
 const dir=process.argv[2];
 const file=name=>join(dir,name);
@@ -51,9 +52,9 @@ async function host(worker,kind){
     try{
       const parts=[];for await(const chunk of req)parts.push(chunk);
       const buffer=Buffer.concat(parts), headers=new Headers(req.headers);
-      headers.delete('oai-authenticated-user-id');
+      headers.delete('cookie');
       if(kind==='staff'&&Object.hasOwn(configuration.sessions,headers.get('authorization'))){
-        headers.set('oai-authenticated-user-id',configuration.sessions[headers.get('authorization')]);
+        headers.set('cookie',await memberCookie(sql,configuration.sessions[headers.get('authorization')]));
         headers.delete('authorization');
       }
       const result=await worker.fetch(new Request(origin+req.url,{method:req.method,headers,body:buffer.length?buffer:undefined}),env);

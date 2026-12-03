@@ -113,7 +113,30 @@ const loopback = new Set(['127.0.0.1', '::1', 'localhost']);
 const host = option('--host', localAdmin ? '127.0.0.1' : '0.0.0.0');
 const port = Number(option('--port', process.env.PORT || 5173));
 if (localAdmin && !loopback.has(host)) throw new Error('--local-admin-fixture requires a loopback host');
-const env = localAdmin ? { DB, FIELD_INITIAL_ADMIN_ID: 'local-preview-admin' } : { DB };
+const env = { DB };
+
+// The local fixture only. It is the one place that turns the header x-preview-member into a session:
+// the header names a member id, and the preview mints a real session cookie for that member and
+// sends the request on with it. The Worker itself never reads the header. Without the fixture flag
+// the header is left alone, so the Worker treats the request as anonymous.
+//   x-preview-member: <id>   that member (a member who is not active gets no session: 401)
+//   x-preview-member:        empty, anonymous
+//   header absent            the local preview Admin, unless the request already carries a session cookie
+// MT_PREVIEW_MEMBERS (JSON array) seeds more members: {id, name, email, role, positionId?, status?}.
+const previewAdminId = '00000000-0000-4000-8000-000000000001';
+const previewCookies = new Map();
+let previewSession = async () => null;
+if (localAdmin) {
+  const { seedMember, sessionCookie } = await import('../qa-support/session-fixture.mjs');
+  seedMember(sqlite, { id: previewAdminId, subject: 'local-preview-admin', name: 'Local preview admin', email: 'owner@example.invalid', role: 'admin' });
+  for (const member of JSON.parse(process.env.MT_PREVIEW_MEMBERS || '[]')) seedMember(sqlite, member);
+  previewSession = async id => {
+    if (!previewCookies.has(id)) {
+      try { previewCookies.set(id, await sessionCookie(sqlite, id)); } catch { previewCookies.set(id, null); }
+    }
+    return previewCookies.get(id);
+  };
+}
 
 // Public configuration only. Provider credentials never flow into a local fixture.
 for (const key of ['FIELD_COMMUNITY_NAME','FIELD_TIME_ZONE','FIELD_CURRENCY','FIELD_LOCALE','FIELD_RETURN_CUTOFF','FIELD_VISITOR_ORIGIN']){
@@ -132,10 +155,11 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(403).end('The local Admin fixture requires a direct loopback connection.');
         return;
       }
-      if (!headers.has('oai-authenticated-user-id')) {
-        headers.set('oai-authenticated-user-id', env.FIELD_INITIAL_ADMIN_ID);
-        headers.set('oai-authenticated-user-full-name', 'Local preview admin');
-        headers.set('oai-authenticated-user-email', 'admin@example.invalid');
+      const asked = headers.get('x-preview-member');
+      headers.delete('x-preview-member');
+      if (asked !== null || !/(^|;\s*)__Host-mt_session=/.test(headers.get('cookie') || '')) {
+        const cookie = asked === '' ? null : await previewSession(asked ?? previewAdminId);
+        if (cookie) headers.set('cookie', cookie); else headers.delete('cookie');
       }
     }
 

@@ -243,7 +243,7 @@ async function fmApplyDecision(env,actor,target,body,isClaim,request) {
       const attached=await fmGet(db,body.receiptId);
       if(!attached || attached.owner_id!==actor.id || attached.expense_id!==target.id || attached.kind!=='receipt'|| !attached.completed_at)return fmBad();
       actual=body.actualCents;receipt=body.receiptId;
-      const mapped=rbMember(request,env);
+      const mapped=await rbMember(request,env);
       if(mapped?.personId && env.BUCKET && positionAllows(actor,'repayment','read',{ownerId:actor.id,assignedIds:[actor.id],tankScoped:false})){
         const url=new URL('/api/reimbursement-profile',request.url);url.searchParams.set('person',mapped.personId);
         const response=await reimbursementProfileRequest(new Request(url,{headers:request.headers}),env);
@@ -319,14 +319,14 @@ export async function fieldMediaRequest(req,env,member) {
   if(!parts.length && req.method==='GET')return fmList(env,actor,url.searchParams.get('shiftId'));
   if(parts.length===1 && parts[0]==='expenses' && req.method==='POST')return fmClaimRequest(env,actor,(await accountBody(req))||{});
   if(parts.length===1 && parts[0]==='profile' && ['GET','PUT'].includes(req.method)){
-    const mapping=rbMember(req,env);if(!mapping?.personId || !positionAllows(actor,'repayment',req.method==='GET'?'read':'write',{ownerId:actor.id,assignedIds:[actor.id],tankScoped:false}))return req.method==='GET'?json({mode:'unavailable'}):fmDenied();
+    const mapping=await rbMember(req,env);if(!mapping?.personId || !positionAllows(actor,'repayment',req.method==='GET'?'read':'write',{ownerId:actor.id,assignedIds:[actor.id],tankScoped:false}))return req.method==='GET'?json({mode:'unavailable'}):fmDenied();
     const endpoint=new URL('/api/reimbursement-profile',req.url);endpoint.searchParams.set('person',mapping.personId);
     let payload;
     if(req.method==='PUT'){const body=await accountBody(req);if(!body)return fmBad();payload=JSON.stringify(body);}
     return reimbursementProfileRequest(new Request(endpoint,{method:req.method,headers:req.headers,body:payload}),env);
   }
   if(parts.length===3 && parts[0]==='expenses' && parts[2]==='payee' && req.method==='GET') {
-    const c=await fmExpense(env.DB,parts[1]),viewer=rbMember(req,env);
+    const c=await fmExpense(env.DB,parts[1]),viewer=await rbMember(req,env);
     if(!c?.profile_ref || !viewer?.personId || !['approved','paid'].includes(c.status))return fmDenied();
     const rights=await fmExpenseRights(env,actor,c);
     if(!rights.pay || !viewer.finance)return fmDenied();
@@ -362,7 +362,7 @@ export async function fieldMediaRequest(req,env,member) {
 // The static identity mapping grants access to a private namespace, while the
 // current position determines whether the member may still use it.
 async function fieldReimbursementRequest(req,env,member) {
-  const linked=rbMember(req,env),url=new URL(req.url),person=url.searchParams.get('person'),ref=url.searchParams.get('ref');
+  const linked=await rbMember(req,env),url=new URL(req.url),person=url.searchParams.get('person'),ref=url.searchParams.get('ref');
   if(!linked || (!ref && req.method==='GET' && person!==linked.personId))
     return reimbursementProfileRequest(req,env); // existing unlinked GET returns a redacted practice mode
   if(person===linked.personId) {

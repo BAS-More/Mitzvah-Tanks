@@ -2,11 +2,14 @@
 import os
 from playwright.sync_api import expect, sync_playwright
 from field_fleet import setup_members
-from harness import server, fixture
+from harness import server, fixture, roster
+
+
+UI_ROLES={'ari':'organiser','daniel':'driver','eli':'driver','mendel':'bochur'}
 
 
 def walk(origin, req):
-    members=setup_members(req,{'ari':'organiser','daniel':'driver','eli':'driver','mendel':'bochur'})
+    members=setup_members(req,UI_ROLES)
     errors=[]
     with sync_playwright() as api:
         browser=api.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),headless=True,
@@ -101,4 +104,4 @@ def walk(origin, req):
 
 
 if __name__=='__main__':
-    with server(True) as (origin,req):walk(origin,req)
+    with server(True, members=roster(UI_ROLES)) as (origin,req):walk(origin,req)

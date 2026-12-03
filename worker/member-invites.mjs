@@ -1,5 +1,6 @@
-// The signed-in Sites subject owns the resulting membership. A link is
-// single-use and also requires the invited address from the trusted identity.
+// Preview and redeem need a session, so for now only an existing member can reach them; a new person
+// gets 401 until the invite redemption task rebuilds this path. A link is single-use and also
+// requires the invited address to match the signed-in member.
 const inviteLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const inviteColumns = 'id,email,name,role,position_id AS positionId,status,created_at AS createdAt,expires_at AS expiresAt';
 const inviteAdmin = "EXISTS (SELECT 1 FROM account_members WHERE id=? AND status='active' AND role='admin' AND COALESCE(position_id,role)='admin')";
@@ -105,11 +106,11 @@ export async function memberInviteRequest(req,env) {
   const collection=path==='/api/invites', redeem=path==='/api/invites/redeem', preview=path==='/api/invites/preview';
   if(!collection&&!redeem&&!preview&&!revoke)return json({error:'not_found'},404);
   if(req.method!=='GET' && crossOrigin(req))return json({error:'origin_mismatch'},403);
-  const identity=accountIdentity(req);
-  if(!identity)return json({error:'unauthenticated'},401);
   if(!env.DB)return json({error:'account_store_unavailable'},503);
   const now=new Date().toISOString();
   try {
+    const identity=await accountIdentity(req,env);
+    if(!identity)return json({error:'unauthenticated'},401);
     if(preview||redeem)return req.method==='POST'?await inviteRecipient(req,env,identity,now,preview):json({error:'method_not_allowed'},405,{Allow:'POST'});
     const admin=await currentAccount(req,env);
     if(admin.status!=='active'||admin.role!=='admin'||admin.positionId!=='admin')return json({error:'forbidden'},403);

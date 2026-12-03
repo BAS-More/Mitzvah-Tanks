@@ -1,11 +1,14 @@
-/* A trusted Sites identity must be explicitly linked to a participant before real bank entry is enabled.
-   REIMBURSEMENT_MEMBERS is a JSON object keyed by authenticated Sites user ID.
-   Each entry has personId and optionally finance:true. Never derive this mapping from demo state. */
-function rbMember(req,env){
-  const identity=req.headers.get('oai-authenticated-user-id');
-  if(!identity||!env.REIMBURSEMENT_MEMBERS)return null;
+/* A signed-in member must be explicitly linked to a participant before real bank entry is enabled.
+   REIMBURSEMENT_MEMBERS is a JSON object keyed by the member id shown in the Admin member list.
+   Each entry has personId and optionally finance:true. Never derive this mapping from demo state.
+   The member comes from the session cookie only. This is async: every caller must await it, because
+   an un-awaited promise is truthy. */
+async function rbMember(req,env){
+  if(!env.REIMBURSEMENT_MEMBERS)return null;
+  const session=await authSession(req,env);
+  if(!session)return null;
   const members=JSON.parse(env.REIMBURSEMENT_MEMBERS);
-  return Object.hasOwn(members,identity)?members[identity]:null;
+  return Object.hasOwn(members,session.memberId)?members[session.memberId]:null;
 }
 function rbPrivateSummary(record){
   return {method:record.method,profileRef:record.ref,practice:false,
@@ -16,7 +19,7 @@ async function reimbursementProfileRequest(req,env){
     const url=new URL(req.url), person=url.searchParams.get('person')||'';
     if(!/^[a-zA-Z0-9_-]{1,80}$/.test(person))return json({error:'invalid_person'},400);
     if(crossOrigin(req))return json({error:'origin_mismatch'},403);
-    const member=rbMember(req,env), own=member?.personId===person;
+    const member=await rbMember(req,env), own=member?.personId===person;
     const prefix='private-repayments/'+person+'/', pointerKey=prefix+'current';
     const ref=url.searchParams.get('ref');
     if(req.method==='GET'&&ref){

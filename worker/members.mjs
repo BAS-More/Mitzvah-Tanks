@@ -1,5 +1,6 @@
-// Sites supplies the per-Site subject at its authenticated edge. Only this
-// subject, never an email, sample participant or role in a request, is trusted.
+// Identity comes only from the app's own session cookie (see authSession in auth.mjs). No request
+// header, whatever its name, says who the caller is. The member's status is read on every request,
+// so a revoked member is refused at once.
 const accountRoles = ['admin', 'organiser', 'driver', 'bochur'];
 const accountPublicFields = `id, COALESCE(NULLIF(profile_name,''),name) AS name, email, status, role, version,
   CASE WHEN status='active' THEN COALESCE(position_id,role) END AS positionId,
@@ -7,40 +8,22 @@ const accountPublicFields = `id, COALESCE(NULLIF(profile_name,''),name) AS name,
     SELECT pos.name FROM account_positions pos WHERE pos.id=COALESCE(account_members.position_id,account_members.role)
   ) END AS positionName`;
 
-function accountIdentity(request) {
-  const subject = request.headers.get('oai-authenticated-user-id');
-  if (!subject || !subject.trim()) return null;
-  const email = (request.headers.get('oai-authenticated-user-email') || '').trim().slice(0,320);
-  let name = request.headers.get('oai-authenticated-user-full-name') || '';
-  if (name && request.headers.get('oai-authenticated-user-full-name-encoding') === 'percent-encoded-utf-8') {
-    try { name = decodeURIComponent(name); } catch { name = ''; }
-  }
-  return {subject, email, name:name.trim().slice(0,160) || email || 'Participant'};
+// {subject, email, name, memberId, checkedAt} for the member whose live session the request carries,
+// else null. `subject` is the member's stored subject, so receipt ownership does not change.
+async function accountIdentity(request, env) {
+  const session = await authSession(request, env);
+  if (!session) return null;
+  const row = await env.DB.prepare("SELECT subject, email, COALESCE(NULLIF(profile_name,''),name) AS name FROM account_members WHERE id=? AND status='active'").bind(session.memberId).first();
+  if (!row) return null;
+  return {subject:row.subject, email:row.email, name:(row.name||'').trim().slice(0,160) || row.email || 'Participant', memberId:session.memberId, checkedAt:session.checkedAt};
 }
 
 export async function currentAccount(request, env) {
-  const identity = accountIdentity(request);
+  const identity = await accountIdentity(request, env);
   if (!identity) return null;
-  const db = env.DB;
-  const lookup = db.prepare('SELECT '+accountPublicFields+' FROM account_members WHERE subject=?').bind(identity.subject);
-  let member = await lookup.first();
-  if (identity.subject === env.FIELD_INITIAL_ADMIN_ID && (!member || member.status==='pending')) {
-    // The marker survives all role changes and revocations. The single statement
-    // can also claim a pre-existing, still-pending row for the bound subject.
-    await db.prepare(`
-      INSERT INTO account_members(id,subject,name,email,status,role,version,owner_bootstrap)
-      SELECT ?,?,?,?,'active','admin',1,1
-      WHERE NOT EXISTS (
-        SELECT 1 FROM account_members WHERE owner_bootstrap=1 OR (role='admin' AND status='active')
-      )
-      ON CONFLICT(subject) DO UPDATE SET
-        name=excluded.name,email=excluded.email,status='active',role='admin',
-        version=account_members.version+1,owner_bootstrap=1
-      WHERE account_members.status='pending' AND account_members.owner_bootstrap=0
-    `).bind(crypto.randomUUID(),identity.subject,identity.name,identity.email).run();
-    member = await lookup.first();
-  }
-  const account={...identity,...(member || {id:null,status:'unassigned',role:null,version:0,positionId:null,positionName:null})};
+  const member = await env.DB.prepare('SELECT '+accountPublicFields+' FROM account_members WHERE id=?').bind(identity.memberId).first();
+  if (!member) return null;
+  const account={subject:identity.subject,...member,name:member.name||identity.name};
   if(account.status==='active') {
     const position=await resolveAccountPosition(env,account.positionId);
     if(!position||position.baseRole!==account.role)throw Error('Invalid member position');
@@ -63,29 +46,15 @@ export async function accountRequest(req, env) {
   const path = new URL(req.url).pathname;
   const item = /^\/api\/account\/members\/([a-f\d-]{36})$/.exec(path);
   const members = path==='/api/account/members';
-  if (!members && !item && path!=='/api/account/session' && path!=='/api/account/request') return json({error:'not_found'},404);
+  if (!members && !item && path!=='/api/account/session') return json({error:'not_found'},404);
   if (req.method!=='GET' && crossOrigin(req)) return json({error:'origin_mismatch'},403);
-  if (!accountIdentity(req)) return json({error:'unauthenticated'},401);
   if (!env.DB) return json({error:'account_store_unavailable'},503);
   try {
     const actor = await currentAccount(req,env);
+    if (!actor) return json({error:'unauthenticated'},401);
     if (path==='/api/account/session') {
       if (req.method!=='GET') return json({error:'method_not_allowed'},405,{Allow:'GET'});
       return json({account:actor});
-    }
-    if (path==='/api/account/request') {
-      if (req.method!=='POST') return json({error:'method_not_allowed'},405,{Allow:'POST'});
-      const body = await accountBody(req,true);
-      if (!body || Object.keys(body).length) return json({error:'invalid_request'},400);
-      if (actor.status==='revoked') return json({error:'access_revoked'},403);
-      if (actor.status!=='unassigned') return json({account:actor});
-      await env.DB.prepare(`
-        INSERT INTO account_members(id,subject,name,email,status,role,version)
-        VALUES(?,?,?,?,'pending',NULL,1)
-        ON CONFLICT(subject) DO NOTHING
-      `).bind(crypto.randomUUID(),actor.subject,actor.name,actor.email).run();
-      const fresh=await currentAccount(req,env);
-      return fresh.status==='revoked' ? json({error:'access_revoked'},403) : json({account:fresh});
     }
     if (actor.status!=='active' || actor.role!=='admin' || actor.positionId!=='admin') return json({error:'forbidden'},403);
     const activeAdmin = "EXISTS (SELECT 1 FROM account_members AS actor WHERE actor.id=? AND actor.status='active' AND actor.role='admin' AND (actor.position_id IS NULL OR actor.position_id='admin'))";
