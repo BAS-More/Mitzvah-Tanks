@@ -318,6 +318,7 @@ with sync_playwright() as pw:
    if uri=='/api/auth/verify':
     if r.request.post_data_json['code']=='123456':st['session']=True;r.fulfill(json={'signedIn':True});return
     r.fulfill(status=401,json={'error':'wrong_or_expired_code'});return
+   if uri=='/api/auth/check/start' and st.get('limit'):r.fulfill(status=429,json={'error':'too_many_requests','retryAt':'2026-12-31T22:00:00.000Z'});return
    if uri=='/api/auth/check/start':r.fulfill(status=202,json={'sent':True,'kind':'email'});return
    if uri=='/api/auth/check/verify':
     if r.request.post_data_json['code']=='654321':st['checked']=True;r.fulfill(json={'checked':True});return
@@ -346,9 +347,11 @@ with sync_playwright() as pw:
    if uri=='/api/invites/redeem':r.fulfill(status=401,json={'error':'unauthenticated'});return
    if uri=='/api/invites' and method=='GET':r.fulfill(json={'invites':list(st['invites'])});return
    if uri=='/api/invites':
-    body=r.request.post_data_json;st['created']+=1
+    body=r.request.post_data_json
+    if st.get('wa')=='off':r.fulfill(status=503,json={'error':'whatsapp_unavailable'});return
+    st['created']+=1
     item={'id':'i%d'%st['created'],'email':body.get('email'),'phone':('61'+body['phone'].replace(' ','')[1:]) if body.get('phone') else None,'name':body.get('name',''),'role':body['role'],'positionId':body['positionId'],'status':'pending','expiresAt':'2026-12-31T22:00:00.000Z'}
-    st['invites'].insert(0,item);r.fulfill(status=201,json={'invite':item,'token':'c'*43});return
+    st['invites'].insert(0,item);r.fulfill(status=201,json={'invite':item,'token':'c'*43,**({'warning':'whatsapp_unreachable'} if st.get('wa')=='stale' else {})});return
    if uri.startswith('/api/invites/') and uri.endswith('/revoke'):
     for i in st['invites']:
      if i['id']==uri.split('/')[3]:i['status']='revoked'
@@ -406,7 +409,10 @@ with sync_playwright() as pw:
   shot('1-focus-count')
   # -- a cancelled extra check hands focus back; resend inside the check keeps focus in the dialog
   row.get_by_role('combobox').select_option('organiser');row.locator('[data-save-member]').click()
-  dlg=pg.locator('#check-dialog');expect(dlg).to_be_visible();pg.clock.run_for(61000)
+  dlg=pg.locator('#check-dialog');expect(dlg).to_be_visible()
+  ck('L1 a sent check says so',dlg.get_by_text('We are sending one').count()==1);pg.clock.run_for(61000)
+  st['limit']=True;dlg.get_by_role('button',name='Send a new code').click();expect(dlg.get_by_text('No new code was sent: too many codes were asked for. Try again at ')).to_be_visible()
+  ck('L1 a refused check gives the time and does not say a code is being sent',dlg.get_by_text('We are sending').count()==0 and 'Melbourne' in dlg.inner_text(),dlg.inner_text());st['limit']=False;pg.clock.run_for(61000)
   dlg.get_by_role('button',name='Send a new code').click();expect(dlg.get_by_role('button',name='Send a new code')).to_be_disabled()
   ck('M1 focus stays in the check after Send a new code',focus_is('input[code]')[0],act())
   dlg.get_by_role('button',name='Cancel').click();expect(dlg).to_have_count(0)
@@ -457,7 +463,9 @@ with sync_playwright() as pw:
   ck('M8 Remove names the recipient',pg.get_by_role('button',name='Remove recipient 2').count()==1,[x.get_attribute('aria-label') for x in pg.locator('[data-remove-invite-row]').all()])
   pg.locator('[data-remove-invite-row]').first.click()
   r1=pg.locator('[data-invite-row]').first;r1.get_by_label('Phone').fill('0412 345 678');r1.get_by_label('Name (optional)').fill('Phone Person');r1.get_by_label('Position').select_option('driver')
+  st['wa']='off';pg.get_by_role('button',name='Create invitation links').click();expect(pg.get_by_text('WhatsApp codes are not set up, so a phone number alone cannot be used')).to_be_visible();st['wa']='stale'
   pg.get_by_role('button',name='Create invitation links').click();expect(pg.locator('[data-invite-id]')).to_have_count(1)
+  ck('L2 an unreachable relay is warned about',pg.locator('#invite-status').inner_text().find('WhatsApp codes cannot be sent right now, so Phone Person')>0,pg.locator('#invite-status').inner_text());st['wa']=''
   ck('M1 focus goes back to Create invitation links, and the status is a live region that is not focused',focus_is('button Create invitation links')[0] and pg.locator('#invite-status').get_attribute('tabindex') is None and pg.locator('#invite-status').get_attribute('role')=='status',(act(),pg.locator('#invite-status').get_attribute('tabindex')))
   r1=pg.locator('[data-invite-row]').first;r1.get_by_label('Email').fill('only@example.invalid');r1.get_by_label('Name (optional)').fill('Email Person');r1.get_by_label('Position').select_option('driver')
   pg.get_by_role('button',name='Create invitation links').click();expect(pg.locator('[data-invite-id]')).to_have_count(2);shot('4-invites')

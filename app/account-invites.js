@@ -51,6 +51,7 @@ function accountInviteError(err) {
     invalid_phone: 'Enter a valid phone number (04… or starting with +).',
     contact_required: 'Enter a phone number, an email address, or both.',
     both_contacts_required: 'Admin positions need both a phone number and an email address.',
+    whatsapp_unavailable: 'WhatsApp codes are not set up, so a phone number alone cannot be used to sign in. Add an email address and try again.',
     check_required: 'The extra check was not completed. Nothing was created.',
     invite_store_unavailable: 'Invitations are unavailable right now. Try again later.',
     account_store_unavailable: 'Invitations are unavailable right now. Try again later.',
@@ -210,7 +211,7 @@ async function inviteCreateLinks(form) {
   const sender=account.id;
   const batch=inviteRows.slice();
   for (const el of form.elements) el.disabled=true;
-  let created=0;
+  let created=0,warned=[];
   try {
     for (const row of batch) {
       if (!isInviteAdminPage() || sender!==account.id || revision!==inviteAdminRevision) break;
@@ -228,6 +229,7 @@ async function inviteCreateLinks(form) {
         accountInviteUrls.set(invite.id,url.href);
         inviteHistory.unshift(invite);
         inviteRows=inviteRows.filter(r=>r.key!==row.key);
+        if (result.warning==='whatsapp_unreachable') warned.push(invite.name || inviteContacts(invite) || 'one recipient');
         created++;
       } catch(err) {
         row.error=accountInviteError(err);
@@ -240,7 +242,7 @@ async function inviteCreateLinks(form) {
       if (!inviteRows.length) inviteRows=[accountNewInviteRow()];
       inviteRenderRows(); inviteRenderHistory();
       for (const el of form.elements) el.disabled=false;
-      inviteStatus(created ? created+' invitation '+(created===1?'link is':'links are')+' ready below. Share each link with the matching person before leaving this tab.' : 'Review the recipients below.');
+      inviteStatus(created ? created+' invitation '+(created===1?'link is':'links are')+' ready below. Share each link with the matching person before leaving this tab.'+(warned.length?' Warning: WhatsApp codes cannot be sent right now, so '+warned.join(', ')+' cannot use a phone-only link until they work again.':'') : 'Review the recipients below.');
       back(form.querySelector('[type="submit"]'));
     }
   }
