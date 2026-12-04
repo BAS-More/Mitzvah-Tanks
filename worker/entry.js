@@ -28,6 +28,8 @@ async fetch(req, env, ctx) {
       await authAdminNeedsContacts(req,env)) return json({error:'contacts_required'},403);
     if (path === '/api/auth' || path.startsWith('/api/auth/')) return await authRequest(req,env,ctx);
     if (path === '/api/v1/jobs/tick') return await fieldJobRequest(req,env);
+    if (path === '/api/v1/backup') return await backupRequest(req,env);
+    if (path === '/api/v1/restore/object' || path === '/api/v1/restore/database') return await restoreRequest(req,env);
     if (path === '/api/linked-device/relay') return await fieldWARelayRequest(req,env);
     if (path === '/api/v1/health' || path === '/api/v1/community') return fieldCommunityRequest(req,env);
     if (path.startsWith('/visit/')) return fieldVisitorRequest(req,env);

@@ -1,0 +1,49 @@
+"""Backup to a folder and restore into an empty site, with the real tool and the built Worker (npm run build first). Made-up records, loopback only."""
+import base64, json, os, secrets, shutil, subprocess, sys, tempfile, urllib.request
+from pathlib import Path
+root = Path(__file__).resolve().parents[2]; sys.path.insert(0, str(root / 'ops/backup'))
+import backup as B, datetime as dt
+TOOL = root / 'ops/backup/backup.py'; TOKEN, RESTORE = secrets.token_urlsafe(40), secrets.token_urlsafe(40)
+with tempfile.TemporaryDirectory() as work:
+    p = Path(work); drive = p / 'Drive folder'; drive.mkdir(); state = p / 'state'
+    def tool(*args, ok=True, token=''):
+        r = subprocess.run([sys.executable, str(TOOL), '--state', str(state), *map(str, args)], capture_output=True, text=True, env={**os.environ, 'MT_BACKUP_TOKEN': token, 'MT_BACKUP_QUIET': '1', 'MT_BACKUP_WAIT': '0'})
+        assert (r.returncode == 0) == ok, r.stdout + r.stderr; assert TOKEN not in r.stdout + r.stderr and RESTORE not in r.stdout + r.stderr; return r.stdout + r.stderr
+    tool('keygen', p / 'key'); tool('keygen', p / 'key', ok=False); tool('keygen', p / 'other'); public = (p / 'key/public.txt').read_text().strip()
+    host = subprocess.Popen(['node', 'qa-support/backup-server.mjs'], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={**os.environ, 'MT_SITES': json.dumps({'source': {'FIELD_BACKUP_TOKEN': TOKEN, 'FIELD_BACKUP_PUBLIC_KEY': public}, 'target': {'FIELD_RESTORE_TOKEN': RESTORE}})})
+    try:
+        ports = dict(host.stdout.readline().split() for _ in range(2)); src, dst = ('http://127.0.0.1:' + ports[i] for i in '01')
+        get = lambda u: urllib.request.urlopen(u).read(); mode = lambda m: get(src + '/__mode/' + m)
+        assert 'not set up' in tool('run', ok=False)
+        for bad in ('http://example.invalid', 'https://example.invalid/x', 'https://u@example.invalid'): tool('init', bad, drive, ok=False, token=TOKEN)
+        tool('init', src, drive, ok=False, token='short'); tool('init', src, drive, token=TOKEN)
+        if os.name == 'nt': assert TOKEN not in (state / 'config.json').read_text() and base64.b64encode(TOKEN.encode()).decode() not in (state / 'config.json').read_text()
+        assert 'no backup' in tool('check', ok=False); tool('run'); one, = B.backups(drive); tool('check'); assert 'Not due' in tool('run', '--if-due') and len(list(drive.iterdir())) == 1
+        assert 'Good: ' in tool('verify', one, p / 'key/private.pem'); assert 'wrong key' in tool('verify', one, p / 'other/private.pem', ok=False)
+        # damage: a changed byte, a missing end, chunks swapped, and a file swapped for another one
+        raw = one.read_bytes(); items = list(B.chunks(one))
+        def made(parts):
+            f = p / 'bad.mtbackup'; f.write_bytes(B.MAGIC + b''.join(r.encode() + B.struct.pack('>IQ', i, len(d)) + d for r, i, d in parts)); return f
+        (p / 'cut.mtbackup').write_bytes(raw[:-1]); (p / 'flip.mtbackup').write_bytes(raw[:-5] + bytes([raw[-5] ^ 1]) + raw[-4:])
+        swapped = [items[0], (items[1][0], 1, items[2][2]), (items[2][0], 2, items[1][2]), *items[3:]]
+        for f in (p / 'cut.mtbackup', p / 'flip.mtbackup', made(items[:-1]), made([items[0], items[2], items[1], *items[3:]]), made(swapped), made(items[1:]), made([*items, items[-1]])): tool('verify', f, p / 'key/private.pem', ok=False) if f.name != 'bad.mtbackup' else None
+        for parts in (items[:-1], [items[0], items[2], items[1], *items[3:]], swapped, items[1:], [*items, items[-1]]): tool('verify', made(parts), p / 'key/private.pem', ok=False)
+        fake = p / 'swap'; fake.mkdir(); shutil.copy(p / 'flip.mtbackup', fake / one.name); assert 'not the file' in tool('verify', fake / one.name, p / 'key/private.pem', ok=False)
+        # a sign-in page, a redirect, constant change and a stopped folder all fail, leave no file and raise an alert; one change is retried
+        for m, says in (('login', 'unexpected'), ('redirect', 'HTTP 302'), ('changealways', 'changed')):
+            mode(m); assert says in tool('run', ok=False); assert B.backups(drive) == [one] and (state / 'ALERT.txt').exists()
+        mode(''); drive.rename(p / 'gone'); assert 'Google Drive' in tool('run', ok=False); (p / 'gone').rename(drive)
+        mode('changeonce'); tool('run'); mode(''); assert not (state / 'ALERT.txt').exists(); newest = B.backups(drive)[-1]; assert newest != one
+        # restore: refused without the token or with a damaged file, then every row and file matches, then it is closed
+        tool('restore', newest, p / 'key/private.pem', dst, ok=False, token='x' * 40); tool('restore', p / 'flip.mtbackup', p / 'key/private.pem', dst, ok=False, token=RESTORE)
+        assert not json.loads(get(dst + '/__dump'))['objects'], 'a damaged file sends nothing'
+        assert 'all matching' in tool('restore', newest, p / 'key/private.pem', dst, token=RESTORE)
+        a, b = (json.loads(get(u + '/__dump')) for u in (src, dst)); assert a['objects'] == b['objects'] and len(a['objects']) == 5
+        for name, rows in a['tables'].items(): assert b['tables'][name] == ([] if name == 'account_sessions' else rows), name
+        assert 'not_empty' in tool('restore', newest, p / 'key/private.pem', dst, ok=False, token=RESTORE)
+        # retention
+        t0 = dt.datetime(2026, 12, 4, 3, tzinfo=dt.timezone.utc); many = [Path(f'fieldbook-{t0 - dt.timedelta(hours=12 * i):%Y%m%dT%H%M%SZ}.mtbackup') for i in range(1000)]; kept = B.keep(many)
+        assert max(many) in kept and len({B.taken(x).date() for x in kept}) == len(kept) and len(kept) == 30 + 12 - len({(d.year, d.month) for d in sorted({B.taken(x).date() for x in many})[-30:]}), len(kept)
+        old = drive / 'fieldbook-20200101T000000Z.mtbackup'; old.write_bytes(b''); note = drive / 'mine.txt'; note.write_text('x'); tool('run'); assert note.exists(), 'only backups are removed'
+    finally: host.kill(); host.wait()
+print('PASS backup, damage checks, retry, alerts, retention, restore of every row and file, and restore refusal on a used site')

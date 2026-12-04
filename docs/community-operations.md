@@ -208,6 +208,24 @@ With authorised provider access, export D1 SQL to protected storage and record t
 
 Recover into fresh staging resources first. Import the SQL, restore the original object keys and their metadata, apply later migrations once if necessary, then exercise membership, a previously submitted visitor form, a private receipt and a completed walkaround as their authorised users. Check both the allowed and denied access cases. Verify object checksums and inventory before any separate traffic cutover. Preserve the previous service for rollback. D1 Time Travel is available on supported provider databases and also requires a matching private-object recovery point. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
 
+## Encrypted backup to Google Drive
+
+Tested on local sites with made-up records. NOT YET VERIFIED on ChatGPT Sites: keep real members' details out until one backup and restore has been proven there. [Design](superpowers/specs/2026-12-04-drive-backup-design.md)
+
+The PC fetches the backup and Google Drive for desktop uploads it. Drive only ever holds encrypted files. The PC must be on, with Drive signed in. Python 3.11 or later is needed. `keygen`, `verify` and `restore` also need the `cryptography` package.
+
+1. `python ops/backup/backup.py keygen <a folder outside Drive>`. Put `private.pem` in the password manager, check that it opens there, then delete the file. Without it no backup can ever be opened.
+2. In the site's settings enter `FIELD_BACKUP_PUBLIC_KEY` (the contents of `public.txt`) and `FIELD_BACKUP_TOKEN` (at least 32 random characters, used for nothing else). Redeploy. `FIELD_AUTH_SECRET` must already be set.
+3. `python ops/backup/backup.py init <site address> <Drive folder>` asks for the token. Windows protects it so that only this Windows user on this PC can read it.
+4. `python ops/backup/backup.py run`, then `verify <backup> <private.pem>`. Check that the file has finished uploading in Drive.
+5. `pwsh -File ops/backup/schedule.ps1` registers the daily task. A start that was missed runs when the PC is next on.
+
+A failed or late backup shows a Windows notice and writes `ALERT.txt` in `%LOCALAPPDATA%\MitzvahTankBackup`. The tool keeps the newest copy of each of the last 30 days and 12 months that have one. `sha256.txt` in that folder lists the fingerprint of each copy: keep a second copy of it outside Drive.
+
+The tool sees that the file is in the Drive folder. It cannot see whether Drive has uploaded it.
+
+**Restore** goes only into a new, empty site with the same code and database version. Keep it away from members and keep `FIELD_WA_ENABLE_SEND` off, because the restored queue can hold unsent messages. Set `FIELD_RESTORE_TOKEN` (new, at least 32 random characters), redeploy, then run `python ops/backup/backup.py restore <backup> <private.pem> <new site address>`. It checks the whole file before sending anything, then compares every table and file. Remove `FIELD_RESTORE_TOKEN` and redeploy. Sign-in sessions and codes are not in a backup, so everyone signs in again.
+
 ## Unattended jobs
 
 Configure a scheduler for the same community and database bindings. A native Worker cron trigger calls the exported scheduled handler. On a host without Worker cron, an authorised scheduler may POST to `/api/v1/jobs/tick` using a dedicated bearer token matching the secret `FIELD_JOBS_TOKEN` (at least 32 random characters). Keep both the scheduler secret and any required host service-access credential outside source control. No member account grants permission to invoke jobs. Run at one-minute intervals for pickup and help timing. On a Linux host, `python3 ops/waha/host.py jobs-init` stores the private settings and `python3 ops/waha/host.py jobs-unit` prints a service that calls the endpoint every minute. Both accept the bypass token of a private ChatGPT Site, which applies only to the older private-Site mode. Whether the minute job needs a bypass token on a public site is NOT YET VERIFIED. [Sites test](validation/SITES-TEST.md) Configure the gateway separately so it can collect consented deliveries while the app is closed.
