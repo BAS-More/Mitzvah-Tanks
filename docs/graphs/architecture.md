@@ -61,7 +61,7 @@ flowchart LR
 
 ### Encrypted backup
 
-In [PR #13](https://github.com/BAS-More/Mitzvah-Tanks/pull/13), tested on local sites only. The site encrypts each piece to a public key, so Drive and the PC hold nothing readable without the unlocking key. [Worker](../../worker/backup.mjs) · [PC tool](../../ops/backup/backup.py) · [Design](../superpowers/specs/2026-12-04-drive-backup-design.md) · [Setup and limits](../community-operations.md#encrypted-backup-to-google-drive)
+Merged in [PR #13](https://github.com/BAS-More/Mitzvah-Tanks/pull/13) and [PR #14](https://github.com/BAS-More/Mitzvah-Tanks/pull/14), and published on the new Site without its settings. Backup and restore are tested on local sites only. The site encrypts each piece to a public key, so Drive and the PC hold nothing readable without the unlocking key. [Worker](../../worker/backup.mjs) · [PC tool](../../ops/backup/backup.py) · [Design](../superpowers/specs/2026-12-04-drive-backup-design.md) · [Setup and limits](../community-operations.md#encrypted-backup-to-google-drive)
 
 ```mermaid
 flowchart LR
