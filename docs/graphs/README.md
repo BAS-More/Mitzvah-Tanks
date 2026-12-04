@@ -11,7 +11,7 @@ The first implementation merged through [PR #1](https://github.com/BAS-More/Mitz
 
 [Download the Caulfield kit or watch the recorded shift](../artifacts/signed-in-shift/README.md) to follow the three signed-in accounts, then enter Admin practice.
 
-Phone and email sign-in is in [PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10), tested locally and not deployed.
+Phone and email sign-in is in [PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10), merged and tested locally. [PR #11](https://github.com/BAS-More/Mitzvah-Tanks/pull/11) and [PR #12](https://github.com/BAS-More/Mitzvah-Tanks/pull/12) followed and merged. The encrypted backup is in [PR #13](https://github.com/BAS-More/Mitzvah-Tanks/pull/13), tested locally and not deployed. A new public ChatGPT Site answers its health check; sign-in there waits for its settings.
 
 The current graph adds the WAHA host, machine endpoint, heartbeat, local integration evidence, physical pilot gate, per-community recovery drill and the signed-in review build. [WAHA qualification](../validation/WHATSAPP-PILOT.md) · [Current test evidence](../validation/EVIDENCE.md)
 

@@ -26,7 +26,7 @@ Use one application release per community with its own site, D1 database and pri
 
 ## Publishing phone and email sign-in
 
-Phone and email sign-in, server and screens together, is built and not deployed, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list) (see "Replacing a lost Admin contact" below).
+Phone and email sign-in, server and screens together, is merged and on a new public ChatGPT Site where nobody can sign in until its settings are entered, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list) (see "Replacing a lost Admin contact" below).
 
 ### Before you publish
 

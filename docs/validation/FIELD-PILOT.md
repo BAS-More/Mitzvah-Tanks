@@ -75,7 +75,7 @@ The app register had 54 numbered items. Twenty-nine already had a working *pract
 
 ## Phone and email sign-in
 
-Sign-in with a six-digit code sent by email or WhatsApp needs no ChatGPT account. Server and screens together are built and not deployed, including replacing a lost Admin contact.
+Sign-in with a six-digit code sent by email or WhatsApp needs no ChatGPT account. Server and screens together are merged and on a new public ChatGPT Site where nobody can sign in until its settings are entered, including replacing a lost Admin contact.
 
 - Built in code: contacts and their rules, codes with limits, cookie sessions, the `/api/auth/*` routes, the extra check on sensitive writes, and the WhatsApp code queue. Identity comes from the session. The `oai-authenticated-*` header is not read.
 - NOT YET VERIFIED: email delivery failures, the site cap of 90 emails a day, the first Admin from `FIELD_INITIAL_ADMIN_EMAIL`, and the cleanup job.

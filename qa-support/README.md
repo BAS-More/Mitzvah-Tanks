@@ -36,6 +36,7 @@ The 14 entry points listed below passed against Sites source `e35e226c81f23054bd
 | `accounts/preview-safety.py`, `sw_check.py`, `d1-adapter.mjs` | Local administrator fixture boundaries, service worker cache cleanup, SQLite transaction rollback, metadata and statement behaviour in the preview adapter. |
 | `component/account-sqlite-smoke.mjs`, `crew-invite-sql.mjs` | SQL-backed member, position and invitation operations including concurrent changes. |
 | `component/account-position-ui.py`, `account-ui.py`, `invite-ui-smoke.cjs`, `mobile-guide-tests.cjs` | Position editor, account navigation, client-side invitation states and mobile installation controls. |
+| `component/backup.mjs` | Encrypted export and restore. The full drill, `docs/validation/drive-backup.py`, needs Python 3.11 and the `cryptography` package. |
 | `component/receipt-cas.mjs` | Multiple receipts, eight-image limit, append, retry, conflicting updates, rollback, finance approval and ownership checks using an in-memory object store. |
 
 An early isolated account UI fixture assumed that `/#settings` opened practice. The current application preserves that fragment on the account home and displays the Positions screen. The recovered component check loads the current account modules, supplies the position catalogue fixture and asserts the current URL and visible heading. The full browser suite also exercises the normal member UI against the local worker.
