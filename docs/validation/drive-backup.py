@@ -68,15 +68,15 @@ with tempfile.TemporaryDirectory() as work:
             tool('run', '--accept-smaller'); tool('run'); tool('check'); assert not (state / 'ALERT.txt').exists() and json.loads((state / 'sizes.json').read_text())['total'] < size['total'] * 2
         # two runs in the same second never share a name, even when the second copy is held
         from types import SimpleNamespace
-        os.environ['MT_BACKUP_TOKEN'] = TOKEN; fixed = dt.datetime(2026, 12, 3, 13, tzinfo=dt.timezone.utc)
+        os.environ['MT_BACKUP_TOKEN'] = TOKEN; fixed = dt.datetime(2026, 11, 3, 13, tzinfo=dt.timezone.utc)
         B.dt = SimpleNamespace(datetime=type('Fixed', (dt.datetime,), {'now': classmethod(lambda cls, tz=None: fixed)}), timedelta=dt.timedelta, timezone=dt.timezone)
         good = B.run(state); bytes_ = good.read_bytes(); before = json.loads((state / 'sizes.json').read_text()); (state / 'sizes.json').write_text(json.dumps({k: v * 3 for k, v in before.items()}))
         try: B.run(state); raise SystemExit('not held')
         except B.Failed as err: assert 'half the size' in str(err)
         assert good.read_bytes() == bytes_ and B.record(state)[good.name] == B.file_sha(good)
         # the held copy of that day never pushes the accepted one out, whichever is newer
-        (state / 'sizes.json').write_text(json.dumps(before)); fixed = dt.datetime(2026, 12, 4, 13, tzinfo=dt.timezone.utc); B.run(state); assert good.exists(), 'the accepted copy of the day is kept'
-        same = [f for f in B.backups(drive, B.record(state)) if B.taken(f).date() == dt.date(2026, 12, 3)]; assert len(same) == 2, 'the held copy is kept beside it'
+        (state / 'sizes.json').write_text(json.dumps(before)); fixed = dt.datetime(2026, 11, 4, 13, tzinfo=dt.timezone.utc); B.run(state); assert good.exists(), 'the accepted copy of the day is kept'
+        same = [f for f in B.backups(drive, B.record(state)) if B.taken(f).date() == dt.date(2026, 11, 3)]; assert len(same) == 2, 'the held copy is kept beside it'
         assert not list(drive.glob('fieldbook-*.partial')); B.dt = dt; del os.environ['MT_BACKUP_TOKEN']
         # an alert that cannot be written is still shown, and a locked or recent leftover does not stop a backup
         shown = []; real, B.subprocess.run = B.subprocess.run, lambda *a, **k: shown.append(1); (state / 'ALERT.txt').mkdir()
