@@ -557,12 +557,14 @@ await t('a code is bound to the verified contact it was sent to when it is claim
 });
 await t('delivery begins only after the reply is ready',async()=>{
   clock=T0;sent.length=0;const order=[];globalThis.fetch=async(u,i)=>{order.push('fetch');return fakeResend(u,i)};
+  // Sealing the cookie can be slow: a delivery timed from before it would overtake the reply.
+  const encrypt=crypto.subtle.encrypt;crypto.subtle.encrypt=async(...a)=>{await new Promise(r=>realSetTimeout(r,30));return encrypt.apply(crypto.subtle,a)};
   try{
     const h=wHost(),pend=wPending();
     const res=await W.default.fetch(new Request('https://mitzvah.test/api/auth/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contact:'alice@example.com'})}),h.env,pend);
     order.push('reply');await res.text();await pend.settle();
     assert.deepEqual(order,['reply','fetch']);
-  }finally{globalThis.fetch=fakeResend}
+  }finally{globalThis.fetch=fakeResend;delete crypto.subtle.encrypt}
 });
 await t('a refused start looks like an accepted one, and keeps the code only for the same contact',async()=>{
   clock=T0;sent.length=0;const h=wHost();
