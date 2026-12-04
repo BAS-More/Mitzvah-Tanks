@@ -105,7 +105,8 @@ def certificates(d):
     def run(*args):
         subprocess.run(['openssl',*args],cwd=d,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     run('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Fieldbook loopback test CA',
-        '-keyout','ca.key','-out','ca.pem','-addext','basicConstraints=critical,CA:TRUE')
+        '-keyout','ca.key','-out','ca.pem','-addext','basicConstraints=critical,CA:TRUE',
+        '-addext','keyUsage=critical,keyCertSign,cRLSign')  # Python 3.13+ refuses a CA without key usage
     run('req','-newkey','rsa:2048','-nodes','-subj','/CN=127.0.0.1','-keyout','leaf.key','-out','leaf.csr')
     (d/'tls.ext').write_text('subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
     run('x509','-req','-in','leaf.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','1',
