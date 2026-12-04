@@ -39,7 +39,11 @@ Phone and email sign-in, server and screens together, is built and not deployed,
 - An Admin invite with only one contact is refused when it is created (`worker/member-invites.mjs:41`). Re-issue any such invite with both contacts.
 - The machine Worker, built by `scripts/build-wa-relay.mjs`, needs `FIELD_AUTH_SECRET` and `FIELD_AUTH_RELAY_TOKEN`. It needs `FIELD_AUTH_ENABLE_WHATSAPP` set to `true` for code claims.
 - A relay `codeToken` that differs from the Worker's `FIELD_AUTH_RELAY_TOKEN` gets HTTP 403 `unauthorised_relay` for every claim. It is not silent. In the full 15-second pass the relay prints `Code step failed (HTTP 403)` and still does reminders. In the 5-second code-only pass it prints `Code check unavailable (HTTP 403)`. A line that has not changed is not printed again. The Worker answers 403 for any wrong or missing code token. Separately, the relay refuses its whole `relay.json`, so reminders stop too, when `codeToken` is under 32 printable characters or equals `relayToken`, `wahaKey` or `sitesToken` (`ops/waha/relay.py`, `code_settings`).
-- `docs/validation/field-waha-e2e.py` has not run on Linux, because this machine has no Node 24 in WSL. Run it on Linux before release.
+- `docs/validation/field-waha-e2e.py` passed on Linux (WSL, Node 24.23.0) on 4 December 2026, with synthetic WAHA and no real handset. Run it again on the release revision.
+
+### What a limit tells
+
+A send stopped by the site or address limit gets the plain "sent" reply, signed in or not, because those counters could tell whether a contact belongs to a member or was asked for lately. No code arrives and the screen says to wait. A signed-in member is told a time only for their own limits. The challenge cookie is sealed and sent on every reply, so a refused send looks like an accepted one. A refused repeat for the same contact keeps the code on its way.
 
 ### Hosted values
 
