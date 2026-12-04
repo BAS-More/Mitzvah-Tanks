@@ -325,9 +325,25 @@
         "docs/validation/field-waha-e2e.py"
       ],
       "evidence": "docs/validation/EVIDENCE.md"
+    },
+    {
+      "id": "sign-in-delivery-order-pr-16",
+      "kind": "pull-request",
+      "status": "merged",
+      "mergeRevision": "4347bd88a91ac8d70466c9d03965be239cc8652f",
+      "testedRevision": "903fe78",
+      "checksPassed": 40,
+      "checksTotal": 40,
+      "fixes": "qa-support/component/auth.mjs failure in drive-backup-qa",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/16"
     }
   ],
   "edges": [
+    {
+      "from": "sign-in-delivery-order-pr-16",
+      "relationship": "changed",
+      "to": "sign-in"
+    },
     {
       "from": "github-app",
       "relationship": "has_same_application_sources_as",
