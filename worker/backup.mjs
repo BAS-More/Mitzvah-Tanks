@@ -1,7 +1,7 @@
 // Encrypted export of the whole site, and restore into a new, empty one. See docs/superpowers/specs/2026-12-04-drive-backup-design.md.
-// Left out of a backup: sign-in state that must not come back to life somewhere else.
-const backupSkip = new Set(['account_sessions', 'account_challenges', 'account_code_jobs', 'account_send_counts']);
-const backupPart = 8 * 1024 * 1024, backupObjectMax = 20000, backupRowsText = 400000, backupObjectBytes = 64 * 1024 * 1024;
+// Left out of a backup: sign-in state that must not come back to life somewhere else, and contact replacements in progress.
+const backupSkip = new Set(['account_sessions', 'account_challenges', 'account_code_jobs', 'account_send_counts', 'account_recoveries']);
+const backupPart = 8 * 1024 * 1024, backupItems = 30, backupObjectMax = 20000, backupRowsText = 400000, backupObjectBytes = 64 * 1024 * 1024;
 const backupName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // The bearer token `name` is set, long enough, not used as any other secret, and the one sent.
@@ -24,7 +24,9 @@ async function backupPublicKey(env) {
   try {
     const raw = Uint8Array.from(atob(env.FIELD_BACKUP_PUBLIC_KEY), c => c.charCodeAt(0));
     const key = await crypto.subtle.importKey('spki', raw, {name: 'RSA-OAEP', hash: 'SHA-256'}, false, ['encrypt']);
-    return key.algorithm.modulusLength === 3072 ? key : null;
+    if (key.algorithm.modulusLength !== 3072) return null;
+    key.backupId = await backupHex(raw);  // the PC checks that it is still the key it knows
+    return key;
   } catch { return null; }
 }
 
@@ -40,27 +42,27 @@ async function backupChunk(publicKey, run, index, head, body, next) {
   const out = new Uint8Array(wrapped.length + 12 + sealed.length);
   out.set(wrapped); out.set(iv, wrapped.length); out.set(sealed, wrapped.length + 12);
   return new Response(out, {headers: {'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-    'X-Backup-Run': run, 'X-Backup-Index': String(index), ...(next ? {'X-Backup-Next': next} : {})}});
+    'X-Backup-Run': run, 'X-Backup-Key': publicKey.backupId, 'X-Backup-Index': String(index), ...(next ? {'X-Backup-Next': next} : {})}});
 }
 
-async function backupInventory(env) {
-  const objects = []; let cursor;
+// Every stored file, up to the upload time `max` when one is given: files added later are no part of the backup.
+async function backupInventory(env, max) {
+  const objects = []; let cursor, newest = 0;
   do {
     const page = await env.BUCKET.list(cursor ? {cursor} : {});
-    for (const o of page.objects) objects.push([o.key, o.size, o.etag]);
+    for (const o of page.objects) if (max === undefined || +o.uploaded <= max) { objects.push([o.key, o.size, o.etag, +o.uploaded]); newest = Math.max(newest, +o.uploaded); }
     if (objects.length > backupObjectMax) throw Error('backup_too_many_objects');
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   objects.sort((a, b) => a[0] < b[0] ? -1 : 1);
-  return {objects, hash: await backupHex(authBytes(JSON.stringify(objects)))};
+  return {objects, newest, hash: await backupHex(authBytes(JSON.stringify(objects)))};
 }
 
 async function backupTables(env) {
-  const rows = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all()).results;
-  const names = rows.map(r => r.name).filter(n => backupName.test(n) && !/^(sqlite_|_cf_|d1_|__)/.test(n) && !backupSkip.has(n));
+  const rows = (await env.DB.prepare("SELECT m.name AS t,p.name AS c FROM sqlite_master m CROSS JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND m.name NOT LIKE '\\_cf\\_%' ESCAPE '\\' ORDER BY m.name,p.cid").all()).results;
   const columns = {};
-  for (const n of names) columns[n] = (await env.DB.prepare('SELECT name FROM pragma_table_info(?) ORDER BY cid').bind(n).all()).results.map(c => c.name);
-  return {names, columns};
+  for (const {t, c} of rows) if (backupName.test(t) && !/^(d1_|__)/.test(t) && !backupSkip.has(t)) (columns[t] ||= []).push(c);
+  return {names: Object.keys(columns), columns};
 }
 
 const backupSelect = (name, columns) => 'SELECT ' + columns.map(c => '"' + c + '"').join(',') + ' FROM "' + name + '" ORDER BY rowid';
@@ -79,34 +81,47 @@ async function backupRequest(request, env) {
     if (at?.v !== 'backup') return json({error: 'invalid_request'}, 400);
   }
   const changed = () => json({error: 'changed'}, 409);
-  const stock = await backupInventory(env);
   const seal = state => authSeal(env, JSON.stringify({v: 'backup', ...state}));
   if (!at) {
-    const run = crypto.randomUUID(), {names, columns} = await backupTables(env);
+    const run = crypto.randomUUID(), {names, columns} = await backupTables(env), stock = await backupInventory(env);
     // One batch is one transaction: every table as it was at the same moment.
     const results = await env.DB.batch(names.map(n => env.DB.prepare(backupSelect(n, columns[n]))));
     if ((await backupInventory(env)).hash !== stock.hash) return changed();
     const tables = {};
     names.forEach((n, i) => { tables[n] = {columns: columns[n], rows: backupRows(results[i], columns[n])}; });
-    return backupChunk(publicKey, run, 0, {kind: 'database', format: 1, at: new Date().toISOString(), objects: stock.objects.length}, authBytes(JSON.stringify({tables})),
-      await seal({run, index: 1, item: 0, offset: 0, hash: stock.hash}));
+    return backupChunk(publicKey, run, 0, {kind: 'database', format: 2, at: new Date().toISOString(), objects: stock.objects.length}, authBytes(JSON.stringify({tables})),
+      await seal({run, index: 1, after: '', offset: 0, max: stock.newest, hash: stock.hash}));
   }
-  if (stock.hash !== at.hash) return changed();
-  if (at.item >= stock.objects.length) return backupChunk(publicKey, at.run, at.index, {kind: 'end', objects: stock.objects.length, inventory: stock.hash}, new Uint8Array(0));
-  const [key, size, etag] = stock.objects[at.item], length = Math.min(backupPart, size - at.offset);
-  const found = size === 0 ? await env.BUCKET.head(key) : await env.BUCKET.get(key, {range: {offset: at.offset, length}, onlyIf: {etagMatches: etag}});
-  if (!found || found.etag !== etag || (size && !found.arrayBuffer)) return changed();
-  const body = size === 0 ? new Uint8Array(0) : new Uint8Array(await found.arrayBuffer());
-  if (body.length !== length) return changed();
-  const done = at.offset + length >= size, next = await seal({...at, index: at.index + 1, item: done ? at.item + 1 : at.item, offset: done ? 0 : at.offset + length});
-  return backupChunk(publicKey, at.run, at.index, {kind: 'object', key, size, offset: at.offset, httpMetadata: found.httpMetadata || {}, customMetadata: found.customMetadata || {}}, body, next);
+  if (at.end) {
+    // Every file of the first call is still there, unchanged, so what was read in between is what the database refers to.
+    const stock = await backupInventory(env, at.max);
+    if (stock.hash !== at.hash) return changed();
+    return backupChunk(publicKey, at.run, at.index, {kind: 'end', objects: stock.objects.length, inventory: stock.hash}, new Uint8Array(0));
+  }
+  const page = await env.BUCKET.list({limit: 100, ...(at.after ? {startAfter: at.after} : {})});
+  const items = [], bodies = [];
+  let {after, offset} = at, room = backupPart, full = false;
+  for (const o of page.objects) {
+    if (+o.uploaded > at.max) { if (offset) return changed(); after = o.key; continue; }
+    const length = Math.min(room, o.size - offset);
+    if (items.length === backupItems || (o.size && !length)) { full = true; break; }
+    const found = o.size === 0 ? await env.BUCKET.head(o.key) : await env.BUCKET.get(o.key, {range: {offset, length}, onlyIf: {etagMatches: o.etag}});
+    if (!found || found.etag !== o.etag || (o.size && !found.arrayBuffer)) return changed();
+    const body = o.size === 0 ? new Uint8Array(0) : new Uint8Array(await found.arrayBuffer());
+    if (body.length !== length) return changed();
+    items.push({key: o.key, size: o.size, offset, length, httpMetadata: found.httpMetadata || {}, customMetadata: found.customMetadata || {}}); bodies.push(body);
+    room -= length;
+    if (offset + length < o.size) { offset += length; full = true; break; }
+    after = o.key; offset = 0;
+  }
+  const body = new Uint8Array(backupPart - room);
+  let filled = 0;
+  for (const x of bodies) { body.set(x, filled); filled += x.length; }
+  return backupChunk(publicKey, at.run, at.index, {kind: 'objects', items}, body, await seal({...at, index: at.index + 1, after, offset, end: !full && !page.truncated}));
 }
 
-// True while the site holds no record at all. A restored or used site is never written to.
-async function backupEmpty(env, names) {
-  const results = await env.DB.batch(names.map(n => env.DB.prepare('SELECT 1 AS used FROM "' + n + '" LIMIT 1')));
-  return results.every(r => !r.results.length);
-}
+// SQL that is true when the site holds any record. A restored or used site is never written to.
+const backupUsed = names => names.map(n => 'EXISTS(SELECT 1 FROM "' + n + '")').join('+');
 
 async function restoreRequest(request, env) {
   if (request.method !== 'POST') return json({error: 'method_not_allowed'}, 405, {Allow: 'POST'});
@@ -115,25 +130,33 @@ async function restoreRequest(request, env) {
   const action = new URL(request.url).pathname.split('/')[4];
   if (action !== 'object' && action !== 'database') return json({error: 'not_found'}, 404);
   const {names, columns} = await backupTables(env);
-  if (!await backupEmpty(env, names)) return json({error: 'not_empty'}, 409);
+  if ((await env.DB.prepare('SELECT ' + backupUsed(names) + ' AS used').first())?.used) return json({error: 'not_empty'}, 409);
   if (action === 'object') {
     let meta;
     try { meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(request.headers.get('X-Restore-Object') || ''), c => c.charCodeAt(0)))); } catch { meta = null; }
     if (typeof meta?.key !== 'string' || !meta.key || meta.key.length > 1024) return json({error: 'invalid_request'}, 400);
+    if (Number(request.headers.get('Content-Length')) > backupObjectBytes) return json({error: 'invalid_request'}, 400);
     const bytes = new Uint8Array(await request.arrayBuffer());
     if (bytes.length > backupObjectBytes) return json({error: 'invalid_request'}, 400);
-    await env.BUCKET.put(meta.key, bytes, {httpMetadata: meta.httpMetadata || {}, customMetadata: meta.customMetadata || {}});
-    const stored = await env.BUCKET.get(meta.key);
-    return json({sha256: await backupHex(new Uint8Array(await stored.arrayBuffer()))});
+    // The bucket checks the hash of what it stores. A file already there is never replaced, but the same one may be sent again.
+    const sha256 = await backupHex(bytes);
+    if (!await env.BUCKET.put(meta.key, bytes, {sha256, onlyIf: {etagDoesNotMatch: '*'}, httpMetadata: meta.httpMetadata || {}, customMetadata: meta.customMetadata || {}})) {
+      const stored = await env.BUCKET.get(meta.key);
+      if (!stored || stored.size !== bytes.length || await backupHex(new Uint8Array(await stored.arrayBuffer())) !== sha256) return json({error: 'file_exists'}, 409);
+    }
+    return json({sha256});
   }
-  let tables;
-  try { tables = (await request.json()).tables; } catch { tables = null; }
+  let tables, files;
+  try { ({tables, objects: files} = await request.json()); } catch { tables = null; }
   const same = tables && typeof tables === 'object' && JSON.stringify(Object.keys(tables).sort()) === JSON.stringify([...names].sort()) &&
     names.every(n => JSON.stringify(tables[n].columns) === JSON.stringify(columns[n]) && Array.isArray(tables[n].rows) && tables[n].rows.every(r => Array.isArray(r) && r.length === columns[n].length));
-  if (!same) return json({error: 'wrong_schema'}, 400);
+  if (!same || !Array.isArray(files)) return json({error: 'wrong_schema'}, 400);
+  const sorted = list => JSON.stringify(list.map(f => JSON.stringify([f[0], f[1]])).sort());
+  if (sorted(files.filter(Array.isArray)) !== sorted((await backupInventory(env)).objects)) return json({error: 'files_differ'}, 409);
   // One batch: the triggers are set aside so no insert writes a row of its own, then put back exactly as they were.
   const triggers = (await env.DB.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY rowid").all()).results;
-  const statements = [env.DB.prepare('PRAGMA defer_foreign_keys=ON'), ...triggers.map(x => env.DB.prepare('DROP TRIGGER "' + x.name + '"'))];
+  // The first statement fails, and the batch with it, if a record was saved since the check above (a table name is not JSON).
+  const statements = [env.DB.prepare('SELECT json(name) FROM sqlite_master WHERE ' + backupUsed(names) + ' LIMIT 1'), env.DB.prepare('PRAGMA defer_foreign_keys=ON'), ...triggers.map(x => env.DB.prepare('DROP TRIGGER "' + x.name + '"'))];
   for (const n of names) {
     const insert = 'INSERT INTO "' + n + '"(' + columns[n].map(c => '"' + c + '"').join(',') + ') SELECT ' + columns[n].map((c, i) => "json_extract(value,'$[" + i + "]')").join(',') + ' FROM json_each(?)';
     let part = [], size = 0;
@@ -149,7 +172,10 @@ async function restoreRequest(request, env) {
   const reads = statements.length;
   statements.push(...names.map(n => env.DB.prepare(backupSelect(n, columns[n]))));
   let results;
-  try { results = await env.DB.batch(statements); } catch { return json({error: 'restore_failed'}, 409); }
+  try { results = await env.DB.batch(statements); } catch (err) {
+    const text = String(err?.message);
+    return json({error: /malformed JSON/i.test(text) ? 'not_empty' : /UNIQUE/.test(text) ? 'restore_duplicate' : /FOREIGN KEY/.test(text) ? 'restore_reference' : /too (big|large|many|long)/i.test(text) ? 'restore_limit' : 'restore_failed'}, 409);
+  }
   const reply = {};
   for (let i = 0; i < names.length; i++) {
     const rows = backupRows(results[reads + i], columns[names[i]]);

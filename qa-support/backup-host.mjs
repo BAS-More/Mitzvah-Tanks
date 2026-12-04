@@ -6,19 +6,20 @@ export const W = await import('../dist/server/index.js');
 export function makeSite(env = {}) {
   const sql = new DatabaseSync(':memory:'); sql.exec('PRAGMA foreign_keys=ON');
   for (const f of readdirSync('drizzle').filter(x => x.endsWith('.sql')).sort()) sql.exec(read('drizzle/' + f, 'utf8'));
-  const objects = new Map(), site = {sql, objects, n: (q, ...a) => sql.prepare(q).get(...a)?.n};
+  let tick = 0; const objects = new Map(), site = {sql, objects, n: (q, ...a) => sql.prepare(q).get(...a)?.n};
   const stmt = (q, v = []) => { const run = () => ({results: sql.prepare(q).all(...v), success: true, meta: {}});
     return {bind: (...a) => stmt(q, a), execute: run, all: async () => run(), run: async () => run(), first: async () => sql.prepare(q).get(...v) ?? null}; };
-  const DB = {prepare: q => stmt(q), async batch(items) { await site.beforeBatch?.(); sql.exec('BEGIN'); try { const r = items.map(i => i.execute()); sql.exec('COMMIT'); return r; } catch (e) { sql.exec('ROLLBACK'); throw e; } }};
-  const view = (key, o, bytes) => ({key, size: o.bytes.length, etag: o.etag, httpMetadata: o.http, customMetadata: o.custom,
+  const DB = {prepare: q => { site.statements = (site.statements || 0) + 1; return stmt(q); }, async batch(items) { await site.beforeBatch?.(); sql.exec('BEGIN'); try { const r = items.map(i => i.execute()); sql.exec('COMMIT'); return r; } catch (e) { sql.exec('ROLLBACK'); throw e; } }};
+  const view = (key, o, bytes) => ({key, size: o.bytes.length, etag: o.etag, uploaded: new Date(o.at), httpMetadata: o.http, customMetadata: o.custom,
     arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), json: async () => JSON.parse(bytes.toString())});
   const BUCKET = {
-    async put(k, v, o = {}) { const bytes = Buffer.from(v instanceof ReadableStream ? await new Response(v).arrayBuffer() : v); objects.set(k, {bytes, etag: createHash('md5').update(bytes).digest('hex'), http: o.httpMetadata || {}, custom: o.customMetadata || {}}); return view(k, objects.get(k), bytes); },
+    // Like R2: onlyIf that does not hold gives null, and a wrong sha256 is refused.
+    async put(k, v, o = {}) { if (o.onlyIf?.etagDoesNotMatch === '*' && objects.has(k)) return null; const bytes = Buffer.from(v instanceof ReadableStream ? await new Response(v).arrayBuffer() : v); if (o.sha256 && createHash('sha256').update(bytes).digest('hex') !== o.sha256) throw Error('sha256'); objects.set(k, {at: ++tick, bytes, etag: createHash('md5').update(bytes).digest('hex'), http: o.httpMetadata || {}, custom: o.customMetadata || {}}); return view(k, objects.get(k), bytes); },
     async get(k, o = {}) { const x = objects.get(k); if (!x) return null; if (o.onlyIf?.etagMatches && o.onlyIf.etagMatches !== x.etag) return {key: k, etag: x.etag, size: x.bytes.length};
       return view(k, x, o.range ? x.bytes.subarray(o.range.offset, o.range.offset + o.range.length) : x.bytes); },
     async head(k) { const x = objects.get(k); return x ? view(k, x, x.bytes) : null; }, async delete(k) { objects.delete(k); },
     // Two to a page, so the Worker must follow the cursor.
-    async list({cursor, limit = 2} = {}) { const keys = [...objects.keys()].sort(), at = cursor ? keys.indexOf(cursor) + 1 : 0, page = keys.slice(at, at + Math.min(limit, 2)), truncated = at + page.length < keys.length;
+    async list({cursor, startAfter, limit = 1000} = {}) { site.lists = (site.lists || 0) + 1; const keys = [...objects.keys()].sort(), at = cursor || startAfter ? keys.filter(k => k <= (cursor || startAfter)).length : 0, page = keys.slice(at, at + Math.min(limit, site.page || 2)), truncated = at + page.length < keys.length;
       return {objects: page.map(k => view(k, objects.get(k), objects.get(k).bytes)), truncated, cursor: truncated ? page.at(-1) : undefined}; }
   };
   site.env = {DB, BUCKET, FIELD_AUTH_SECRET: 'backup-test-secret-'.padEnd(44, 'b'), ...env};

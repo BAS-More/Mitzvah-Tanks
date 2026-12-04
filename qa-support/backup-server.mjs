@@ -13,9 +13,11 @@ sites.forEach((site, i) => http.createServer(async (q, r) => {
   if (q.url.startsWith('/__mode/')) { mode = q.url.slice(8); calls = 0; return r.end(); }
   calls++;
   if (mode === 'login') { r.setHeader('Content-Type', 'text/html'); return r.end('<html>sign in</html>'); }
+  if (mode === 'cut') { r.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': '999'}); r.write('short'); return setTimeout(() => r.destroy(), 50); }
+  if (mode === 'slow') await new Promise(done => setTimeout(done, 300));
   if (mode === 'redirect') { r.writeHead(302, {Location: '/elsewhere'}); return r.end(); }
-  if (mode === 'changeonce' && calls === 3) await site.env.BUCKET.put('zz/late', 'x');
-  if (mode === 'changealways' && calls % 2 === 0) await site.env.BUCKET.put('zz/late', String(calls));
+  if (mode === 'changeonce' && calls === 3) await site.env.BUCKET.put('z/last', 'x');
+  if (mode === 'changealways' && calls % 2 === 0) await site.env.BUCKET.put('z/last', String(calls));
   const x = await site.fetch(q.url, {method: q.method, headers: q.headers, body: q.method === 'GET' ? undefined : body});
   r.writeHead(x.status, Object.fromEntries(x.headers)); r.end(Buffer.from(await x.arrayBuffer()));
 }).listen(0, '127.0.0.1', function () { console.log(i, this.address().port); }));

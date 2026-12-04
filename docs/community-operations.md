@@ -216,15 +216,22 @@ The PC fetches the backup and Google Drive for desktop uploads it. Drive only ev
 
 1. `python ops/backup/backup.py keygen <a new folder in your user profile, outside Drive, OneDrive and shared folders>`. The key file is not locked with a password, and on Windows only that folder's permissions protect it. Put `private.pem` in the password manager, check that it opens there, then delete the file. Without it no backup can ever be opened.
 2. In the site's settings enter `FIELD_BACKUP_PUBLIC_KEY` (the contents of `public.txt`) and `FIELD_BACKUP_TOKEN` (at least 32 random characters, used for nothing else). Redeploy. `FIELD_AUTH_SECRET` must already be set.
-3. `python ops/backup/backup.py init <site address> <Drive folder>` asks for the token. Windows protects it so that only this Windows user on this PC can read it.
+3. `python ops/backup/backup.py init <site address> <Drive folder> <public.txt>` asks for the token. Make a new folder for each site. Windows protects the token so that only this Windows user on this PC can read it.
 4. `python ops/backup/backup.py run`, then `verify <backup> <private.pem>`. Check that the file has finished uploading in Drive.
-5. `pwsh -File ops/backup/schedule.ps1` registers the daily task. A start that was missed runs when the PC is next on.
+5. `pwsh -File ops/backup/schedule.ps1` copies the tool to `%LOCALAPPDATA%\MitzvahTankBackup` and registers two tasks: the daily backup, and a daily check that a recent copy exists. They run only while this Windows user is signed in. A start that was missed runs later. Run it again after the tool changes.
+6. Copy `sha256.txt` from that folder to the password manager, and again each month with a `verify` of the newest copy. Without its fingerprint a copy is refused on another PC.
 
-A failed or late backup shows a Windows notice and writes `ALERT.txt` in `%LOCALAPPDATA%\MitzvahTankBackup`. The tool keeps the newest copy of each of the last 30 days and 12 months that have one. `sha256.txt` in that folder lists the fingerprint of each copy: keep a second copy of it outside Drive. Only copies listed there count as recent or are ever removed, and `verify` and `restore` refuse any other file. On another PC, give the fingerprint with `--sha256`.
+A failed or late backup shows a Windows notice and writes `ALERT.txt` in `%LOCALAPPDATA%\MitzvahTankBackup`. Nothing alerts while the PC is off, Python is missing or both tasks are disabled. A copy under half the size of an earlier one alerts and removes nothing (`run --accept-smaller` when that is right). Drive needs room for up to 42 full copies. The tool keeps the newest copy of each of the last 30 days and 12 months that have one. Only copies listed in `sha256.txt` count as recent or are ever removed, and `verify` and `restore` refuse any other file. On another PC, give the fingerprint with `--sha256`.
 
 The tool sees that the file is in the Drive folder. It cannot see whether Drive has uploaded it.
 
-**Restore** goes only into a new, empty site with the same code and database version. Keep it away from members and keep `FIELD_WA_ENABLE_SEND` off, because the restored queue can hold unsent messages. Set `FIELD_RESTORE_TOKEN` (new, at least 32 random characters), redeploy, then run `python ops/backup/backup.py restore <backup> <private.pem> <new site address>`. It checks the whole file before sending anything, then compares every table and file. Remove `FIELD_RESTORE_TOKEN` and redeploy. Sign-in sessions and codes are not in a backup, so everyone signs in again.
+**Restore** goes only into a new, empty site with the same code and database version. Keep it away from members and keep `FIELD_WA_ENABLE_SEND` off, because the restored queue can hold unsent messages. Set `FIELD_RESTORE_TOKEN` (new, at least 32 random characters), redeploy, then run `python ops/backup/backup.py restore <backup> <private.pem> <new site address>`. It checks the whole file before sending anything, then compares every table and file. Remove `FIELD_RESTORE_TOKEN` and redeploy. It ends only when the bucket holds exactly the backup's files, and it never replaces a file.
+
+After a restore, check these before members return. Sign-in sessions, codes and contact replacements are not in a backup, so everyone signs in again and Admins start any replacement again. Invitations and contact links that were withdrawn after the backup are back: withdraw them again. Keep `FIELD_EMAIL_API_KEY` unset until then.
+
+Keep every `FIELD_` setting of the site in the password manager too: a backup holds none. A new `FIELD_AUTH_SECRET` is fine for sign-in. Archive jobs in progress need the old `FIELD_ARCHIVE_SESSION_KEY`.
+
+Known limits: the whole database travels as one piece, so a very large one (an estimated 10 MB or more) can exceed the host's memory and fails with an alert. A backup does not say which code version made it, so note the commit you deploy and the date. Restoring needs more than 50 database statements in one call, and the host's limit is NOT YET VERIFIED.
 
 ## Unattended jobs
 

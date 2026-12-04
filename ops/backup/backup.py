@@ -9,7 +9,7 @@
   restore  put a backup into a new, empty site
 run and check need only the standard library; keygen, verify and restore need the cryptography package.
 """
-import argparse, base64, ctypes, datetime as dt, getpass, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, ctypes, datetime as dt, getpass, hashlib, http.client, json, os, re, shutil, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from decimal import Decimal
 from pathlib import Path
 
@@ -68,20 +68,24 @@ def call(site, path, token, body, headers=None, timeout=180):
         except Exception:
             code = None
         raise Failed(f'HTTP {err.code} {code or ""}'.strip()) from None
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
         raise Failed(type(err).__name__) from None
 
 
-def fetch(site, token, out):
+def fetch(site, token, out, deadline, key_id):
     """One whole backup into the open file `out`; returns its chunk count."""
     out.write(MAGIC)
     cursor, run, index = None, None, 0
     while True:
+        if time.monotonic() > deadline:  # before Windows stops the task, so that the alert is given
+            raise Failed('it took too long')
         data, headers = call(site, '/api/v1/backup', token, json.dumps({'cursor': cursor} if cursor else {}).encode())
         got = headers.get('X-Backup-Run') or ''
         # A sign-in page can answer 200: only a real chunk, in its place, counts.
         if headers.get('Content-Type') != 'application/octet-stream' or not re.fullmatch(r'[0-9a-f-]{36}', got) or headers.get('X-Backup-Index') != str(index) or (run and got != run) or len(data) < 384 + 12 + 16:
             raise Failed('unexpected reply')
+        if headers.get('X-Backup-Key') != key_id:
+            raise Failed('the site uses another unlocking key')
         run = got
         out.write(run.encode() + struct.pack('>IQ', index, len(data)) + data)
         cursor, index = headers.get('X-Backup-Next'), index + 1
@@ -135,25 +139,28 @@ def config(state):
     try:
         cfg = json.loads((state / 'config.json').read_text('utf-8'))
         token = protect(base64.b64decode(cfg['token']), undo=True).decode()
-        return origin(cfg['site']), Path(cfg['folder']), token
+        return origin(cfg['site']), Path(cfg['folder']), token, cfg['key']
     except (OSError, ValueError, KeyError) as err:
         raise Failed('not set up: run init') from err
 
 
-def run(state, if_due=False, wait=20):
-    site, folder, token = config(state)
+def run(state, if_due=False, wait=20, accept_smaller=False):
+    site, folder, token, key_id = config(state)
     if not folder.is_dir():
         raise Failed('the backup folder is missing: is Google Drive running?')
     now = dt.datetime.now(dt.timezone.utc)
     have = backups(folder, record(state))
     if if_due and have and dt.timedelta(0) <= now - taken(have[-1]) < dt.timedelta(hours=DUE_HOURS):
         return None
+    deadline = time.monotonic() + float(os.environ.get('MT_BACKUP_DEADLINE', 100 * 60))
+    for left in folder.glob('fieldbook-*.partial'):  # from a copy that failed
+        left.unlink()
     with tempfile.TemporaryDirectory(dir=state) as work:
         part = Path(work) / 'part'
         for attempt in range(4):
             try:
                 with part.open('wb') as out:
-                    fetch(site, token, out)
+                    fetch(site, token, out, deadline, key_id)
                 break
             except Failed as err:
                 # Someone saved a file while it ran: begin again.
@@ -166,10 +173,13 @@ def run(state, if_due=False, wait=20):
         shutil.copyfile(part, staged)
         if file_sha(staged) != digest:
             raise Failed('the copy in the backup folder does not match')
+        # Kept outside Drive: a file swapped in Drive will not match. Written first, so that a finished copy is never unknown.
+        with (state / 'sha256.txt').open('a', encoding='utf-8') as f:
+            f.write(f'{digest}  {target.name}\n')
+        biggest = max((p.stat().st_size for p in have), default=0)
         os.replace(staged, target)
-    # Kept outside Drive: a file swapped in Drive will not match.
-    with (state / 'sha256.txt').open('a', encoding='utf-8') as f:
-        f.write(f'{digest}  {target.name}\n')
+    if target.stat().st_size < biggest / 2 and not accept_smaller:  # a wiped or wrong site must not push the good copies out
+        raise Failed('the new backup is less than half the size of an earlier one, so no old copy was removed')
     have = backups(folder, record(state))
     for old in set(have) - keep(have):
         old.unlink()
@@ -177,7 +187,7 @@ def run(state, if_due=False, wait=20):
 
 
 def check(state):
-    _, folder, _ = config(state)
+    _, folder, _, _ = config(state)
     known = record(state)
     have = backups(folder, known)
     if not have:
@@ -273,24 +283,35 @@ def digest_rows(rows):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def pieces(head, body):
+    """The parts of files in one chunk, each with its own bytes."""
+    at = 0
+    for item in head['items']:
+        yield item, body[at:at + item['length']]
+        at += item['length']
+    if at != len(body):
+        raise Failed('a chunk has the wrong size')
+
+
 def read_backup(path, key_file, on_object):
     tables, objects, current, total, database_objects = None, 0, None, 0, None
     for head, body in opened(path, key_file):
         if head['kind'] == 'database':
             tables, database_objects = json.loads(body)['tables'], head['objects']
-        elif head['kind'] == 'object':
-            if head['offset'] == 0:
-                if current:
-                    raise Failed('a file is cut short')
-                current = (head, bytearray())
-            elif not current or current[0]['key'] != head['key'] or len(current[1]) != head['offset']:
-                raise Failed('the parts of a file are out of order')
-            current[1].extend(body)
-            if len(current[1]) >= head['size']:
-                if len(current[1]) != head['size']:
-                    raise Failed('a file has the wrong size')
-                on_object(current[0], bytes(current[1]))
-                objects, total, current = objects + 1, total + head['size'], None
+        elif head['kind'] == 'objects':
+            for item, part in pieces(head, body):
+                if item['offset'] == 0:
+                    if current:
+                        raise Failed('a file is cut short')
+                    current = (item, bytearray())
+                elif not current or current[0]['key'] != item['key'] or len(current[1]) != item['offset']:
+                    raise Failed('the parts of a file are out of order')
+                current[1].extend(part)
+                if len(current[1]) >= item['size']:
+                    if len(current[1]) != item['size']:
+                        raise Failed('a file has the wrong size')
+                    on_object(current[0], bytes(current[1]))
+                    objects, total, current = objects + 1, total + item['size'], None
         elif head['objects'] != objects or database_objects != objects or current:
             raise Failed('a file is missing')
     return tables, objects, total
@@ -323,13 +344,16 @@ def restore(state, path, key_file, site, token, sha=None):
 def send_backup(path, key_file, site, token):
     read_backup(path, key_file, lambda head, body: None)  # the whole file must be good before anything is sent
 
+    sent = []
+
     def send(head, body):
         meta = base64.b64encode(json.dumps({k: head[k] for k in ('key', 'httpMetadata', 'customMetadata')}).encode()).decode()
         reply, _ = call(site, '/api/v1/restore/object', token, body, {'Content-Type': 'application/octet-stream', 'X-Restore-Object': meta})
         if json.loads(reply)['sha256'] != hashlib.sha256(body).hexdigest():
             raise Failed('a file did not arrive whole')
+        sent.append([head['key'], head['size']])
     tables, objects, _ = read_backup(path, key_file, send)
-    reply, _ = call(site, '/api/v1/restore/database', token, json.dumps({'tables': tables}).encode())
+    reply, _ = call(site, '/api/v1/restore/database', token, json.dumps({'tables': tables, 'objects': sent}).encode())
     got = json.loads(reply)['tables']
     for name, t in tables.items():
         if got.get(name) != {'rows': len(t['rows']), 'sha256': digest_rows(t['rows'])}:
@@ -349,8 +373,8 @@ def main():
     a.add_argument('--state', type=Path, default=STATE)
     sub = a.add_subparsers(dest='do', required=True)
     sub.add_parser('keygen').add_argument('output', type=Path)
-    p = sub.add_parser('init'); p.add_argument('site'); p.add_argument('folder', type=Path)
-    sub.add_parser('run').add_argument('--if-due', action='store_true')
+    p = sub.add_parser('init'); p.add_argument('site'); p.add_argument('folder', type=Path); p.add_argument('public', type=Path, help='public.txt')
+    p = sub.add_parser('run'); p.add_argument('--if-due', action='store_true'); p.add_argument('--accept-smaller', action='store_true')
     sub.add_parser('check')
     p = sub.add_parser('verify'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('--sha256')
     p = sub.add_parser('restore'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('site'); p.add_argument('--sha256')
@@ -363,13 +387,14 @@ def main():
             site = origin(o.site)
             if not o.folder.is_dir():
                 raise Failed('the folder does not exist')
+            key_id = hashlib.sha256(base64.b64decode(o.public.read_text('ascii'), validate=False)).hexdigest()
             token = base64.b64encode(protect(secret('FIELD_BACKUP_TOKEN: ').encode())).decode()
             with open(o.state / 'config.json', 'w', encoding='utf-8', opener=owner_only) as f:
                 os.chmod(o.state / 'config.json', 0o600)  # one left by an earlier init keeps its old mode
-                json.dump({'site': site, 'folder': str(o.folder.resolve()), 'token': token}, f)
+                json.dump({'site': site, 'folder': str(o.folder.resolve()), 'token': token, 'key': key_id}, f)
             print('Saved.')
         elif o.do == 'run':
-            made = run(o.state, o.if_due, float(os.environ.get('MT_BACKUP_WAIT', 20)))
+            made = run(o.state, o.if_due, float(os.environ.get('MT_BACKUP_WAIT', 20)), o.accept_smaller)
             check(o.state)
             (o.state / 'ALERT.txt').unlink(missing_ok=True)
             print('Saved ' + made.name if made else 'Not due yet')
@@ -381,7 +406,7 @@ def main():
         else:
             tables, objects = restore(o.state, o.backup, o.key, o.site, secret('FIELD_RESTORE_TOKEN: '), o.sha256)
             print(f'Restored {tables} tables and {objects} files, all matching. Now remove FIELD_RESTORE_TOKEN from the site.')
-    except (Failed, OSError, ValueError, KeyError, TypeError) as err:
+    except Exception as err:  # nothing may fail without an alert
         message = str(err) if isinstance(err, Failed) else type(err).__name__
         print('FAILED: ' + message, file=sys.stderr)
         if o.do in ('run', 'check') and not os.environ.get('MT_BACKUP_QUIET'):

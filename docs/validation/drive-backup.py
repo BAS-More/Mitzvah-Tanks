@@ -15,8 +15,8 @@ with tempfile.TemporaryDirectory() as work:
         ports = dict(host.stdout.readline().split() for _ in range(2)); src, dst = ('http://127.0.0.1:' + ports[i] for i in '01')
         get = lambda u: urllib.request.urlopen(u).read(); mode = lambda m: get(src + '/__mode/' + m)
         assert 'not set up' in tool('run', ok=False)
-        for bad in ('http://example.invalid', 'https://example.invalid/x', 'https://u@example.invalid'): tool('init', bad, drive, ok=False, token=TOKEN)
-        tool('init', src, drive, ok=False, token='short'); tool('init', src, drive, token=TOKEN)
+        for bad in ('http://example.invalid', 'https://example.invalid/x', 'https://u@example.invalid'): tool('init', bad, drive, p / 'key/public.txt', ok=False, token=TOKEN)
+        tool('init', src, drive, p / 'key/public.txt', ok=False, token='short'); tool('init', src, drive, p / 'other/public.txt', token=TOKEN); assert 'another unlocking key' in tool('run', ok=False); tool('init', src, drive, p / 'key/public.txt', token=TOKEN)
         if os.name != 'nt':
             for f in (p / 'key/private.pem', state / 'config.json'): assert f.stat().st_mode & 0o077 == 0, f
             for d in (p / 'key', state): assert d.stat().st_mode & 0o077 == 0, d
@@ -33,15 +33,19 @@ with tempfile.TemporaryDirectory() as work:
         for parts in (items[:-1], [items[0], items[2], items[1], *items[3:]], swapped, items[1:], [*items, items[-1]]): tool('verify', made(parts), p / 'key/private.pem', '--sha256', B.file_sha(p / 'bad.mtbackup'), ok=False)
         fake = p / 'swap'; fake.mkdir(); shutil.copy(p / 'flip.mtbackup', fake / one.name); assert 'not the file' in tool('verify', fake / one.name, p / 'key/private.pem', ok=False)
         # a sign-in page, a redirect, constant change and a stopped folder all fail, leave no file and raise an alert; one change is retried
-        for m, says in (('login', 'unexpected'), ('redirect', 'HTTP 302'), ('changealways', 'changed')):
-            mode(m); assert says in tool('run', ok=False); assert B.backups(drive, B.record(state)) == [one] and (state / 'ALERT.txt').exists()
+        for m, says in (('login', 'unexpected'), ('cut', 'IncompleteRead'), ('redirect', 'HTTP 302'), ('changealways', 'changed')):
+            mode(m); (state / 'ALERT.txt').unlink(missing_ok=True); assert says in tool('run', ok=False); assert B.backups(drive, B.record(state)) == [one] and (state / 'ALERT.txt').exists()
+        mode('slow'); os.environ['MT_BACKUP_DEADLINE'] = '1'; assert 'too long' in tool('run', ok=False) and (state / 'ALERT.txt').exists(); del os.environ['MT_BACKUP_DEADLINE']
+        # any unexpected fault alerts too: here the record of copies cannot be read
+        mode(''); ledger = state / 'sha256.txt'; ledger.rename(state / 'kept'); ledger.mkdir(); (state / 'ALERT.txt').unlink(); tool('run', ok=False); assert (state / 'ALERT.txt').exists(); assert B.backups(drive, {one.name}) == [one]; ledger.rmdir(); (state / 'kept').rename(ledger)
+        left = drive / 'fieldbook-20260101T000000Z.partial'; left.write_bytes(b'x'); other = drive / 'other.partial'; other.write_bytes(b'x')
         mode(''); drive.rename(p / 'gone'); assert 'Google Drive' in tool('run', ok=False); (p / 'gone').rename(drive)
-        mode('changeonce'); tool('run'); mode(''); assert not (state / 'ALERT.txt').exists(); newest = B.backups(drive, B.record(state))[-1]; assert newest != one
+        mode('changeonce'); tool('run'); mode(''); assert not left.exists() and other.exists(); assert not (state / 'ALERT.txt').exists(); newest = B.backups(drive, B.record(state))[-1]; assert newest != one
         # restore: refused without the token or with a damaged file, then every row and file matches, then it is closed
         tool('restore', newest, p / 'key/private.pem', dst, ok=False, token='x' * 40); tool('restore', p / 'flip.mtbackup', p / 'key/private.pem', dst, '--sha256', B.file_sha(p / 'flip.mtbackup'), ok=False, token=RESTORE)
         assert not json.loads(get(dst + '/__dump'))['objects'], 'a damaged file sends nothing'
         assert 'all matching' in tool('restore', newest, p / 'key/private.pem', dst, token=RESTORE)
-        a, b = (json.loads(get(u + '/__dump')) for u in (src, dst)); assert a['objects'] == b['objects'] and len(a['objects']) == 5
+        a, b = (json.loads(get(u + '/__dump')) for u in (src, dst)); assert a['objects'] == b['objects'] and len(a['objects']) == 4
         for name, rows in a['tables'].items(): assert b['tables'][name] == ([] if name == 'account_sessions' else rows), name
         assert 'not_empty' in tool('restore', newest, p / 'key/private.pem', dst, ok=False, token=RESTORE)
         # files this PC did not write never count, are never deleted and are never restored without their fingerprint
@@ -54,6 +58,9 @@ with tempfile.TemporaryDirectory() as work:
         assert 'not the file' in tool('restore', fake / one.name, p / 'key/private.pem', dst, ok=False, token=RESTORE)
         saved = newest.read_bytes(); newest.write_bytes(saved[:-1]); assert 'not the file' in tool('check', ok=False); newest.write_bytes(saved)
         tool('run'); assert all(f.exists() for f in planted)
+        # a much smaller copy alerts and removes nothing
+        big = drive / 'fieldbook-20260202T000000Z.mtbackup'; big.write_bytes(b'0' * (3 * B.backups(drive, B.record(state))[-1].stat().st_size)); (state / 'sha256.txt').open('a').write('0' * 64 + '  ' + big.name + '\n')
+        assert 'less than half' in tool('run', ok=False); tool('run', '--accept-smaller'); big.unlink()
         # retention
         t0 = dt.datetime(2026, 12, 4, 3, tzinfo=dt.timezone.utc); many = [Path(f'fieldbook-{t0 - dt.timedelta(hours=12 * i):%Y%m%dT%H%M%SZ}.mtbackup') for i in range(1000)]; kept = B.keep(many)
         assert max(many) in kept and len({B.taken(x).date() for x in kept}) == len(kept) and len(kept) == 30 + 12 - len({(d.year, d.month) for d in sorted({B.taken(x).date() for x in many})[-30:]}), len(kept)
