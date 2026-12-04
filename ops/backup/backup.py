@@ -16,6 +16,7 @@ from pathlib import Path
 STATE = Path(os.environ.get('LOCALAPPDATA') or Path.home() / '.local' / 'state') / 'MitzvahTankBackup'
 NAME = re.compile(r'^fieldbook-(\d{8}T\d{6}Z)\.mtbackup$')
 MAGIC = b'MTBACKUP1\n'
+HELD = 'the new backup is less than half the size of the last one, so no old copy was removed. If that is right, use run --accept-smaller'
 DAILY, MONTHLY, STALE_HOURS, DUE_HOURS = 30, 12, 50, 20
 
 
@@ -153,8 +154,12 @@ def run(state, if_due=False, wait=20, accept_smaller=False):
     if if_due and have and dt.timedelta(0) <= now - taken(have[-1]) < dt.timedelta(hours=DUE_HOURS):
         return None
     deadline = time.monotonic() + float(os.environ.get('MT_BACKUP_DEADLINE', 100 * 60))
-    for left in folder.glob('fieldbook-*.partial'):  # from a copy that failed
-        left.unlink()
+    for left in folder.glob('fieldbook-*.partial'):  # from a copy that failed; a recent one may be another run's
+        try:
+            if time.time() - left.stat().st_mtime > 86400:
+                left.unlink()
+        except OSError:
+            pass  # in use, or not a file: it must not stop a backup
     with tempfile.TemporaryDirectory(dir=state) as work:
         part = Path(work) / 'part'
         for attempt in range(4):
@@ -176,10 +181,16 @@ def run(state, if_due=False, wait=20, accept_smaller=False):
         # Kept outside Drive: a file swapped in Drive will not match. Written first, so that a finished copy is never unknown.
         with (state / 'sha256.txt').open('a', encoding='utf-8') as f:
             f.write(f'{digest}  {target.name}\n')
-        biggest = max((p.stat().st_size for p in have), default=0)
+        size = {'database': len(next(chunks(part))[2]), 'total': part.stat().st_size}
         os.replace(staged, target)
-    if target.stat().st_size < biggest / 2 and not accept_smaller:  # a wiped or wrong site must not push the good copies out
-        raise Failed('the new backup is less than half the size of an earlier one, so no old copy was removed')
+    # A wiped or wrong site must not push the good copies out. The sizes of the last accepted copy are the measure.
+    sizes, held = state / 'sizes.json', state / 'held.txt'
+    last = json.loads(sizes.read_text('utf-8')) if sizes.exists() else {}
+    if not accept_smaller and any(size[k] < last.get(k, 0) / 2 for k in size):
+        held.write_text(target.name, 'utf-8')
+        raise Failed(HELD)
+    sizes.write_text(json.dumps(size), 'utf-8')
+    held.unlink(missing_ok=True)
     have = backups(folder, record(state))
     for old in set(have) - keep(have):
         old.unlink()
@@ -188,6 +199,8 @@ def run(state, if_due=False, wait=20, accept_smaller=False):
 
 def check(state):
     _, folder, _, _ = config(state)
+    if (state / 'held.txt').exists():
+        raise Failed(HELD)
     known = record(state)
     have = backups(folder, known)
     if not have:
@@ -203,7 +216,10 @@ def check(state):
 
 
 def alert(state, message):
-    (state / 'ALERT.txt').write_text(f'{dt.datetime.now():%Y-%m-%d %H:%M} Fieldbook backup: {message}\n', 'utf-8')
+    try:
+        (state / 'ALERT.txt').write_text(f'{dt.datetime.now():%Y-%m-%d %H:%M} Fieldbook backup: {message}\n', 'utf-8')
+    except OSError:
+        pass  # a full disk must not stop the notice below
     if os.name == 'nt':
         script = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$n=New-Object System.Windows.Forms.NotifyIcon;$n.Icon=[System.Drawing.SystemIcons]::Warning;"
                   "$n.Visible=$true;$n.ShowBalloonTip(15000,'Fieldbook backup failed',$env:MT_ALERT,'Warning');Start-Sleep 16;$n.Dispose()")
@@ -297,6 +313,8 @@ def read_backup(path, key_file, on_object):
     tables, objects, current, total, database_objects = None, 0, None, 0, None
     for head, body in opened(path, key_file):
         if head['kind'] == 'database':
+            if head['format'] != 2:
+                raise Failed('this backup has another format')
             tables, database_objects = json.loads(body)['tables'], head['objects']
         elif head['kind'] == 'objects':
             for item, part in pieces(head, body):
@@ -379,8 +397,8 @@ def main():
     p = sub.add_parser('verify'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('--sha256')
     p = sub.add_parser('restore'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('site'); p.add_argument('--sha256')
     o = a.parse_args()
-    o.state.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
+        o.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         if o.do == 'keygen':
             print('Made', keygen(o.output), 'Put it in your password manager, then delete the file. Enter public.txt as FIELD_BACKUP_PUBLIC_KEY.')
         elif o.do == 'init':

@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as work:
         mode('slow'); os.environ['MT_BACKUP_DEADLINE'] = '1'; assert 'too long' in tool('run', ok=False) and (state / 'ALERT.txt').exists(); del os.environ['MT_BACKUP_DEADLINE']
         # any unexpected fault alerts too: here the record of copies cannot be read
         mode(''); ledger = state / 'sha256.txt'; ledger.rename(state / 'kept'); ledger.mkdir(); (state / 'ALERT.txt').unlink(); tool('run', ok=False); assert (state / 'ALERT.txt').exists(); assert B.backups(drive, {one.name}) == [one]; ledger.rmdir(); (state / 'kept').rename(ledger)
-        left = drive / 'fieldbook-20260101T000000Z.partial'; left.write_bytes(b'x'); other = drive / 'other.partial'; other.write_bytes(b'x')
+        left = drive / 'fieldbook-20260101T000000Z.partial'; left.write_bytes(b'x'); os.utime(left, (1, 1)); other = drive / 'other.partial'; other.write_bytes(b'x')
         mode(''); drive.rename(p / 'gone'); assert 'Google Drive' in tool('run', ok=False); (p / 'gone').rename(drive)
         mode('changeonce'); tool('run'); mode(''); assert not left.exists() and other.exists(); assert not (state / 'ALERT.txt').exists(); newest = B.backups(drive, B.record(state))[-1]; assert newest != one
         # restore: refused without the token or with a damaged file, then every row and file matches, then it is closed
@@ -58,9 +58,19 @@ with tempfile.TemporaryDirectory() as work:
         assert 'not the file' in tool('restore', fake / one.name, p / 'key/private.pem', dst, ok=False, token=RESTORE)
         saved = newest.read_bytes(); newest.write_bytes(saved[:-1]); assert 'not the file' in tool('check', ok=False); newest.write_bytes(saved)
         tool('run'); assert all(f.exists() for f in planted)
-        # a much smaller copy alerts and removes nothing
-        big = drive / 'fieldbook-20260202T000000Z.mtbackup'; big.write_bytes(b'0' * (3 * B.backups(drive, B.record(state))[-1].stat().st_size)); (state / 'sha256.txt').open('a').write('0' * 64 + '  ' + big.name + '\n')
-        assert 'less than half' in tool('run', ok=False); tool('run', '--accept-smaller'); big.unlink()
+        # a much smaller database, or a much smaller copy, alerts until it is accepted, and removes nothing
+        size = json.loads((state / 'sizes.json').read_text()); (p / 'sizes').write_text(json.dumps(size))
+        for which in ('database', 'total'):
+            (state / 'sizes.json').write_text(json.dumps({**size, which: size[which] * 3})); before = set(drive.iterdir())
+            assert 'half the size' in tool('run', ok=False); assert before <= set(drive.iterdir()) and (state / 'ALERT.txt').exists()
+            assert 'half the size' in tool('run', '--if-due', ok=False) and 'half the size' in tool('check', ok=False) and (state / 'ALERT.txt').exists(), 'it does not clear itself'
+            assert 'half the size' in tool('run', ok=False), 'the second day does not pass either'
+            tool('run', '--accept-smaller'); tool('run'); tool('check'); assert not (state / 'ALERT.txt').exists() and json.loads((state / 'sizes.json').read_text())['total'] < size['total'] * 2
+        # an alert that cannot be written is still shown, and a locked or recent leftover does not stop a backup
+        shown = []; real, B.subprocess.run = B.subprocess.run, lambda *a, **k: shown.append(1); (state / 'ALERT.txt').mkdir()
+        B.alert(state, 'x'); B.subprocess.run = real; (state / 'ALERT.txt').rmdir(); assert shown or os.name != 'nt'
+        recent = drive / 'fieldbook-20260103T000000Z.partial'; recent.write_bytes(b'x'); tool('run'); assert recent.exists(); recent.unlink()
+        blocked = drive / 'fieldbook-20260104T000000Z.partial'; blocked.mkdir(); os.utime(blocked, (1, 1)); tool('run'); blocked.rmdir()
         # retention
         t0 = dt.datetime(2026, 12, 4, 3, tzinfo=dt.timezone.utc); many = [Path(f'fieldbook-{t0 - dt.timedelta(hours=12 * i):%Y%m%dT%H%M%SZ}.mtbackup') for i in range(1000)]; kept = B.keep(many)
         assert max(many) in kept and len({B.taken(x).date() for x in kept}) == len(kept) and len(kept) == 30 + 12 - len({(d.year, d.month) for d in sorted({B.taken(x).date() for x in many})[-30:]}), len(kept)

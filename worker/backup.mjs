@@ -24,9 +24,7 @@ async function backupPublicKey(env) {
   try {
     const raw = Uint8Array.from(atob(env.FIELD_BACKUP_PUBLIC_KEY), c => c.charCodeAt(0));
     const key = await crypto.subtle.importKey('spki', raw, {name: 'RSA-OAEP', hash: 'SHA-256'}, false, ['encrypt']);
-    if (key.algorithm.modulusLength !== 3072) return null;
-    key.backupId = await backupHex(raw);  // the PC checks that it is still the key it knows
-    return key;
+    return key.algorithm.modulusLength === 3072 ? {key, id: await backupHex(raw)} : null;  // the PC checks that the id is still the one it knows
   } catch { return null; }
 }
 
@@ -38,11 +36,11 @@ async function backupChunk(publicKey, run, index, head, body, next) {
   const key = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
   const aes = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
   const sealed = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv, additionalData: authBytes('mtb1|' + run + '|' + index)}, aes, plain));
-  const wrapped = new Uint8Array(await crypto.subtle.encrypt({name: 'RSA-OAEP'}, publicKey, key));
+  const wrapped = new Uint8Array(await crypto.subtle.encrypt({name: 'RSA-OAEP'}, publicKey.key, key));
   const out = new Uint8Array(wrapped.length + 12 + sealed.length);
   out.set(wrapped); out.set(iv, wrapped.length); out.set(sealed, wrapped.length + 12);
   return new Response(out, {headers: {'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-    'X-Backup-Run': run, 'X-Backup-Key': publicKey.backupId, 'X-Backup-Index': String(index), ...(next ? {'X-Backup-Next': next} : {})}});
+    'X-Backup-Run': run, 'X-Backup-Key': publicKey.id, 'X-Backup-Index': String(index), ...(next ? {'X-Backup-Next': next} : {})}});
 }
 
 // Every stored file, up to the upload time `max` when one is given: files added later are no part of the backup.
@@ -100,9 +98,11 @@ async function backupRequest(request, env) {
   }
   const page = await env.BUCKET.list({limit: 100, ...(at.after ? {startAfter: at.after} : {})});
   const items = [], bodies = [];
-  let {after, offset} = at, room = backupPart, full = false;
+  let {after, offset, part} = at, room = backupPart, full = false;
   for (const o of page.objects) {
-    if (+o.uploaded > at.max) { if (offset) return changed(); after = o.key; continue; }
+    if (part && (o.key > part[0] || (o.key === part[0] && o.etag !== part[1]))) return changed();
+    if (+o.uploaded > at.max) { if (part?.[0] === o.key) return changed(); after = o.key; continue; }
+    if (part && o.key !== part[0]) return changed();
     const length = Math.min(room, o.size - offset);
     if (items.length === backupItems || (o.size && !length)) { full = true; break; }
     const found = o.size === 0 ? await env.BUCKET.head(o.key) : await env.BUCKET.get(o.key, {range: {offset, length}, onlyIf: {etagMatches: o.etag}});
@@ -111,13 +111,14 @@ async function backupRequest(request, env) {
     if (body.length !== length) return changed();
     items.push({key: o.key, size: o.size, offset, length, httpMetadata: found.httpMetadata || {}, customMetadata: found.customMetadata || {}}); bodies.push(body);
     room -= length;
-    if (offset + length < o.size) { offset += length; full = true; break; }
-    after = o.key; offset = 0;
+    if (offset + length < o.size) { offset += length; part = [o.key, o.etag]; full = true; break; }
+    after = o.key; offset = 0; part = null;
   }
+  if (part && !items.length && !page.truncated) return changed();
   const body = new Uint8Array(backupPart - room);
   let filled = 0;
   for (const x of bodies) { body.set(x, filled); filled += x.length; }
-  return backupChunk(publicKey, at.run, at.index, {kind: 'objects', items}, body, await seal({...at, index: at.index + 1, after, offset, end: !full && !page.truncated}));
+  return backupChunk(publicKey, at.run, at.index, {kind: 'objects', items}, body, await seal({...at, index: at.index + 1, after, offset, part, end: !full && !page.truncated}));
 }
 
 // SQL that is true when the site holds any record. A restored or used site is never written to.

@@ -61,6 +61,14 @@ await t('a file added while it runs does not stop the export and is left for the
   for (const when of [0, 1]) for (const key of ['a/new', 'zz/new']) { const s = source(); await fill(s); const out = await exportAll(s, (i, x) => i === when ? x.env.BUCKET.put(key, 'x') : null);
     assert.equal(out.status, 200); assert.ok(!parts(out.chunks).some(c => c.key === key)); assert.equal(out.chunks.at(-1).objects, 4); assert.equal(new Set(parts(out.chunks).map(c => c.key)).size, 4); }
 });
+await t('a large file removed or replaced part way stops the export at once; one added before it does not', async () => {
+  const at = async (s, change) => { let n = 0; const out = await exportAll(s, (i, x) => { if (i === 1) { n++; return change(x); } }); assert.equal(n, 1); return out; };
+  const site = async () => { const s = source(); await fill(s); s.page = 1000; await s.env.BUCKET.put('video/c', Buffer.alloc(8 * 1024 * 1024)); return s; };
+  assert.equal((await at(await site(), x => x.env.BUCKET.delete('video/big'))).error, 'changed');
+  assert.equal((await at(await site(), x => x.env.BUCKET.put('video/big', 'small'))).error, 'changed');
+  const s = await site(), out = await at(s, x => x.env.BUCKET.put('video/aa', 'new')); assert.equal(out.status, 200); assert.equal(out.chunks.at(-1).objects, 5);
+  const big = parts(out.chunks).filter(c => c.key === 'video/big'); assert.ok(Buffer.concat(big.map(c => c.body)).equals(s.objects.get('video/big').bytes));
+});
 await t('many small files share a chunk, and the list of files is not read in full for each one', async () => {
   const s = source(); await fill(s, 10); for (let i = 0; i < 200; i++) await s.env.BUCKET.put('m/' + i, 'part ' + i);
   s.page = 1000; s.lists = 0; const out = await exportAll(s); assert.equal(out.status, 200); assert.equal(parts(out.chunks).length, 204); assert.ok(out.chunks.length <= 12, String(out.chunks.length)); assert.ok(s.lists <= 16, String(s.lists));
