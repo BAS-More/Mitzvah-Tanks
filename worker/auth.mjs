@@ -461,12 +461,14 @@ async function authSendCode(request, env, ctx, d) {
     const keep = held && held.contact_mac === send.contactMac;
     return authReply({sent: true}, 202, [await authChallengeSet(env, ...(keep ? parts : [crypto.randomUUID(), authRandomToken()]))]);
   }
+  // Built first: sealing the cookie waits, and a timer set before it could fire during it.
+  const reply = authReply({sent: true}, 202, [await authChallengeSet(env, id, secret)]);
   if (saved.deliver === 1) {
-    // After the reply: a macrotask, so the reply is built and returned before any outbound work starts.
+    // After the reply: a macrotask, so the reply is returned before any outbound work starts.
     if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(new Promise(resolve => setTimeout(resolve, 0)).then(() => authDeliver(env, contact, code, id)));
     else await authDeliver(env, contact, code, id);
   }
-  return authReply({sent: true}, 202, [await authChallengeSet(env, id, secret)]);
+  return reply;
 }
 
 async function authVerify(request, env) {
