@@ -284,7 +284,11 @@
     {
       "id": "drive-backup",
       "kind": "application-module",
-      "status": "local-tests-only",
+      "status": "published-unconfigured",
+      "publishedRevision": "42c6de5e16b7984b4bb7a998ef232118920c4018",
+      "siteVersion": 2,
+      "siteCommit": "cb46fbff5d60317e940ea767d18e96b023405ba6",
+      "hostedBackupRun": false,
       "evidence": "worker/backup.mjs"
     },
     {
@@ -295,8 +299,18 @@
     {
       "id": "drive-backup-pr-13",
       "kind": "pull-request",
+      "status": "merged",
+      "mergeRevision": "a4b159f6b6a8c2187a0afa2b80ab8812fdd0ea7b",
       "testedRevision": "f573083",
       "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/13"
+    },
+    {
+      "id": "drive-backup-pr-14",
+      "kind": "pull-request",
+      "status": "merged",
+      "mergeRevision": "42c6de5e16b7984b4bb7a998ef232118920c4018",
+      "testedRevision": "830b7a2",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/14"
     },
     {
       "id": "drive-backup-qa",
@@ -543,6 +557,11 @@
       "from": "sign-in-pr-12",
       "relationship": "follows_merged_implementation_in",
       "to": "sign-in-pr-11"
+    },
+    {
+      "from": "drive-backup-pr-14",
+      "relationship": "implements",
+      "to": "drive-backup"
     },
     {
       "from": "drive-backup-pr-13",
