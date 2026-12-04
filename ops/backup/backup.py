@@ -19,6 +19,11 @@ MAGIC = b'MTBACKUP1\n'
 DAILY, MONTHLY, STALE_HOURS, DUE_HOURS = 30, 12, 50, 20
 
 
+def file_sha(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
 class Failed(Exception):
     pass
 
@@ -98,8 +103,18 @@ def chunks(path):
             yield head[:36].decode(), index, data
 
 
-def backups(folder):
-    return sorted(p for p in folder.iterdir() if NAME.match(p.name)) if folder.is_dir() else []
+def record(state):
+    """Name to SHA-256 of every copy this PC wrote. It lives outside Drive, so nobody who can write to Drive can change it."""
+    try:
+        lines = (state / 'sha256.txt').read_text('utf-8').splitlines()
+    except FileNotFoundError:
+        return {}
+    return {name: digest for digest, _, name in (x.partition('  ') for x in lines)}
+
+
+def backups(folder, known):
+    """The copies this PC wrote. Any other file in the folder never counts and is never removed."""
+    return sorted(p for p in folder.iterdir() if NAME.match(p.name) and p.name in known) if folder.is_dir() else []
 
 
 def taken(path):
@@ -130,8 +145,8 @@ def run(state, if_due=False, wait=20):
     if not folder.is_dir():
         raise Failed('the backup folder is missing: is Google Drive running?')
     now = dt.datetime.now(dt.timezone.utc)
-    have = backups(folder)
-    if if_due and have and now - taken(have[-1]) < dt.timedelta(hours=DUE_HOURS):
+    have = backups(folder, record(state))
+    if if_due and have and dt.timedelta(0) <= now - taken(have[-1]) < dt.timedelta(hours=DUE_HOURS):
         return None
     with tempfile.TemporaryDirectory(dir=state) as work:
         part = Path(work) / 'part'
@@ -145,19 +160,17 @@ def run(state, if_due=False, wait=20):
                 if str(err) != 'HTTP 409 changed' or attempt == 3:
                     raise
                 time.sleep(wait)
-        with part.open('rb') as f:
-            digest = hashlib.file_digest(f, 'sha256').hexdigest()
+        digest = file_sha(part)
         target = folder / f'fieldbook-{now:%Y%m%dT%H%M%SZ}.mtbackup'
         staged = target.with_suffix('.partial')
         shutil.copyfile(part, staged)
-        with staged.open('rb') as f:
-            if hashlib.file_digest(f, 'sha256').hexdigest() != digest:
-                raise Failed('the copy in the backup folder does not match')
+        if file_sha(staged) != digest:
+            raise Failed('the copy in the backup folder does not match')
         os.replace(staged, target)
     # Kept outside Drive: a file swapped in Drive will not match.
     with (state / 'sha256.txt').open('a', encoding='utf-8') as f:
         f.write(f'{digest}  {target.name}\n')
-    have = backups(folder)
+    have = backups(folder, record(state))
     for old in set(have) - keep(have):
         old.unlink()
     return target
@@ -165,12 +178,17 @@ def run(state, if_due=False, wait=20):
 
 def check(state):
     _, folder, _ = config(state)
-    have = backups(folder)
+    known = record(state)
+    have = backups(folder, known)
     if not have:
         raise Failed('there is no backup')
     age = dt.datetime.now(dt.timezone.utc) - taken(have[-1])
     if age > dt.timedelta(hours=STALE_HOURS):
         raise Failed(f'the newest backup is {int(age.total_seconds() // 3600)} hours old')
+    if age < dt.timedelta(hours=-1):
+        raise Failed('the newest backup is dated in the future: check the clock')
+    if file_sha(have[-1]) != known[have[-1].name]:
+        raise Failed('the newest backup is not the file this PC saved')
     return have[-1]
 
 
@@ -182,13 +200,18 @@ def alert(state, message):
         subprocess.run(['powershell', '-NoProfile', '-Command', script], env={**os.environ, 'MT_ALERT': message}, check=False, capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
+def owner_only(path, flags):
+    """Created readable by its owner alone. Windows ignores the mode: there the folder's permissions decide."""
+    return os.open(path, flags, 0o600)
+
+
 def keygen(out):
     from cryptography.hazmat.primitives import serialization as s
     from cryptography.hazmat.primitives.asymmetric import rsa
     key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
     private = out / 'private.pem'
-    with private.open('xb') as f:
+    with open(private, 'xb', opener=owner_only) as f:
         f.write(key.private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption()))
     public = base64.b64encode(key.public_key().public_bytes(s.Encoding.DER, s.PublicFormat.SubjectPublicKeyInfo)).decode()
     (out / 'public.txt').write_text(public + '\n', 'ascii')
@@ -273,23 +296,31 @@ def read_backup(path, key_file, on_object):
     return tables, objects, total
 
 
-def verify(state, path, key_file):
-    known = state / 'sha256.txt'
-    with path.open('rb') as f:
-        digest = hashlib.file_digest(f, 'sha256').hexdigest()
-    if known.is_file():
-        lines = dict(reversed(x.split('  ', 1)) for x in known.read_text('utf-8').splitlines())
-        if path.name in lines and lines[path.name] != digest:
-            raise Failed('this is not the file this PC saved')
-        if path.name not in lines:
-            print('Note: this PC has no record of this file, so only its contents were checked.')
-    else:
-        print('Note: this PC has no record of any backup, so only its contents were checked.')
-    return read_backup(path, key_file, lambda head, body: None)
+def trusted(state, path, sha, work):
+    """A private copy of the file, proven to be one this PC wrote or to match the fingerprint given. Anyone with the public
+    key could make a file that opens, so an unknown file is refused."""
+    want = (sha or record(state).get(path.name) or '').lower()
+    if not re.fullmatch('[0-9a-f]{64}', want):
+        raise Failed('this PC has no record of this file: give its fingerprint with --sha256')
+    copy = Path(work) / 'copy'
+    shutil.copyfile(path, copy)  # checked and read from the copy, so it cannot be swapped in between
+    if file_sha(copy) != want:
+        raise Failed('this is not the file this PC saved')
+    return copy
 
 
-def restore(path, key_file, site, token):
+def verify(state, path, key_file, sha=None):
+    with tempfile.TemporaryDirectory(dir=state) as work:
+        return read_backup(trusted(state, path, sha, work), key_file, lambda head, body: None)
+
+
+def restore(state, path, key_file, site, token, sha=None):
     site = origin(site)
+    with tempfile.TemporaryDirectory(dir=state) as work:
+        return send_backup(trusted(state, path, sha, work), key_file, site, token)
+
+
+def send_backup(path, key_file, site, token):
     read_backup(path, key_file, lambda head, body: None)  # the whole file must be good before anything is sent
 
     def send(head, body):
@@ -321,10 +352,10 @@ def main():
     p = sub.add_parser('init'); p.add_argument('site'); p.add_argument('folder', type=Path)
     sub.add_parser('run').add_argument('--if-due', action='store_true')
     sub.add_parser('check')
-    p = sub.add_parser('verify'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path)
-    p = sub.add_parser('restore'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('site')
+    p = sub.add_parser('verify'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('--sha256')
+    p = sub.add_parser('restore'); p.add_argument('backup', type=Path); p.add_argument('key', type=Path); p.add_argument('site'); p.add_argument('--sha256')
     o = a.parse_args()
-    o.state.mkdir(parents=True, exist_ok=True)
+    o.state.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         if o.do == 'keygen':
             print('Made', keygen(o.output), 'Put it in your password manager, then delete the file. Enter public.txt as FIELD_BACKUP_PUBLIC_KEY.')
@@ -333,8 +364,9 @@ def main():
             if not o.folder.is_dir():
                 raise Failed('the folder does not exist')
             token = base64.b64encode(protect(secret('FIELD_BACKUP_TOKEN: ').encode())).decode()
-            (o.state / 'config.json').write_text(json.dumps({'site': site, 'folder': str(o.folder.resolve()), 'token': token}), 'utf-8')
-            os.chmod(o.state / 'config.json', 0o600)
+            with open(o.state / 'config.json', 'w', encoding='utf-8', opener=owner_only) as f:
+                os.chmod(o.state / 'config.json', 0o600)  # one left by an earlier init keeps its old mode
+                json.dump({'site': site, 'folder': str(o.folder.resolve()), 'token': token}, f)
             print('Saved.')
         elif o.do == 'run':
             made = run(o.state, o.if_due, float(os.environ.get('MT_BACKUP_WAIT', 20)))
@@ -344,10 +376,10 @@ def main():
         elif o.do == 'check':
             print('Newest:', check(o.state).name)
         elif o.do == 'verify':
-            tables, objects, total = verify(o.state, o.backup, o.key)
+            tables, objects, total = verify(o.state, o.backup, o.key, o.sha256)
             print(f'Good: {len(tables)} tables, {sum(len(t["rows"]) for t in tables.values())} rows, {objects} files, {total} bytes')
         else:
-            tables, objects = restore(o.backup, o.key, o.site, secret('FIELD_RESTORE_TOKEN: '))
+            tables, objects = restore(o.state, o.backup, o.key, o.site, secret('FIELD_RESTORE_TOKEN: '), o.sha256)
             print(f'Restored {tables} tables and {objects} files, all matching. Now remove FIELD_RESTORE_TOKEN from the site.')
     except (Failed, OSError, ValueError, KeyError, TypeError) as err:
         message = str(err) if isinstance(err, Failed) else type(err).__name__

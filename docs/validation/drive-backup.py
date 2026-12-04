@@ -17,8 +17,11 @@ with tempfile.TemporaryDirectory() as work:
         assert 'not set up' in tool('run', ok=False)
         for bad in ('http://example.invalid', 'https://example.invalid/x', 'https://u@example.invalid'): tool('init', bad, drive, ok=False, token=TOKEN)
         tool('init', src, drive, ok=False, token='short'); tool('init', src, drive, token=TOKEN)
+        if os.name != 'nt':
+            for f in (p / 'key/private.pem', state / 'config.json'): assert f.stat().st_mode & 0o077 == 0, f
+            for d in (p / 'key', state): assert d.stat().st_mode & 0o077 == 0, d
         if os.name == 'nt': assert TOKEN not in (state / 'config.json').read_text() and base64.b64encode(TOKEN.encode()).decode() not in (state / 'config.json').read_text()
-        assert 'no backup' in tool('check', ok=False); tool('run'); one, = B.backups(drive); tool('check'); assert 'Not due' in tool('run', '--if-due') and len(list(drive.iterdir())) == 1
+        assert 'no backup' in tool('check', ok=False); tool('run'); one, = B.backups(drive, B.record(state)); tool('check'); assert 'Not due' in tool('run', '--if-due') and len(list(drive.iterdir())) == 1
         assert 'Good: ' in tool('verify', one, p / 'key/private.pem'); assert 'wrong key' in tool('verify', one, p / 'other/private.pem', ok=False)
         # damage: a changed byte, a missing end, chunks swapped, and a file swapped for another one
         raw = one.read_bytes(); items = list(B.chunks(one))
@@ -26,24 +29,39 @@ with tempfile.TemporaryDirectory() as work:
             f = p / 'bad.mtbackup'; f.write_bytes(B.MAGIC + b''.join(r.encode() + B.struct.pack('>IQ', i, len(d)) + d for r, i, d in parts)); return f
         (p / 'cut.mtbackup').write_bytes(raw[:-1]); (p / 'flip.mtbackup').write_bytes(raw[:-5] + bytes([raw[-5] ^ 1]) + raw[-4:])
         swapped = [items[0], (items[1][0], 1, items[2][2]), (items[2][0], 2, items[1][2]), *items[3:]]
-        for f in (p / 'cut.mtbackup', p / 'flip.mtbackup', made(items[:-1]), made([items[0], items[2], items[1], *items[3:]]), made(swapped), made(items[1:]), made([*items, items[-1]])): tool('verify', f, p / 'key/private.pem', ok=False) if f.name != 'bad.mtbackup' else None
-        for parts in (items[:-1], [items[0], items[2], items[1], *items[3:]], swapped, items[1:], [*items, items[-1]]): tool('verify', made(parts), p / 'key/private.pem', ok=False)
+        for f in (p / 'cut.mtbackup', p / 'flip.mtbackup', made(items[:-1]), made([items[0], items[2], items[1], *items[3:]]), made(swapped), made(items[1:]), made([*items, items[-1]])): tool('verify', f, p / 'key/private.pem', '--sha256', B.file_sha(f), ok=False) if f.name != 'bad.mtbackup' else None
+        for parts in (items[:-1], [items[0], items[2], items[1], *items[3:]], swapped, items[1:], [*items, items[-1]]): tool('verify', made(parts), p / 'key/private.pem', '--sha256', B.file_sha(p / 'bad.mtbackup'), ok=False)
         fake = p / 'swap'; fake.mkdir(); shutil.copy(p / 'flip.mtbackup', fake / one.name); assert 'not the file' in tool('verify', fake / one.name, p / 'key/private.pem', ok=False)
         # a sign-in page, a redirect, constant change and a stopped folder all fail, leave no file and raise an alert; one change is retried
         for m, says in (('login', 'unexpected'), ('redirect', 'HTTP 302'), ('changealways', 'changed')):
-            mode(m); assert says in tool('run', ok=False); assert B.backups(drive) == [one] and (state / 'ALERT.txt').exists()
+            mode(m); assert says in tool('run', ok=False); assert B.backups(drive, B.record(state)) == [one] and (state / 'ALERT.txt').exists()
         mode(''); drive.rename(p / 'gone'); assert 'Google Drive' in tool('run', ok=False); (p / 'gone').rename(drive)
-        mode('changeonce'); tool('run'); mode(''); assert not (state / 'ALERT.txt').exists(); newest = B.backups(drive)[-1]; assert newest != one
+        mode('changeonce'); tool('run'); mode(''); assert not (state / 'ALERT.txt').exists(); newest = B.backups(drive, B.record(state))[-1]; assert newest != one
         # restore: refused without the token or with a damaged file, then every row and file matches, then it is closed
-        tool('restore', newest, p / 'key/private.pem', dst, ok=False, token='x' * 40); tool('restore', p / 'flip.mtbackup', p / 'key/private.pem', dst, ok=False, token=RESTORE)
+        tool('restore', newest, p / 'key/private.pem', dst, ok=False, token='x' * 40); tool('restore', p / 'flip.mtbackup', p / 'key/private.pem', dst, '--sha256', B.file_sha(p / 'flip.mtbackup'), ok=False, token=RESTORE)
         assert not json.loads(get(dst + '/__dump'))['objects'], 'a damaged file sends nothing'
         assert 'all matching' in tool('restore', newest, p / 'key/private.pem', dst, token=RESTORE)
         a, b = (json.loads(get(u + '/__dump')) for u in (src, dst)); assert a['objects'] == b['objects'] and len(a['objects']) == 5
         for name, rows in a['tables'].items(): assert b['tables'][name] == ([] if name == 'account_sessions' else rows), name
         assert 'not_empty' in tool('restore', newest, p / 'key/private.pem', dst, ok=False, token=RESTORE)
+        # files this PC did not write never count, are never deleted and are never restored without their fingerprint
+        planted = [drive / 'fieldbook-20990101T000000Z.mtbackup', drive / 'fieldbook-20200102T000000Z.mtbackup']
+        for f in planted: f.write_bytes(newest.read_bytes())
+        assert B.check(state) == newest, 'a planted name is not the newest backup'
+        assert 'no record' in tool('verify', planted[0], p / 'key/private.pem', ok=False)
+        assert 'no record' in tool('restore', planted[0], p / 'key/private.pem', dst, ok=False, token=RESTORE)
+        sha = B.file_sha(planted[0]); assert 'Good' in tool('verify', planted[0], p / 'key/private.pem', '--sha256', sha.upper()); assert 'not the file' in tool('verify', planted[0], p / 'key/private.pem', '--sha256', '0' * 64, ok=False)
+        assert 'not the file' in tool('restore', fake / one.name, p / 'key/private.pem', dst, ok=False, token=RESTORE)
+        saved = newest.read_bytes(); newest.write_bytes(saved[:-1]); assert 'not the file' in tool('check', ok=False); newest.write_bytes(saved)
+        tool('run'); assert all(f.exists() for f in planted)
         # retention
         t0 = dt.datetime(2026, 12, 4, 3, tzinfo=dt.timezone.utc); many = [Path(f'fieldbook-{t0 - dt.timedelta(hours=12 * i):%Y%m%dT%H%M%SZ}.mtbackup') for i in range(1000)]; kept = B.keep(many)
         assert max(many) in kept and len({B.taken(x).date() for x in kept}) == len(kept) and len(kept) == 30 + 12 - len({(d.year, d.month) for d in sorted({B.taken(x).date() for x in many})[-30:]}), len(kept)
-        old = drive / 'fieldbook-20200101T000000Z.mtbackup'; old.write_bytes(b''); note = drive / 'mine.txt'; note.write_text('x'); tool('run'); assert note.exists(), 'only backups are removed'
+        old = drive / 'fieldbook-20200101T000000Z.mtbackup'; old.write_bytes(b''); (state / 'sha256.txt').open('a').write('0' * 64 + '  ' + old.name + '\n'); note = drive / 'mine.txt'; note.write_text('x'); 
+        extra = [drive / f'fieldbook-2019{m:02}01T000000Z.mtbackup' for m in range(1, 13)]
+        for f in extra: f.write_bytes(b''); (state / 'sha256.txt').open('a').write('0' * 64 + '  ' + f.name + '\n')
+        for d in range(1, 29):
+            f = drive / f'fieldbook-202002{d:02}T000000Z.mtbackup'; f.write_bytes(b''); (state / 'sha256.txt').open('a').write('0' * 64 + '  ' + f.name + '\n')
+        tool('run'); assert note.exists() and all(f.exists() for f in planted) and not extra[0].exists(), 'only copies this PC wrote are removed'
     finally: host.kill(); host.wait()
 print('PASS backup, damage checks, retry, alerts, retention, restore of every row and file, and restore refusal on a used site')
