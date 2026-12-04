@@ -266,6 +266,51 @@
         "docs/validation/field-waha-e2e.py"
       ],
       "evidence": "docs/validation/EVIDENCE.md"
+    },
+    {
+      "id": "sign-in-pr-11",
+      "kind": "pull-request",
+      "status": "merged",
+      "mergeRevision": "70449d5c1f2ee8081884431e6279227fca63b6be",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/11"
+    },
+    {
+      "id": "sign-in-pr-12",
+      "kind": "pull-request",
+      "status": "merged",
+      "mergeRevision": "38e532bfd602f066fcbb64dd9a3ba8fa1d4fb584",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/12"
+    },
+    {
+      "id": "drive-backup",
+      "kind": "application-module",
+      "status": "local-tests-only",
+      "evidence": "worker/backup.mjs"
+    },
+    {
+      "id": "drive-backup-tool",
+      "kind": "operator-tool",
+      "evidence": "ops/backup/backup.py"
+    },
+    {
+      "id": "drive-backup-pr-13",
+      "kind": "pull-request",
+      "testedRevision": "f573083",
+      "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/13"
+    },
+    {
+      "id": "drive-backup-qa",
+      "kind": "local-regression-run",
+      "testedRevision": "f573083",
+      "checksPassed": 39,
+      "checksTotal": 40,
+      "failed": [
+        "qa-support/component/auth.mjs"
+      ],
+      "notRun": [
+        "docs/validation/field-waha-e2e.py"
+      ],
+      "evidence": "docs/validation/EVIDENCE.md"
     }
   ],
   "edges": [
@@ -488,6 +533,41 @@
       "from": "owner-decisions",
       "relationship": "records_direction_for",
       "to": "sign-in"
+    },
+    {
+      "from": "sign-in-pr-11",
+      "relationship": "follows_merged_implementation_in",
+      "to": "sign-in-pr-10"
+    },
+    {
+      "from": "sign-in-pr-12",
+      "relationship": "follows_merged_implementation_in",
+      "to": "sign-in-pr-11"
+    },
+    {
+      "from": "drive-backup-pr-13",
+      "relationship": "implements",
+      "to": "drive-backup"
+    },
+    {
+      "from": "drive-backup-pr-13",
+      "relationship": "implements",
+      "to": "drive-backup-tool"
+    },
+    {
+      "from": "drive-backup-tool",
+      "relationship": "fetches_and_restores_through",
+      "to": "drive-backup"
+    },
+    {
+      "from": "drive-backup-qa",
+      "relationship": "tested",
+      "to": "drive-backup-pr-13"
+    },
+    {
+      "from": "community-operations",
+      "relationship": "describes",
+      "to": "drive-backup"
     }
   ]
 }

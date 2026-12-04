@@ -44,7 +44,7 @@ The [local integration](../validation/field-waha-e2e.py) uses both application W
 
 ### Phone and email sign-in
 
-Sign-in sets a session cookie (`__Host-mt_session`) after a six-digit code. The code goes by email or WhatsApp. `worker/auth.mjs` holds the contacts, codes, sessions and `/api/auth/*` routes. On each request, `accountIdentity` in `worker/members.mjs` reads the session and checks that the member is still active. Identity no longer comes from a platform header. `REIMBURSEMENT_MEMBERS` is now keyed by member id, and an entry with an old key gives practice mode without an error. Server and screens are built and not deployed. They include replacing a lost Admin contact, with screens on My account, the Admin home and the member list. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. [Auth module](../../worker/auth.mjs) · [Members](../../worker/members.mjs)
+Sign-in sets a session cookie (`__Host-mt_session`) after a six-digit code. The code goes by email or WhatsApp. `worker/auth.mjs` holds the contacts, codes, sessions and `/api/auth/*` routes. On each request, `accountIdentity` in `worker/members.mjs` reads the session and checks that the member is still active. Identity no longer comes from a platform header. `REIMBURSEMENT_MEMBERS` is now keyed by member id, and an entry with an old key gives practice mode without an error. Server and screens are merged, and hosted sign-in is NOT YET VERIFIED. They include replacing a lost Admin contact, with screens on My account, the Admin home and the member list. Real email, invitation, screen and WhatsApp behaviour is NOT YET VERIFIED. [Auth module](../../worker/auth.mjs) · [Members](../../worker/members.mjs)
 
 ```mermaid
 flowchart LR
@@ -57,6 +57,20 @@ flowchart LR
     Jobs["Minute jobs: signin and recovery"] --> Auth
     Auth --> D1["D1 tables from migration 0012"]
     Auth --> Identity["accountIdentity in worker/members.mjs"]
+```
+
+### Encrypted backup
+
+In [PR #13](https://github.com/BAS-More/Mitzvah-Tanks/pull/13), tested on local sites only. The site encrypts each piece to a public key, so Drive and the PC hold nothing readable without the unlocking key. [Worker](../../worker/backup.mjs) · [PC tool](../../ops/backup/backup.py) · [Design](../superpowers/specs/2026-12-04-drive-backup-design.md) · [Setup and limits](../community-operations.md#encrypted-backup-to-google-drive)
+
+```mermaid
+flowchart LR
+    DB["Community D1"] --> Export["/api/v1/backup: encrypted pieces"]
+    Objects["Private object bucket"] --> Export
+    Export --> PC["PC tool: checks, fingerprints, alerts"]
+    PC --> Drive["Google Drive folder: encrypted copies"]
+    Drive --> Restore["PC tool with the unlocking key"]
+    Restore --> Empty["/api/v1/restore: a new, empty site only"]
 ```
 
 ## Historical version-33 runtime

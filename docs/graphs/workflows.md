@@ -44,7 +44,7 @@ These maps describe the application source at `e35e226c81f23054bdc39c5a05e6cf82b
 
 ## Phone and email sign-in
 
-This workflow is in [PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10) and is not deployed. The rules and limits are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
+This workflow is in [PR #10](https://github.com/BAS-More/Mitzvah-Tanks/pull/10) and is merged; hosted sign-in is NOT YET VERIFIED. The rules and limits are in the [community runbook](../community-operations.md#publishing-phone-and-email-sign-in).
 
 ```mermaid
 flowchart TD

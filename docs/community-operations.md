@@ -26,7 +26,7 @@ Use one application release per community with its own site, D1 database and pri
 
 ## Publishing phone and email sign-in
 
-Phone and email sign-in, server and screens together, is built and not deployed, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list) (see "Replacing a lost Admin contact" below).
+Phone and email sign-in, server and screens together, is merged and on a new public ChatGPT Site where nobody can sign in until its settings are entered, with the accessibility fixes, the relay clean-up and replacing a lost Admin contact (screens on My account, the Admin home and the member list) (see "Replacing a lost Admin contact" below).
 
 ### Before you publish
 
@@ -207,6 +207,31 @@ python3 scripts/community-backup.py restore /private/backups/pilot-01 /private/r
 With authorised provider access, export D1 SQL to protected storage and record the database identity, app revision, migration state and a recovery timestamp/bookmark. For supported D1 deployments, `wrangler d1 export <database> --remote --output=<private-file.sql>` produces a portable export. Retain any archive session encryption key independently in the approved secret manager. Capture the corresponding entire private R2 bucket, including reimbursement and archive state, with S3-compatible List/Get/Head operations, retaining object keys, byte lengths, content types, custom metadata and an independent SHA-256 inventory. The hosting operator may need to provide these controls for managed Sites bindings. [D1 import and export](https://developers.cloudflare.com/d1/best-practices/import-export-data/) · [R2 S3 operations](https://developers.cloudflare.com/r2/api/s3/api/)
 
 Recover into fresh staging resources first. Import the SQL, restore the original object keys and their metadata, apply later migrations once if necessary, then exercise membership, a previously submitted visitor form, a private receipt and a completed walkaround as their authorised users. Check both the allowed and denied access cases. Verify object checksums and inventory before any separate traffic cutover. Preserve the previous service for rollback. D1 Time Travel is available on supported provider databases and also requires a matching private-object recovery point. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+
+## Encrypted backup to Google Drive
+
+Tested on local sites with made-up records. NOT YET VERIFIED on ChatGPT Sites: keep real members' details out until one backup and restore has been proven there. [Design](superpowers/specs/2026-12-04-drive-backup-design.md)
+
+The PC fetches the backup and Google Drive for desktop uploads it. Drive only ever holds encrypted files. The PC must be on, with Drive signed in. Python 3.11 or later is needed. `keygen`, `verify` and `restore` also need the `cryptography` package.
+
+1. `python ops/backup/backup.py keygen <a new folder in your user profile, outside Drive, OneDrive and shared folders>`. The key file is not locked with a password, and on Windows only that folder's permissions protect it. Put `private.pem` in the password manager, check that it opens there, then delete the file. Without it no backup can ever be opened.
+2. In the site's settings enter `FIELD_BACKUP_PUBLIC_KEY` (the contents of `public.txt`) and `FIELD_BACKUP_TOKEN` (at least 32 random characters, used for nothing else). Redeploy. `FIELD_AUTH_SECRET` must already be set.
+3. `python ops/backup/backup.py init <site address> <Drive folder> <public.txt>` asks for the token. Make a new folder for each site. Windows protects the token so that only this Windows user on this PC can read it.
+4. `python ops/backup/backup.py run`, then `verify <backup> <private.pem>`. Check that the file has finished uploading in Drive.
+5. `pwsh -File ops/backup/schedule.ps1` copies the tool to `%LOCALAPPDATA%\MitzvahTankBackup` and registers two tasks: the daily backup, and a daily check that a recent copy exists. They run only while this Windows user is signed in. A start that was missed runs later. Run it again after the tool changes.
+6. Copy `sha256.txt` from that folder to the password manager, and again each month with a `verify` of the newest copy. Without its fingerprint a copy is refused on another PC.
+
+A failed or late backup shows a Windows notice and writes `ALERT.txt` in `%LOCALAPPDATA%\MitzvahTankBackup`. Nothing alerts while the PC is off, Python is missing or both tasks are disabled. A copy whose database or total is under half the size of the last accepted one alerts until you run `run --accept-smaller`, and removes nothing. Drive needs room for up to 42 full copies. The tool keeps the newest copy of each of the last 30 days and 12 months that have one. Only copies listed in `sha256.txt` count as recent or are ever removed, and `verify` and `restore` refuse any other file. On another PC, give the fingerprint with `--sha256`.
+
+The tool sees that the file is in the Drive folder. It cannot see whether Drive has uploaded it.
+
+**Restore** goes only into a new, empty site with the same code and database version. Keep it away from members and keep `FIELD_WA_ENABLE_SEND` off, because the restored queue can hold unsent messages. Set `FIELD_RESTORE_TOKEN` (new, at least 32 random characters), redeploy, then run `python ops/backup/backup.py restore <backup> <private.pem> <new site address>`. It checks the whole file before sending anything, then compares every table and file. Remove `FIELD_RESTORE_TOKEN` and redeploy. It ends only when the bucket holds exactly the backup's files, and it never replaces a file. If the tool reports a failure after it began, start again with another new site.
+
+After a restore, check these before members return. Sign-in sessions, codes and contact replacements are not in a backup, so everyone signs in again and Admins start any replacement again. Crew and visitor invitations and contact links that were withdrawn after the backup are back: withdraw them again. Keep `FIELD_EMAIL_API_KEY` unset until then.
+
+Keep every `FIELD_` setting of the site in the password manager too: a backup holds none. A new `FIELD_AUTH_SECRET` is fine for sign-in. Archive jobs in progress need the old `FIELD_ARCHIVE_SESSION_KEY`.
+
+Known limits: the whole database travels as one piece, so a very large one (an estimated 10 MB or more) can exceed the host's memory and fails with an alert. A backup does not say which code version made it, so note the commit you deploy and the date. Restoring needs more than 50 database statements in one call, and the host's limit is NOT YET VERIFIED.
 
 ## Unattended jobs
 

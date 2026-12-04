@@ -12,7 +12,7 @@ for script in accounts invites positions ui sw_check preview-safety field_fleet 
   "$python_bin" "$qa_dir/accounts/$script.py"
 done
 node "$qa_dir/accounts/d1-adapter.mjs"
-for script in auth auth-whatsapp auth-invites auth-gaps auth-recovery identity-switch account-sqlite-smoke crew-invite-sql receipt-cas practice-custody field-custody field-shift-edit field-media visitor-origin; do
+for script in auth auth-whatsapp auth-invites auth-gaps auth-recovery identity-switch account-sqlite-smoke crew-invite-sql receipt-cas practice-custody field-custody field-shift-edit field-media visitor-origin backup; do
   node "$qa_dir/component/$script.mjs"
 done
 for script in invite-ui-smoke mobile-guide-tests; do
@@ -25,6 +25,8 @@ done
 node docs/validation/field-status-delivery.mjs
 "$python_bin" docs/validation/field-status-two-profiles.py
 "$python_bin" docs/validation/community-backup.py
+"$python_bin" docs/validation/drive-backup-digest.py
+"$python_bin" docs/validation/drive-backup.py
 outreach_args=(--browser)
 if [[ -n "${CHROMIUM_EXECUTABLE:-}" ]]; then
   outreach_args+=(--chromium "$CHROMIUM_EXECUTABLE")
