@@ -4,7 +4,7 @@ Release-review work merged into `main` through PR #1 and PR #2 adds signed-in fi
 
 ## Run the current checks
 
-From this directory in a checkout, use Bash, Node 24, npm, Python 3.10+ and OpenSSL. The browser fixtures start and stop loopback servers using Unix process-group signals. The verified environment used Node 24.22.3, Python 3.12 and Playwright 1.62.0.
+From this directory in a checkout, use Bash, Node 24, npm, Python 3.11+ and OpenSSL. The browser fixtures start and stop loopback servers using Unix process-group signals. The verified environment used Node 24.22.3, Python 3.12 and Playwright 1.62.0.
 
 ```bash
 QA_DIR="$PWD"
@@ -12,7 +12,7 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel)"
 (cd "$PROJECT_ROOT" && npm ci && npm run build)
 npm ci --prefix "$QA_DIR"
 python3 -m venv "$QA_DIR/.venv"
-"$QA_DIR/.venv/bin/python" -m pip install playwright==1.62.0
+"$QA_DIR/.venv/bin/python" -m pip install playwright==1.62.0 cryptography==46.0.6
 "$QA_DIR/.venv/bin/python" -m playwright install chromium
 PYTHON="$QA_DIR/.venv/bin/python" bash "$QA_DIR/run-current.sh"
 ```

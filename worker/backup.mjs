@@ -65,6 +65,27 @@ async function backupTables(env) {
 
 const backupSelect = (name, columns) => 'SELECT ' + columns.map(c => '"' + c + '"').join(',') + ' FROM "' + name + '" ORDER BY rowid';
 const backupRows = (result, columns) => result.results.map(r => columns.map(c => r[c]));
+// An unused contact link would sign someone in on the restored site, so it is blanked. The contact itself stays.
+const backupBlank = {account_contacts: new Set(['link_hash', 'link_expires_at'])};
+
+// A request body up to `max` bytes, or null. Reading stops at the limit, whatever size was declared.
+async function backupBody(request, max) {
+  const reader = request.body?.getReader(), parts = [];
+  let size = 0;
+  while (reader) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) { await reader.cancel(); return null; }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { bytes.set(p, at); at += p.length; }
+  return bytes;
+}
+
+const backupDetails = o => JSON.stringify([o?.httpMetadata, o?.customMetadata].map(m => Object.entries(JSON.parse(JSON.stringify(m || {}))).sort()));
 
 async function backupRequest(request, env) {
   if (request.method !== 'POST') return json({error: 'method_not_allowed'}, 405, {Allow: 'POST'});
@@ -86,7 +107,7 @@ async function backupRequest(request, env) {
     const results = await env.DB.batch(names.map(n => env.DB.prepare(backupSelect(n, columns[n]))));
     if ((await backupInventory(env)).hash !== stock.hash) return changed();
     const tables = {};
-    names.forEach((n, i) => { tables[n] = {columns: columns[n], rows: backupRows(results[i], columns[n])}; });
+    names.forEach((n, i) => { tables[n] = {columns: columns[n], rows: backupRows(results[i], columns[n]).map(r => backupBlank[n] ? r.map((v, j) => backupBlank[n].has(columns[n][j]) ? null : v) : r)}; });
     return backupChunk(publicKey, run, 0, {kind: 'database', format: 2, at: new Date().toISOString(), objects: stock.objects.length}, authBytes(JSON.stringify({tables})),
       await seal({run, index: 1, after: '', offset: 0, max: stock.newest, hash: stock.hash}));
   }
@@ -137,13 +158,13 @@ async function restoreRequest(request, env) {
     try { meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(request.headers.get('X-Restore-Object') || ''), c => c.charCodeAt(0)))); } catch { meta = null; }
     if (typeof meta?.key !== 'string' || !meta.key || meta.key.length > 1024) return json({error: 'invalid_request'}, 400);
     if (Number(request.headers.get('Content-Length')) > backupObjectBytes) return json({error: 'invalid_request'}, 400);
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.length > backupObjectBytes) return json({error: 'invalid_request'}, 400);
+    const bytes = await backupBody(request, backupObjectBytes);
+    if (!bytes) return json({error: 'invalid_request'}, 400);
     // The bucket checks the hash of what it stores. A file already there is never replaced, but the same one may be sent again.
     const sha256 = await backupHex(bytes);
     if (!await env.BUCKET.put(meta.key, bytes, {sha256, onlyIf: {etagDoesNotMatch: '*'}, httpMetadata: meta.httpMetadata || {}, customMetadata: meta.customMetadata || {}})) {
       const stored = await env.BUCKET.get(meta.key);
-      if (!stored || stored.size !== bytes.length || await backupHex(new Uint8Array(await stored.arrayBuffer())) !== sha256) return json({error: 'file_exists'}, 409);
+      if (!stored || stored.size !== bytes.length || backupDetails(stored) !== backupDetails(meta) || await backupHex(new Uint8Array(await stored.arrayBuffer())) !== sha256) return json({error: 'file_exists'}, 409);
     }
     return json({sha256});
   }
