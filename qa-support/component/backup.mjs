@@ -106,6 +106,23 @@ await t('restore never overwrites a stored file, accepts the same file again, an
   await c.env.BUCKET.put('other', 'x'); const r = await restoreAll(c, out.chunks); assert.equal(r.status, 409); assert.equal((await r.json()).error, 'files_differ'); assert.equal(c.n('SELECT count(*) n FROM account_members'), 0);
   await closed(await post(target(), '/api/v1/restore/database', RESTORE, {...JSON.parse(out.chunks[0].body), objects: [['a/empty', 0]]}), 409);
 });
+await t('a stored file with the same bytes but other details is not the same file', async () => {
+  const meta = {key: 'k', httpMetadata: {contentType: 'image/png'}, customMetadata: {owner: 'm1', linkedPerson: 'p1'}}, bytes = Buffer.from('v');
+  for (const other of [{...meta, customMetadata: {owner: 'm2', linkedPerson: 'p1'}}, {...meta, customMetadata: {}}, {...meta, httpMetadata: {contentType: 'text/html'}}]) {
+    const b = target(); assert.equal((await putObject(b, other, bytes)).status, 200); await closed(await putObject(b, meta, bytes), 409); assert.deepEqual(b.objects.get('k').custom, other.customMetadata); }
+  const b = target(); assert.equal((await putObject(b, meta, bytes)).status, 200); assert.equal((await putObject(b, {...meta, customMetadata: {linkedPerson: 'p1', owner: 'm1'}}, bytes)).status, 200, 'the order of the details does not matter');
+});
+await t('a contact link that has not been used is not in the backup', async () => {
+  const s = source(); await fill(s, 10); s.sql.exec("INSERT INTO account_contacts(member_id,kind,value,verified_at,created_at,link_hash,link_expires_at) VALUES('m2','phone','+61400000000',NULL,1,'" + 'c'.repeat(64) + "',9999999999999)");
+  const c = JSON.parse((await exportAll(s)).chunks[0].body).tables.account_contacts, row = Object.fromEntries(c.rows.find(r => r.includes('+61400000000')).map((v, i) => [c.columns[i], v]));
+  assert.deepEqual([row.link_hash, row.link_expires_at, row.member_id, row.verified_at], [null, null, 'm2', null]);
+  assert.equal(c.rows.filter(r => r[c.columns.indexOf('verified_at')]).length, 2);
+});
+await t('an oversized upload without a declared size is cut off early', async () => {
+  let sent = 0; const body = new ReadableStream({pull(c) { if (sent >= 100) return c.close(); sent++; c.enqueue(new Uint8Array(1024 * 1024)); }});
+  const b = target(), r = await b.fetch('/api/v1/restore/object', {method: 'POST', duplex: 'half', headers: {Authorization: 'Bearer ' + RESTORE, 'X-Restore-Object': b64({key: 'k'})}, body});
+  await closed(r, 400); assert.ok(sent < 70, String(sent)); assert.equal(b.objects.size, 0);
+});
 await t('a record saved while the restore is being prepared stops it', async () => {
   const a = source(); await fill(a, 10); const out = await exportAll(a), b = target(); let n = 0;
   b.beforeBatch = async () => { if (!n++) b.sql.exec("INSERT INTO account_members(id,subject,name,email,status,role) VALUES('live','live','live','live@example.invalid','active','admin')"); };

@@ -117,6 +117,29 @@ def record(state):
     return {name: digest for digest, _, name in (x.partition('  ') for x in lines)}
 
 
+def held_copies(state):
+    """Names of the copies that were held for being much smaller."""
+    try:
+        return set((state / 'held-copies.txt').read_text('utf-8').splitlines())
+    except FileNotFoundError:
+        return set()
+
+
+def reserve(folder, now):
+    """A name that no backup and no other run uses. The .partial file is made exclusively and holds the name."""
+    for second in range(60):
+        target = folder / f'fieldbook-{now + dt.timedelta(seconds=second):%Y%m%dT%H%M%SZ}.mtbackup'
+        staged = target.with_suffix('.partial')
+        try:
+            staged.open('xb').close()
+        except FileExistsError:
+            continue
+        if not target.exists():
+            return target, staged
+        staged.unlink()
+    raise Failed('no free name for the backup')
+
+
 def backups(folder, known):
     """The copies this PC wrote. Any other file in the folder never counts and is never removed."""
     return sorted(p for p in folder.iterdir() if NAME.match(p.name) and p.name in known) if folder.is_dir() else []
@@ -173,26 +196,31 @@ def run(state, if_due=False, wait=20, accept_smaller=False):
                     raise
                 time.sleep(wait)
         digest = file_sha(part)
-        target = folder / f'fieldbook-{now:%Y%m%dT%H%M%SZ}.mtbackup'
-        staged = target.with_suffix('.partial')
+        target, staged = reserve(folder, now)
         shutil.copyfile(part, staged)
         if file_sha(staged) != digest:
             raise Failed('the copy in the backup folder does not match')
-        # Kept outside Drive: a file swapped in Drive will not match. Written first, so that a finished copy is never unknown.
+        # A wiped or wrong site must not push the good copies out. The sizes of the last accepted copy are the measure.
+        size = {'database': len(next(chunks(part))[2]), 'total': part.stat().st_size}
+        sizes, held = state / 'sizes.json', state / 'held.txt'
+        last = json.loads(sizes.read_text('utf-8')) if sizes.exists() else {}
+        hold = not accept_smaller and any(size[k] < last.get(k, 0) / 2 for k in size)
+        # Both are written first, so that a finished copy is never unknown and a held one never counts as accepted.
+        if hold:
+            held.write_text(target.name, 'utf-8')
+            with (state / 'held-copies.txt').open('a', encoding='utf-8') as f:
+                f.write(target.name + '\n')
+        # Kept outside Drive: a file swapped in Drive will not match.
         with (state / 'sha256.txt').open('a', encoding='utf-8') as f:
             f.write(f'{digest}  {target.name}\n')
-        size = {'database': len(next(chunks(part))[2]), 'total': part.stat().st_size}
         os.replace(staged, target)
-    # A wiped or wrong site must not push the good copies out. The sizes of the last accepted copy are the measure.
-    sizes, held = state / 'sizes.json', state / 'held.txt'
-    last = json.loads(sizes.read_text('utf-8')) if sizes.exists() else {}
-    if not accept_smaller and any(size[k] < last.get(k, 0) / 2 for k in size):
-        held.write_text(target.name, 'utf-8')
+    if hold:
         raise Failed(HELD)
     sizes.write_text(json.dumps(size), 'utf-8')
     held.unlink(missing_ok=True)
-    have = backups(folder, record(state))
-    for old in set(have) - keep(have):
+    have, unsure = set(backups(folder, record(state))), held_copies(state)
+    suspect = {p for p in have if p.name in unsure}
+    for old in have - keep(have - suspect) - keep(suspect):  # a held copy never stands in for an accepted one
         old.unlink()
     return target
 
