@@ -284,11 +284,11 @@
     {
       "id": "drive-backup",
       "kind": "application-module",
-      "status": "published-unconfigured",
-      "publishedRevision": "42c6de5e16b7984b4bb7a998ef232118920c4018",
-      "siteVersion": 2,
-      "siteCommit": "cb46fbff5d60317e940ea767d18e96b023405ba6",
-      "hostedBackupRun": false,
+      "status": "published-configured",
+      "publishedRevision": "d7b211abee1a394d1d9353489599d3c3cb4e2129",
+      "siteVersion": 3,
+      "siteCommit": "53bd70e4",
+      "hostedBackupRun": true,
       "evidence": "worker/backup.mjs"
     },
     {
@@ -336,6 +336,21 @@
       "checksTotal": 40,
       "fixes": "qa-support/component/auth.mjs failure in drive-backup-qa",
       "url": "https://github.com/BAS-More/Mitzvah-Tanks/pull/16"
+    },
+    {
+      "id": "hosted-backup-restore-test",
+      "kind": "hosted-drill",
+      "date": "2026-12-04",
+      "backup": "fieldbook-20261204T071053Z.mtbackup",
+      "tables": 35,
+      "rows": 0,
+      "files": 0,
+      "result": "restored into an empty test Site, every table matched",
+      "notProven": [
+        "row and file restore",
+        "Windows notice"
+      ],
+      "evidence": "docs/validation/EVIDENCE.md"
     }
   ],
   "edges": [
@@ -603,6 +618,16 @@
       "from": "community-operations",
       "relationship": "describes",
       "to": "drive-backup"
+    },
+    {
+      "from": "hosted-backup-restore-test",
+      "relationship": "tested",
+      "to": "drive-backup"
+    },
+    {
+      "from": "hosted-backup-restore-test",
+      "relationship": "tested",
+      "to": "drive-backup-tool"
     }
   ]
 }

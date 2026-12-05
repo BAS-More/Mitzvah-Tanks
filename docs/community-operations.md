@@ -210,7 +210,7 @@ Recover into fresh staging resources first. Import the SQL, restore the original
 
 ## Encrypted backup to Google Drive
 
-Tested on local sites with made-up records. NOT YET VERIFIED on ChatGPT Sites: keep real members' details out until one backup and restore has been proven there. [Design](superpowers/specs/2026-12-04-drive-backup-design.md)
+Tested on local sites with made-up records. On ChatGPT Sites one hosted backup was restored into an empty test site on 4 December 2026, but the site held no records, so only the structure is proven. Repeat the restore once the first real records are in, before relying on it. [Design](superpowers/specs/2026-12-04-drive-backup-design.md)
 
 The PC fetches the backup and Google Drive for desktop uploads it. Drive only ever holds encrypted files. The PC must be on, with Drive signed in. Python 3.11 or later is needed. `keygen`, `verify` and `restore` also need the `cryptography` package.
 
@@ -225,7 +225,7 @@ A failed or late backup shows a Windows notice and writes `ALERT.txt` in `%LOCAL
 
 The tool sees that the file is in the Drive folder. It cannot see whether Drive has uploaded it.
 
-**Restore** goes only into a new, empty site with the same code and database version. Keep it away from members and keep `FIELD_WA_ENABLE_SEND` off, because the restored queue can hold unsent messages. Set `FIELD_RESTORE_TOKEN` (new, at least 32 random characters), redeploy, then run `python ops/backup/backup.py restore <backup> <private.pem> <new site address>`. It checks the whole file before sending anything, then compares every table and file. Remove `FIELD_RESTORE_TOKEN` and redeploy. It ends only when the bucket holds exactly the backup's files, and it never replaces a file. If the tool reports a failure after it began, start again with another new site.
+**Restore** goes only into a new, empty site with the same code and database version. Keep it away from members and keep `FIELD_WA_ENABLE_SEND` off, because the restored queue can hold unsent messages. Share the new site with Everyone, because the tool cannot sign in to ChatGPT. Set `FIELD_RESTORE_TOKEN` (new, at least 32 random characters) and redeploy: a variable added in Settings is not seen until the site is redeployed. Then run `python ops/backup/backup.py restore <backup> <private.pem> <new site address>`. It checks the whole file before sending anything, then compares every table and file. Remove `FIELD_RESTORE_TOKEN` and redeploy. It ends only when the bucket holds exactly the backup's files, and it never replaces a file. If the tool reports a failure after it began, start again with another new site.
 
 After a restore, check these before members return. Sign-in sessions, codes and contact replacements are not in a backup, so everyone signs in again and Admins start any replacement again. Contact links are blanked too, so send them again. Crew and visitor invitations that were withdrawn after the backup are back: withdraw them again. Keep `FIELD_EMAIL_API_KEY` unset until then.
 
