@@ -94,9 +94,10 @@ try {
   Object.assign(env,{FIELD_WA_ENABLE_SEND:'true',FIELD_WA_BUSINESS_NUMBER:'12025550100',FIELD_WA_APPROVED_NUMBERS:[number,orgNumber].join(','),FIELD_WA_RELAY_TOKEN:relayToken});
   assert.equal((await call(wa,'men',{action:'pair',phone:number,consent:false})).status,400);
   assert.equal((await call(wa,'men',{action:'pair',phone:'12025550103',consent:true})).status,403);
+  assert.equal((await call(wa,'men',{action:'pair',phone:'1202555O101',consent:true})).status,400); // letters are never stripped
   // Give the existing assignments an unmistakably pre-consent time, even on fast CI.
   sql.prepare("UPDATE field_reminders SET created_at=unixepoch()-120 WHERE kind='assignment'").run();
-  const pair=await (await call(wa,'men',{action:'pair',phone:number,consent:true})).json();
+  const pair=await (await call(wa,'men',{action:'pair',phone:'+1 (202) 555-0101',consent:true})).json();
   await import(pathToFileURL(resolve('scripts/build-wa-relay.mjs')));
   const relayFile=resolve('dist/wa-relay/index.mjs'),relayOrigin='https://relay.invalid';
   const machine=(await import(pathToFileURL(relayFile))).default;

@@ -60,7 +60,7 @@ For unattended boot before login, an authorised host administrator can enable li
 
 ## 4. Enable and verify one deliberate send
 
-1. Use two approved test recipients. Each member signs into their own Fieldbook home, opts in, and sends the one-time verification text from the approved WhatsApp number. Verify the masked number and consent on the member’s screen.
+1. Use two approved test recipients. Each member signs into their own Fieldbook home, opts in, and sends the one-time verification text from the approved WhatsApp number. The number needs its country code; spaces, dashes, dots and brackets are fine (`+61 435 770 777`), anything else is refused. Verify the masked number and consent on the member’s screen.
 2. Set the Worker’s send flag for the authorised pilot. Change only `enableSends` to `true` in the existing private `relay.json`. Keep its permissions at 0600. The relay rereads configuration every poll.
 3. Trigger one planned shift reminder. Match the actual handset message, time, recipient and subsequent linked receipt with the corresponding Fieldbook record. Use WhatsApp’s **Reply** on that reminder to send **ACK** and verify the acknowledgement in the app.
 4. Test **STOP** on the approved receiving phone before another due reminder, then check the absence of a further send. Change the driver and confirm the previous recipient’s reminder is cancelled. Complete the dedicated two-phone acceptance record before relying on this channel.
