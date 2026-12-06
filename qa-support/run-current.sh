@@ -6,6 +6,14 @@ cd "$source_dir"
 export MT_APP_ROOT="$PWD" PYTHONDONTWRITEBYTECODE=1
 python_bin="${PYTHON:-python3}"
 
+# The browser checks depend on Playwright's fake clock; other versions fail in confusing ways.
+want="$(sed -n 's/^playwright==//p' "$qa_dir/requirements.txt" | tr -d '\r')"
+have="$("$python_bin" -c 'import importlib.metadata as m; print(m.version("playwright"))' 2>/dev/null | tr -d '\r' || true)"
+if [[ "$have" != "$want" ]]; then
+  echo "Playwright $want is required, found ${have:-none}. Run: \"$python_bin\" -m pip install -r \"$qa_dir/requirements.txt\"" >&2
+  exit 2
+fi
+
 node scripts/build-visitor.mjs
 
 for script in accounts invites positions ui sw_check preview-safety field_fleet field_fleet_ui; do
