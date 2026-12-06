@@ -1,0 +1,4 @@
+# Python packages for the browser checks. Keep Playwright at 1.62.0: 1.65 times out on the
+# fake-clock "Send code again" clicks in account-ui and account-recovery-ui. run-current.sh checks this pin.
+playwright==1.62.0
+cryptography==46.0.6

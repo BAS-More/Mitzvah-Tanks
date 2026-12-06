@@ -12,10 +12,12 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel)"
 (cd "$PROJECT_ROOT" && npm ci && npm run build)
 npm ci --prefix "$QA_DIR"
 python3 -m venv "$QA_DIR/.venv"
-"$QA_DIR/.venv/bin/python" -m pip install playwright==1.62.0 cryptography==46.0.6
+"$QA_DIR/.venv/bin/python" -m pip install -r "$QA_DIR/requirements.txt"
 "$QA_DIR/.venv/bin/python" -m playwright install chromium
 PYTHON="$QA_DIR/.venv/bin/python" bash "$QA_DIR/run-current.sh"
 ```
+
+Playwright is pinned to 1.62.0 in [requirements.txt](requirements.txt): 1.65 times out on the fake-clock "Send code again" clicks in the account tests. The runner stops at the start if another version is installed.
 
 An existing compatible browser can be selected with `CHROMIUM_EXECUTABLE`. Set `MT_APP_ROOT` to run against a different built checkout. The project uses `node:sqlite` and a fresh in-memory database for each preview test. All account records, test payment details and media fixtures are synthetic.
 
