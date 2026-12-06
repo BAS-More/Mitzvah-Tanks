@@ -272,6 +272,22 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):jobs.read_jobs_config(self.dir)
         (self.dir/'jobs.json').chmod(0o644)
         with self.assertRaises(ValueError):jobs.read_jobs_config(self.dir)
+    def test_user_agent(self):
+        # The hosted site sits behind Cloudflare, which refuses Python's default User-Agent with error 1010
+        # before the Worker sees the request. Every request, read or write, names the relay instead.
+        agents=[]
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self):
+                agents.append(self.headers['User-Agent'])
+                if self.command=='POST':self.rfile.read(int(self.headers['Content-Length']))
+                raw=b'{}';self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+            do_GET=do_POST=reply
+            def log_message(self,*args):pass
+        with HTTPServer(('127.0.0.1',0),Handler) as srv:
+            thr=threading.Thread(target=lambda:[srv.handle_request() for _ in range(2)]);thr.start()
+            client=Client('http://127.0.0.1:'+str(srv.server_port),{'Authorization':'Bearer synthetic'})
+            client.request('/read');client.request(MACHINE_PATH,{'action':'heartbeat'});thr.join(5)
+        self.assertEqual(agents,['mitzvah-tank-relay']*2)
     def test_tls_and_redirects(self):
         calls=[]
         class Handler(BaseHTTPRequestHandler):
