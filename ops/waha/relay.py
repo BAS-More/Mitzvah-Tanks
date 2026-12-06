@@ -94,7 +94,8 @@ class Client:
     def request(self,path,data=None,accept='application/json'):
         if not path.startswith('/') or path.startswith('//'):
             raise ValueError('Invalid path')
-        headers={**self.headers,'Accept':accept}
+        # Cloudflare in front of the hosted site refuses Python's default User-Agent (error 1010).
+        headers={**self.headers,'Accept':accept,'User-Agent':'mitzvah-tank-relay'}
         body=None
         if data is not None:
             body=json.dumps(data,separators=(',',':')).encode()
