@@ -7,7 +7,7 @@ import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect, sync_playwright
 
 root = Path(os.environ.get('MT_APP_ROOT', Path(__file__).resolve().parents[2]))
 module = (root / 'app/field-offline.js').read_text(encoding='utf-8')
@@ -389,6 +389,18 @@ def defect_scenarios(browser):
     ctx.close()
     state['follow']=False
 
+def reconnect(page):
+    """Take the page's context back online and make sure the page hears it, as a real reconnect would.
+    Chromium 151 (build 1234, the browser Playwright 1.62.0 installs) does not fire `online` in a page that the
+    service worker served while the context was offline, although navigator.onLine turns true. Later builds
+    (1243, 1255) fire it. When the browser stays silent, send the event it owes, once, so this checks the app."""
+    page.evaluate("window.__onlineEvents=0;addEventListener('online',()=>{window.__onlineEvents++});1")
+    page.context.set_offline(False)
+    try:page.wait_for_function('window.__onlineEvents>0',timeout=2000)
+    except PlaywrightTimeoutError:
+        assert page.evaluate('navigator.onLine'),'the context went online but the page still reports offline'
+        page.evaluate("dispatchEvent(new Event('online'))")
+
 def a11y_scenarios(browser):
     """Keyboard focus and button names on the offline cards (audit M1, M8). Nothing here changes what is saved, queued or deleted."""
     state.update(actor=actor,contacts_fail=False,follow=False);shift.update(driverStatus='assigned',version=1);state['posts'].clear()
@@ -439,7 +451,7 @@ try:
         def unlock(phrase='fictional test passphrase',login=actor['email']):
             p.get_by_label('Phone number or email').fill(login);p.get_by_label('Device passphrase').fill(phrase);p.get_by_role('button',name='Unlock this device copy').click()
         ctx.set_offline(True);p.reload();p.get_by_role('link',name='Unlock saved shift cards').click();unlock('wrong passphrase');expect(p.locator('#offline-message')).to_contain_text('Unable to unlock');expect(p.locator('body')).not_to_contain_text('Private pickup');unlock();expect(p.locator('#offline-cards')).to_contain_text('Private pickup');p.get_by_role('button',name='Lock',exact=True).click();unlock(login='unverified@example.invalid');expect(p.locator('#offline-message')).to_contain_text('No saved cards');unlock(login='0412 345 678');expect(p.locator('#offline-cards')).to_contain_text('Private pickup');p.get_by_role('button',name='Lock',exact=True).click();unlock(login='  +61 412 345 678 ');expect(p.locator('#offline-cards')).to_contain_text('Private pickup');p.get_by_role('button',name='Lock',exact=True).click();unlock(login='Driver@Example.invalid');expect(p.locator('#offline-cards')).to_contain_text('Private pickup');expect(p.locator('body')).not_to_contain_text('Other private crew');expect(p.locator('#offline-cards')).to_contain_text('Last synced');expect(p.locator('#offline-cards')).to_contain_text('Auckland time');p.get_by_role('button',name='Queue · Accept driving shift').click();expect(p.locator('#offline-cards')).to_contain_text('Queued on this device');assert not state['posts'];p.reload();unlock();expect(p.locator('#offline-cards')).to_contain_text('Queued on this device')
-        shift['version']=2;ctx.set_offline(False);expect(p.locator('#offline-cards')).to_contain_text('stale_version');assert len(state['posts'])==1; p.get_by_role('button',name='Discard pending action').click();p.get_by_role('button',name='Queue · Accept driving shift').click();expect(p.locator('#offline-cards')).to_contain_text('Queued on this device');state['drop']=True;p.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(p.locator('#offline-message')).to_contain_text('pending action can be retried');p.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(p.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert len(state['confirmed'])==1 and state['posts'][-1]==state['posts'][-2] and state['posts'][-1]['expectedMemberId']==actor['id'];expect(p.locator('#offline-cards')).to_contain_text('accepted')
+        shift['version']=2;reconnect(p);expect(p.locator('#offline-cards')).to_contain_text('stale_version');assert len(state['posts'])==1; p.get_by_role('button',name='Discard pending action').click();p.get_by_role('button',name='Queue · Accept driving shift').click();expect(p.locator('#offline-cards')).to_contain_text('Queued on this device');state['drop']=True;p.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(p.locator('#offline-message')).to_contain_text('pending action can be retried');p.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(p.locator('#offline-message')).to_contain_text('1 action(s) confirmed');assert len(state['confirmed'])==1 and state['posts'][-1]==state['posts'][-2] and state['posts'][-1]['expectedMemberId']==actor['id'];expect(p.locator('#offline-cards')).to_contain_text('accepted')
         p.get_by_role('button',name='Queue · Withdraw as driver').click();expect(p.locator('#offline-cards')).to_contain_text('Queued on this device');posts=len(state['posts']);state['actor']=other;p.get_by_role('button',name='Refresh cards and sync queued actions').click();expect(p.locator('#offline-message')).to_contain_text('original account');expect(p.locator('body')).not_to_contain_text('Private pickup');assert len(state['posts'])==posts;ctx.set_offline(True);unlock();expect(p.locator('#offline-message')).to_contain_text('Reconnect with the original');assert len(state['posts'])==posts
         state['actor']=dict(actor,status='revoked');ctx.set_offline(False);unlock();expect(p.locator('#offline-message')).to_contain_text('Unsent actions remain encrypted');expect(p.locator('body')).not_to_contain_text('Private pickup');p.get_by_label('Phone number or email').fill('0412 345 678');p.get_by_label('Device passphrase').fill('fictional test passphrase');p.get_by_role('button',name='Erase this account’s device copy').click();expect(p.locator('#offline-message')).to_contain_text('Device copy erased')
         left=p.evaluate('''async()=>{const r=indexedDB.open('mitzvah-private-shift-cards',1);const db=await new Promise(ok=>r.onsuccess=()=>ok(r.result));const all=db.transaction('vaults').objectStore('vaults').getAllKeys();return new Promise(ok=>all.onsuccess=()=>ok(all.result.length));}''');assert left==0,'erasing by one contact leaves no record under the other';unlock(login=actor['email']);expect(p.locator('#offline-message')).to_contain_text('No saved cards');defect_scenarios(browser);browser.close()
