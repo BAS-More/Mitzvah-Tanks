@@ -17,7 +17,8 @@ async function fieldWASettings(req,env,member) {
         .bind(body.organiserAlerts?1:0,actor.id).first();
       return result?json({saved:true}):json({error:'verify_number_first'},409);
     }
-    const phone=fieldWANumber(body?.phone);
+    // People type numbers with spaces, dashes, dots or brackets; only those are removed, anything else still fails.
+    const phone=fieldWANumber(typeof body?.phone==='string'?body.phone.replace(/[\s().-]/g,''):body?.phone);
     if(!config.enabled)return json({error:'whatsapp_unconfigured'},503);
     if(body?.action!=='pair'||body.consent!==true||!phone)return json({error:'explicit_opt_in_required'},400);
     if(!config.allowed.has(phone))return json({error:'number_not_approved'},403);
