@@ -14,6 +14,28 @@ if [[ "$have" != "$want" ]]; then
   exit 2
 fi
 
+# Playwright 1.62 bundles Chromium 151 (headless shell build 1234), which never sends the `online` event to a page
+# the service worker served while the context was offline, so the offline-queue checks cannot reconnect.
+# Run the browser checks on Chromium 153 (build 1243, installed by Playwright 1.63.0) unless CHROMIUM_EXECUTABLE is set.
+chromium_build=1243
+if [[ -z "${CHROMIUM_EXECUTABLE:-}" ]]; then
+  case "$(uname -s)" in
+    Darwin) browsers_dir="$HOME/Library/Caches/ms-playwright" ;;
+    MINGW*|MSYS*|CYGWIN*) browsers_dir="${LOCALAPPDATA:-$HOME/AppData/Local}/ms-playwright" ;;
+    *) browsers_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright" ;;
+  esac
+  browsers_dir="${PLAYWRIGHT_BROWSERS_PATH:-$browsers_dir}"
+  for candidate in "$browsers_dir/chromium_headless_shell-$chromium_build"/chrome-headless-shell-*/chrome-headless-shell{.exe,}; do
+    if [[ -x "$candidate" ]]; then CHROMIUM_EXECUTABLE="$candidate"; break; fi
+  done
+  if [[ -z "${CHROMIUM_EXECUTABLE:-}" ]]; then
+    echo "Chromium headless shell build $chromium_build was not found in $browsers_dir. Run: npx -y playwright@1.63.0 install chromium-headless-shell (or set CHROMIUM_EXECUTABLE)" >&2
+    exit 2
+  fi
+  export CHROMIUM_EXECUTABLE
+fi
+echo "Browser checks use $CHROMIUM_EXECUTABLE"
+
 node scripts/build-visitor.mjs
 
 for script in accounts invites positions ui sw_check preview-safety field_fleet field_fleet_ui; do
