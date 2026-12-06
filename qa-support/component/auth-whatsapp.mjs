@@ -454,7 +454,11 @@ await t('machine Worker: no sign-in, session, invite or account route is reachab
       assert.equal(r.status,404,method+' '+path);
     }
   assert.equal(rows(),before);assert.equal(h.log.length,0,'not even a database read');
-  assert.equal((await mfetch(h,'/api/linked-device/relay',{token:CODE_TOKEN,headers:{Origin:ORIGIN},body:{action:'claim-code'}})).status,403,'browser-origin requests are refused');
+  const browser=await mfetch(h,'/api/linked-device/relay',{token:CODE_TOKEN,headers:{Origin:ORIGIN},body:{action:'claim-code'}});
+  assert.equal(browser.status,403,'browser-origin requests are refused');
+  // the refusal says why, so a hosted relay can tell an added Origin header from a wrong token; it reveals nothing secret
+  assert.deepEqual(await browser.json(),{error:'origin_refused'});
+  assert.deepEqual((await mrelay(h,'x'.repeat(CODE_TOKEN.length),{action:'claim-code'})).json,{error:'unauthorised_relay'});
   // a request for another origin never reaches the Worker code
   const wrongOrigin=await M.fetch(new Request('https://mitzvah.test/api/linked-device/relay',{method:'POST',headers:{Authorization:'Bearer '+CODE_TOKEN},body:'{"action":"claim-code"}'}),{...h.env,FIELD_WA_RELAY_ORIGIN:ORIGIN});assert.equal(wrongOrigin.status,404);
 });
@@ -498,7 +502,8 @@ await t('claim-code refusals cannot be used to guess the token: wrong token, bad
 
 // ---------------------------------------------------------------- hygiene
 await t('Worker code never logs a code, and the build includes the new names with the auth prefix',async()=>{
-  assert.ok(!logs.some(l=>/\b[0-9]{6}\b/.test(l)));
+  // Node's own runtime warnings carry the process id, which can be six digits; they are not Worker logs.
+  assert.ok(!logs.filter(l=>!l.startsWith('(node:')).some(l=>/\b[0-9]{6}\b/.test(l)));
   for(const m of read('worker/auth.mjs','utf8').matchAll(/^(?:export\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm))assert.ok(m[1].startsWith('auth'),m[1]);
 });
 

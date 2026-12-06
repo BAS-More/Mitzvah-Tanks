@@ -165,8 +165,10 @@ export async function fieldWARelayRequest(req,env) {
   if(url.pathname!=='/api/linked-device/relay'||url.protocol!=='https:'||
     (env.FIELD_WA_RELAY_ORIGIN&&env.FIELD_WA_RELAY_ORIGIN!==url.origin))return json({error:'not_found'},404);
   if(req.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
-  const reminderAuthorized=!req.headers.has('Origin')&&await fieldWARelayAuthorized(req,env.FIELD_WA_RELAY_TOKEN);
-  const codeAuthorized=!req.headers.has('Origin')&&await authRelayAuthorized(req,env);
+  // Browsers send Origin; the relay never does. Say so apart from a wrong token, so a host that adds the header shows up.
+  if(req.headers.has('Origin'))return json({error:'origin_refused'},403);
+  const reminderAuthorized=await fieldWARelayAuthorized(req,env.FIELD_WA_RELAY_TOKEN);
+  const codeAuthorized=await authRelayAuthorized(req,env);
   if(!reminderAuthorized&&!codeAuthorized)return json({error:'unauthorised_relay'},403);
   const body=await fieldWARelayBody(req);
   if(!body || typeof body!=='object')return json({error:'invalid_payload'},400);
