@@ -67,6 +67,54 @@ For unattended boot before login, an authorised host administrator can enable li
 
 Setting `enableSends` back to `false` pauses new local claims while preserving inbound processing. An in-flight send can still reach the phone. Stopping the service stops inbound processing too.
 
+## Daily health check
+
+`health.py` checks the host once a day and alerts the operator only when something is wrong. It checks four things:
+- the relay unit is active;
+- WAHA is `WORKING` as the configured sender;
+- the Worker accepts the relay's check-in;
+- nothing is stuck. An incoming event counts as stuck if it is still pending after a 2-minute recheck, and a send counts as stuck if it has been in `sending` or `retry` for over an hour.
+
+It never reads chat contents and never prints secrets.
+
+The alert goes by WhatsApp from the linked sender. If that fails, for example because WhatsApp is the problem, it goes by email through Resend. On Sundays a healthy run sends a one-line all-clear, so a quiet week still shows the check ran. Exit status is 1 when it finds a problem.
+
+Private settings sit beside `relay.json` in `~/.local/state/mitzvah-waha/alert.json`, mode 0600:
+
+```json
+{"phone": "<operator WhatsApp digits>", "email": "<operator email>", "resendKey": "<Resend sending-only key>", "from": "Mitzvah Tank relay <onboarding@resend.dev>"}
+```
+
+Resend's `onboarding@resend.dev` sender delivers only to the Resend account owner's address. Use a verified domain for any other recipient.
+
+```sh
+python3 ops/waha/health.py --test-alert   # one WhatsApp and one email, then exit
+python3 ops/waha/health.py --all-clear    # full check, send the all-clear even on a weekday
+```
+
+The user units:
+
+```ini
+# ~/.config/systemd/user/mitzvah-wa-health.service
+[Unit]
+Description=Mitzvah Tank WhatsApp relay daily health check
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Mitzvah-Tanks/ops/waha/health.py
+
+# ~/.config/systemd/user/mitzvah-wa-health.timer
+[Unit]
+Description=Run the Mitzvah Tank relay health check every morning
+[Timer]
+OnCalendar=*-*-* 08:00:00 Australia/Melbourne
+Persistent=true
+RandomizedDelaySec=300
+[Install]
+WantedBy=timers.target
+```
+
+Then run `systemctl --user daemon-reload && systemctl --user enable --now mitzvah-wa-health.timer`. Run the synthetic tests with `cd ops/waha && python3 -m unittest test_health`.
+
 ## Delivery recovery and access
 
 - The Worker durably leases an eligible job. The host records the lease in SQLite, revalidates it with the Worker immediately before transmission, and stores the WAHA message ID after provider acceptance. An interrupted submission becomes **unknown**. A duplicate lease returns the persisted outcome. Only an explicit rate-limit refusal qualifies for automatic retry. An operator reconciles unknowns against the dedicated sending account before arranging any replacement message.
