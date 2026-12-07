@@ -13,13 +13,13 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel)"
 npm ci --prefix "$QA_DIR"
 python3 -m venv "$QA_DIR/.venv"
 "$QA_DIR/.venv/bin/python" -m pip install -r "$QA_DIR/requirements.txt"
-"$QA_DIR/.venv/bin/python" -m playwright install chromium
+npx -y playwright@1.63.0 install chromium-headless-shell
 PYTHON="$QA_DIR/.venv/bin/python" bash "$QA_DIR/run-current.sh"
 ```
 
 Playwright is pinned to 1.62.0 in [requirements.txt](requirements.txt): 1.65 times out on the fake-clock "Send code again" clicks in the account tests. The runner stops at the start if another version is installed.
 
-An existing compatible browser can be selected with `CHROMIUM_EXECUTABLE`. Set `MT_APP_ROOT` to run against a different built checkout. The project uses `node:sqlite` and a fresh in-memory database for each preview test. All account records, test payment details and media fixtures are synthetic.
+The browser is pinned separately, to Chromium 153 (headless shell build 1243, installed by Playwright 1.63.0). Chromium 151, which Playwright 1.62.0 installs, does not send the `online` event to a page that the service worker served while offline, so the offline-queue checks cannot reconnect. The runner uses build 1243 from the Playwright browser cache and stops at the start if it is missing. An existing compatible browser can be selected instead with `CHROMIUM_EXECUTABLE`. Set `MT_APP_ROOT` to run against a different built checkout. The project uses `node:sqlite` and a fresh in-memory database for each preview test. All account records, test payment details and media fixtures are synthetic.
 
 ## Signed-in field and WhatsApp checks
 
